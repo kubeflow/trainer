@@ -104,6 +104,20 @@ Integrate with Kueue, Slurm Bridge, KAI Scheduler, Coscheduling, and Volcano
 
 :::::
 
+## Observability
+
+:::::{grid} 1 1 2 2
+:gutter: 3
+
+::::{grid-item-card} Controller Metrics
+:link: metrics
+:link-type: doc
+
+Prometheus metrics for runtime inventory, TrainJob activity, and requested workload capacity
+::::
+
+:::::
+
 ---
 
 ```{toctree}
@@ -121,4 +135,6 @@ dynamic-resource-allocation
 workload-aware-scheduling
 extension-framework
 job-scheduling/index
+metrics
+metrics-architecture
 ```
