@@ -52,7 +52,9 @@ kubeflow/trainer/
 │   │   └── xgboost/                     # XGBoost runtime
 │   ├── trainers/                      # Builtin trainers for LLM fine-tuning
 │   │   └── torchtune/                   # TorchTune fine-tuning trainer
-│   └── data_cache/                    # Distributed data cache service (Rust)
+│   ├── data_cache/                    # Distributed data cache service (Rust)
+│   └── search_algorithm/              # OptimizationJob search algorithm services (Python)
+│       └── optuna/
 ├── api/                             # Generated API artifacts (OpenAPI spec, Python API)
 ├── CHANGELOG/                       # Release changelogs
 ├── docs/                            # Documentation
@@ -83,6 +85,7 @@ kubeflow/trainer/
 │   ├── webhooks/                    # Kubernetes validation/mutation webhooks for Trainer
 │   ├── data_cache/                  # Distributed in-memory cache (Rust)
 │   ├── initializers/                # Dataset and model initializers (Python)
+│   ├── search_algorithm/            # OptimizationJob search algorithm services (Python)
 │   └── util/                        # Utility functions (Go)
 ├── proposals/                       # Kubeflow Enhancement Proposals (KEPs)
 ├── test/                          # Integration and E2E tests

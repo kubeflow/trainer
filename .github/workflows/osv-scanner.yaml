@@ -272,6 +272,7 @@ jobs:
             --output osv-results-python.sarif \
             -L cmd/initializers/dataset/uv.lock \
             -L cmd/initializers/model/uv.lock \
+            -L cmd/search_algorithm/optuna/uv.lock \
             -L api/python_api/uv.lock || rc=$?
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
             echo "::error::OSV-Scanner failed with unexpected exit code $rc"
@@ -293,6 +294,7 @@ jobs:
             --output osv-results-python.json \
             -L cmd/initializers/dataset/uv.lock \
             -L cmd/initializers/model/uv.lock \
+            -L cmd/search_algorithm/optuna/uv.lock \
             -L api/python_api/uv.lock || rc=$?
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
             echo "::error::OSV-Scanner failed with unexpected exit code $rc"
@@ -351,6 +353,7 @@ jobs:
           LOCKFILE_DIRS=(
             "cmd/initializers/dataset"
             "cmd/initializers/model"
+            "cmd/search_algorithm/optuna"
             "api/python_api"
           )
 
@@ -441,6 +444,8 @@ jobs:
             cmd/initializers/dataset/pyproject.toml
             cmd/initializers/model/uv.lock
             cmd/initializers/model/pyproject.toml
+            cmd/search_algorithm/optuna/uv.lock
+            cmd/search_algorithm/optuna/pyproject.toml
             api/python_api/uv.lock
             api/python_api/pyproject.toml
           body: |

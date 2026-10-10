@@ -111,6 +111,15 @@ updates:
       default-days: 2
     open-pull-requests-limit: 5
 
+  - package-ecosystem: "docker"
+    directory: "/cmd/search_algorithm/optuna"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 2
+    open-pull-requests-limit: 5
+
   # Python dependencies
   - package-ecosystem: "pip"
     directory: "/cmd/runtimes/mlx"
@@ -159,6 +168,15 @@ updates:
 
   - package-ecosystem: "uv"
     directory: "/api/python_api"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 2
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "uv"
+    directory: "/cmd/search_algorithm/optuna"
     schedule:
       interval: "weekly"
       day: "monday"

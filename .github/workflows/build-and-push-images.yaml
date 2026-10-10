@@ -68,6 +68,7 @@ jobs:
           - mlx-runtime
           - torchtune-trainer
           - data-cache
+          - search-algorithm-optuna
         arch:
           - x86
           - arm64
@@ -106,6 +107,8 @@ jobs:
             dockerfile: cmd/trainers/torchtune/Dockerfile
           - component-name: data-cache
             dockerfile: cmd/data_cache/Dockerfile
+          - component-name: search-algorithm-optuna
+            dockerfile: cmd/search_algorithm/optuna/Dockerfile
 
     steps:
       - name: Checkout
