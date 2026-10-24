@@ -50,6 +50,8 @@ const (
 	schedulingJobClaimErrorMsg         = "must have a Pod resourceClaim with the same name, resourceClaimName, and resourceClaimTemplateName in the targeted ReplicatedJob"
 	schedulingTrainJobPriorityErrorMsg = "must match %q of the other ReplicatedJobs sharing the TrainJob-level PodGroup"
 	schedulingGroupPriorityErrorMsg    = "priorityClassName %q must match %q of the other ReplicatedJobs sharing this PodGroup"
+
+	podGroupTargetNotFoundErrorMsg = "must reference a ReplicatedJob defined in spec.template.spec.replicatedJobs"
 )
 
 var (
@@ -84,9 +86,33 @@ func (w *TrainingRuntimeValidator) ValidateCreate(ctx context.Context, obj *trai
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
-	allErrs := validateReplicatedJobs(obj.Spec.Template.Spec.ReplicatedJobs)
-	allErrs = append(allErrs, validateScheduling(ctx, &obj.Spec, nil)...)
-	return warnings, allErrs.ToAggregate()
+	return warnings, validateTrainingRuntimeSpec(ctx, &obj.Spec, nil).ToAggregate()
+}
+
+func validateTrainingRuntimeSpec(ctx context.Context, spec, oldSpec *trainer.TrainingRuntimeSpec) field.ErrorList {
+	allErrs := validateReplicatedJobs(spec.Template.Spec.ReplicatedJobs)
+	allErrs = append(allErrs, validateScheduling(ctx, spec, oldSpec)...)
+	return append(allErrs, validatePodGroupPolicy(spec.PodGroupPolicy, spec.Template.Spec.ReplicatedJobs)...)
+}
+
+// validatePodGroupPolicy validates that every PodGroupPolicy targetReplicatedJobs entry references
+// a ReplicatedJob defined in the runtime template. Duplicate and empty entries are rejected by the CRD schema.
+func validatePodGroupPolicy(podGroupPolicy *trainer.PodGroupPolicy, rJobs []jobsetv1alpha2.ReplicatedJob) field.ErrorList {
+	if podGroupPolicy == nil {
+		return nil
+	}
+	rJobNames := sets.New[string]()
+	for _, rJob := range rJobs {
+		rJobNames.Insert(rJob.Name)
+	}
+	targetsPath := field.NewPath("spec").Child("podGroupPolicy").Child("targetReplicatedJobs")
+	var allErrs field.ErrorList
+	for idx, target := range podGroupPolicy.TargetReplicatedJobs {
+		if !rJobNames.Has(target) {
+			allErrs = append(allErrs, field.Invalid(targetsPath.Index(idx), target, podGroupTargetNotFoundErrorMsg))
+		}
+	}
+	return allErrs
 }
 
 func validateReplicatedJobs(rJobs []jobsetv1alpha2.ReplicatedJob) field.ErrorList {
@@ -258,9 +284,7 @@ func (w *TrainingRuntimeValidator) ValidateUpdate(ctx context.Context, oldObj, n
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
-	allErrs := validateReplicatedJobs(newObj.Spec.Template.Spec.ReplicatedJobs)
-	allErrs = append(allErrs, validateScheduling(ctx, &newObj.Spec, &oldObj.Spec)...)
-	return warnings, allErrs.ToAggregate()
+	return warnings, validateTrainingRuntimeSpec(ctx, &newObj.Spec, &oldObj.Spec).ToAggregate()
 }
 
 func (w *TrainingRuntimeValidator) ValidateDelete(ctx context.Context, obj *trainer.TrainingRuntime) (admission.Warnings, error) {
