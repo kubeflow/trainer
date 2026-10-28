@@ -1,4 +1,4 @@
-# Trainer Controller Metrics
+# Kubeflow Trainer Observability
 
 Kubeflow Trainer exposes controller-level Prometheus metrics for platform
 administrators. The metrics describe installed runtimes, TrainJob activity,
@@ -8,6 +8,18 @@ Metrics are exposed by the controller metrics endpoint. TLS, authentication,
 ServiceMonitor resources, and scrape configuration are provided by the platform
 deployment; the controller does not create a Prometheus scrape target by
 itself.
+
+## How metrics are collected
+
+Informer handlers observe runtime and TrainJob events independently of the
+reconciliation loops. Runtime events maintain an in-memory snapshot; TrainJob
+events update the lifecycle metrics. This keeps metric instrumentation separate
+from reconciliation, and Prometheus scrapes read the local snapshot without
+making Kubernetes API calls.
+
+The runtime snapshot and TrainJob observer run only on the elected leader.
+The metrics endpoint remains available on every replica, but Trainer metric
+families are exposed only by the leader.
 
 ## Metrics
 
@@ -24,18 +36,23 @@ itself.
 `api-group/kind/namespace/name`. The namespace component is empty for a
 `ClusterTrainingRuntime`.
 
+The requested-node metric uses the TrainJob's explicit `numNodes` when set.
+Otherwise, it uses the runtime's ML policy or trainer replicated-job parallelism.
+If neither specifies a count, it defaults to one. The observation is skipped
+when the runtime is unavailable or its configured count is invalid.
+
 ## Important limitations
 
 - Creation, completion, and workload metrics are event-based and reset when
   the controller process restarts or leadership changes. Existing objects
   found during the initial informer listing are not counted as newly created.
-- Runtime inventory is evaluated at scrape time, so it reflects the current
-  runtime resources.
-- All Trainer metric families are exposed only by the elected leader replica;
-  follower replicas expose none of them.
-- The metrics do not currently provide durable history, checkpoint usage,
-  progress, suspend/resume, accelerator utilization, or per-replicated-job
-  runtime instrumentation.
+- Runtime inventory is evaluated at scrape time, so it reflects current
+  runtime resources. It is rebuilt from informer state after a restart.
+- A follower's metrics endpoint remains available, but Trainer metric families
+  are exposed only by the elected leader.
+- These metrics do not show scheduling wait time, actual resource use,
+  checkpoint usage, training progress, or model quality. They also do not
+  provide durable history or per-replicated-job runtime instrumentation.
 - Labels use normalized identifiers and bounded categories, but total
   cardinality still grows with the number of runtimes and namespaces. Avoid
   adding job names, UIDs, raw errors, or other unbounded values.
