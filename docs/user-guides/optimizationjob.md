@@ -65,9 +65,11 @@ algorithm resources are created in the same namespace as the OptimizationJob.
 2. It supplies trial history to a Katib-compatible gRPC suggestion service and requests the
    next parameter assignments.
 3. It creates TrainJobs from `spec.trainJobTemplate`, injecting each selected parameter as
-   `KUBEFLOW_TRAINER_OPT_<parameter-name>` into the trainer's environment. Parameter names may
-   contain only letters, digits, and underscores. Do not set your own `KUBEFLOW_TRAINER_OPT_*`
-   env vars in the template; the controller treats them as search parameters.
+   `KUBEFLOW_TRAINER_OPT_<PARAMETER_NAME>` into the trainer's environment, with the parameter
+   name uppercased. For example, `learning_rate` is injected as
+   `KUBEFLOW_TRAINER_OPT_LEARNING_RATE`. Parameter names may contain only letters, digits, and
+   underscores, and must stay unique when uppercased, so `lr` and `LR` cannot be used together.
+   Do not set your own `KUBEFLOW_TRAINER_OPT_*` env vars in the template.
 4. Trials report objective metrics through the TrainJob status server. The controller compares
    successful completed trials and updates `.status.result` as the search progresses.
 
