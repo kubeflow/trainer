@@ -46,13 +46,6 @@ Migrate Katib Experiments to OptimizationJob
 Configure TrainingRuntime and ClusterTrainingRuntime resources
 ::::
 
-::::{grid-item-card} Distributed Runtimes: FSDP & DeepSpeed
-:link: distributed-training-runtimes
-:link-type: doc
-
-Configure TrainingRuntimes for PyTorch FSDP and DeepSpeed
-::::
-
 ::::{grid-item-card} ML Policies
 :link: ml-policy
 :link-type: doc
@@ -121,7 +114,6 @@ installation
 migration
 katib-migration
 runtime
-distributed-training-runtimes
 ml-policy
 job-template
 runtime-patches
