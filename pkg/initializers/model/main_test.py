@@ -141,6 +141,5 @@ def test_model_main(test_name, test_case, mock_env_vars):
                 mock_http_instance.load_config.assert_called_once()
                 mock_http_instance.download_model.assert_called_once()
                 mock_http.assert_called_once()
->>>>>>> ee8e9681 (feat(initializer): add HTTP/HTTPS storage provider with OpenDAL)
 
     print("Test execution completed")
