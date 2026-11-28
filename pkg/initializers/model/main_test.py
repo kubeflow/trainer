@@ -46,6 +46,20 @@ from pkg.initializers.model.__main__ import main
             },
         ),
         (
+            "Successful download with HTTP provider",
+            {
+                "storage_uri": "http://example.com/model.bin",
+                "expected_error": None,
+            },
+        ),
+        (
+            "Successful download with HTTPS provider",
+            {
+                "storage_uri": "https://example.com/models/bert.safetensors",
+                "expected_error": None,
+            },
+        ),
+        (
             "Missing storage URI environment variable",
             {
                 "storage_uri": None,
@@ -78,6 +92,7 @@ def test_model_main(test_name, test_case, mock_env_vars):
     mock_hf_instance = MagicMock()
     mock_s3_instance = MagicMock()
     mock_kaggle_instance = MagicMock()
+    mock_http_instance = MagicMock()
 
     with patch(
         "pkg.initializers.model.__main__.HuggingFace",
@@ -88,7 +103,10 @@ def test_model_main(test_name, test_case, mock_env_vars):
     ) as mock_s3, patch(
         "pkg.initializers.model.__main__.Kaggle",
         return_value=mock_kaggle_instance,
-    ) as mock_kaggle:
+    ) as mock_kaggle, patch(
+        "pkg.initializers.model.http.HTTP",
+        return_value=mock_http_instance,
+    ) as mock_http:
 
         # Execute test
         if test_case["expected_error"]:
@@ -116,5 +134,13 @@ def test_model_main(test_name, test_case, mock_env_vars):
                 mock_kaggle_instance.load_config.assert_called_once()
                 mock_kaggle_instance.download_model.assert_called_once()
                 mock_kaggle.assert_called_once()
+            elif test_case["storage_uri"] and (
+                test_case["storage_uri"].startswith("http://")
+                or test_case["storage_uri"].startswith("https://")
+            ):
+                mock_http_instance.load_config.assert_called_once()
+                mock_http_instance.download_model.assert_called_once()
+                mock_http.assert_called_once()
+>>>>>>> ee8e9681 (feat(initializer): add HTTP/HTTPS storage provider with OpenDAL)
 
     print("Test execution completed")
