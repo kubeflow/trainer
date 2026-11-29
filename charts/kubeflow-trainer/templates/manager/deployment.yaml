@@ -56,16 +56,19 @@ spec:
 
         ports:
         - name: health
-          containerPort: 8081
+          containerPort: {{ include "trainer.manager.bindAddressPort" (.Values.manager.config.health.healthProbeBindAddress | default ":8081") }}
           protocol: TCP
+        {{- $metricsPort := include "trainer.manager.bindAddressPort" (.Values.manager.config.metrics.bindAddress | default ":8443") }}
+        {{- if ne $metricsPort "0" }}
         - name: metrics
-          containerPort: 8443
+          containerPort: {{ $metricsPort }}
           protocol: TCP
+        {{- end }}
         - name: webhook
-          containerPort: 9443
+          containerPort: {{ .Values.manager.config.webhook.port | default 9443 }}
           protocol: TCP
         - name: status-server
-          containerPort: 10443
+          containerPort: {{ .Values.manager.config.statusServer.port | default 10443 }}
           protocol: TCP
 
         {{- with .Values.manager.env }}
@@ -94,7 +97,7 @@ spec:
 
         livenessProbe:
           httpGet:
-            path: /healthz
+            path: /{{ .Values.manager.config.health.livenessEndpointName | default "healthz" | trimPrefix "/" }}
             port: health
           initialDelaySeconds: 15
           periodSeconds: 20
@@ -102,7 +105,7 @@ spec:
 
         readinessProbe:
           httpGet:
-            path: /readyz
+            path: /{{ .Values.manager.config.health.readinessEndpointName | default "readyz" | trimPrefix "/" }}
             port: health
           initialDelaySeconds: 10
           periodSeconds: 15

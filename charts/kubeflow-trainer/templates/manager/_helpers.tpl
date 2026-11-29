@@ -59,6 +59,13 @@ Pod annotations for the manager.
 {{- end -}}
 
 {{/*
+Return the port of a bind address such as ":8081" or "0.0.0.0:8081".
+*/}}
+{{- define "trainer.manager.bindAddressPort" -}}
+{{- . | toString | splitList ":" | last -}}
+{{- end -}}
+
+{{/*
 Create the name of the manager deployment.
 */}}
 {{- define "trainer.manager.deployment.name" -}}

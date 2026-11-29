@@ -33,6 +33,6 @@ spec:
     protocol: TCP
     targetPort: webhook
   - name: status-server
-    port: 10443
+    port: {{ .Values.manager.config.statusServer.port | default 10443 }}
     targetPort: status-server
     protocol: TCP
