@@ -143,6 +143,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// Status().Patch, when it ran, reloaded trainJob; re-resolve so the TTL matches the resourceVersion used by the delete precondition.
 	policy = resolveRunPolicy(&trainJob, defaults)
 	ttlResult, ttlErr := r.reconcileTTL(ctx, &trainJob, policy.TTLSecondsAfterFinished)
 	if ttlErr != nil || ttlResult.RequeueAfter > 0 {
@@ -288,6 +289,11 @@ func (r *TrainJobReconciler) reconcileTTL(ctx context.Context, trainJob *trainer
 			client.PropagationPolicy(metav1.DeletePropagationForeground),
 			client.Preconditions{UID: &trainJob.UID, ResourceVersion: &trainJob.ResourceVersion})
 		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		if apierrors.IsConflict(err) {
+			// The TrainJob changed or was replaced since it was read; that event triggers another reconcile.
+			ctrl.LoggerFrom(ctx).V(2).Info("Skipping TTL deletion of a TrainJob changed since it was read")
 			return ctrl.Result{}, nil
 		}
 		if err == nil {

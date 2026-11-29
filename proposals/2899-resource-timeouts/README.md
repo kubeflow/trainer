@@ -340,6 +340,10 @@ Two items for TrainJob:
 
 2. MultiKueue does not copy runtimes, so Kueue cannot strip `runPolicy.ttlSecondsAfterFinished` from a worker-cluster runtime. Admins must leave it unset there, documented alongside the existing requirement to pre-create the runtimes.
 
+### Interaction with OptimizationJob
+
+The controller skips TTL cleanup for a TrainJob whose controller owner is an OptimizationJob, whether the TTL comes from the trial's own spec or from the runtime's `runPolicy`. The OptimizationJob controller counts its existing trial TrainJobs and derives its result from them, so deleting a finished trial could cause a replacement trial and discard its result. Trials are deleted with their OptimizationJob through owner references.
+
 ### Test Plan
 
 [x] I/we understand the owners of the involved components may require updates to

@@ -697,8 +697,8 @@ func TestReconcileTTLRejectsStaleObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &TrainJobReconciler{client: cli, clock: clocktesting.NewFakePassiveClock(finished.Time)}
-	if _, err := r.reconcileTTL(ctx, job, job.Spec.TTLSecondsAfterFinished); !apierrors.IsConflict(err) {
-		t.Fatalf("Expected stale deletion rejected by its resource-version precondition, got %v", err)
+	if result, err := r.reconcileTTL(ctx, job, job.Spec.TTLSecondsAfterFinished); err != nil || !result.IsZero() {
+		t.Fatalf("Expected stale deletion skipped without error or requeue, got %v, %+v", err, result)
 	}
 	if err := cli.Get(ctx, client.ObjectKeyFromObject(job), &trainer.TrainJob{}); err != nil {
 		t.Fatalf("Expected current TrainJob retained: %v", err)
@@ -729,8 +729,8 @@ func TestReconcileTTLDeleteConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &TrainJobReconciler{client: cli, clock: clocktesting.NewFakePassiveClock(finished.Time)}
-	if _, err := r.reconcileTTL(ctx, job, ptr.To[int32](0)); !apierrors.IsConflict(err) || deletions != 1 {
-		t.Fatalf("Expected retryable deletion conflict, got %v, deletions %d", err, deletions)
+	if result, err := r.reconcileTTL(ctx, job, ptr.To[int32](0)); err != nil || !result.IsZero() || deletions != 1 {
+		t.Fatalf("Expected deletion conflict skipped without error or requeue, got %v, %+v, deletions %d", err, result, deletions)
 	}
 	if err := cli.Get(ctx, client.ObjectKeyFromObject(job), &trainer.TrainJob{}); err != nil {
 		t.Fatalf("Expected TrainJob retained after conflict: %v", err)
