@@ -25,6 +25,7 @@ import (
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -60,7 +61,10 @@ func (r *ClusterTrainingRuntime) NewObjects(ctx context.Context, trainJob *train
 	var clTrainingRuntime trainer.ClusterTrainingRuntime
 	// Try to get runtime from snapshot first
 	if err := getRuntimeSnapshot(ctx, r.client, trainJob, &clTrainingRuntime); err != nil {
-		if !apierrors.IsNotFound(err) {
+		if errors.Is(err, errorSnapshotNotOwned) {
+			ctrl.LoggerFrom(ctx).V(2).Info("Reclaiming stale runtime snapshot ConfigMap from previous TrainJob",
+				"configMap", trainJob.Name+runtimeSnapshotSuffix)
+		} else if !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("getting runtime snapshot: %w", err)
 		}
 

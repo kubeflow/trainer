@@ -18,6 +18,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -44,6 +45,7 @@ func TestGetRuntimeSnapshot(t *testing.T) {
 		inputRuntimeObj   client.Object
 		wantRuntimeObj    client.Object
 		wantError         string
+		wantIsError       error
 		wantNotFoundError bool
 	}{
 		"successfully retrieves ClusterTrainingRuntime snapshot from ConfigMap": {
@@ -275,6 +277,7 @@ spec:
 			},
 			inputRuntimeObj: &trainer.TrainingRuntime{},
 			wantError:       "invalid runtime snapshot: a snapshot configmap exists but is owned by another object",
+			wantIsError:     errorSnapshotNotOwned,
 		},
 		"returns error when ConfigMap is missing runtime data key": {
 			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
@@ -431,6 +434,12 @@ spec:
 				}
 			}
 
+			if tc.wantIsError != nil {
+				if !errors.Is(err, tc.wantIsError) {
+					t.Errorf("Expected errors.Is(err, %v), got %v", tc.wantIsError, err)
+				}
+			}
+
 			if tc.wantNotFoundError {
 				if !apierrors.IsNotFound(err) {
 					t.Errorf("Expected not found error but got %q", err.Error())
@@ -495,6 +504,31 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 				},
 			},
 		},
+		"overwrites stale existing snapshot ConfigMap owned by previous TrainJob": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("new-uid").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(),
+			runtimeObj: clusterRuntime,
+			existingCM: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-job" + runtimeSnapshotSuffix,
+					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: trainer.GroupVersion.String(),
+							Kind:       trainer.TrainJobKind,
+							Name:       "test-job",
+							UID:        "stale-uid",
+							Controller: ptr.To(true),
+						},
+					},
+				},
+				Data: map[string]string{
+					runtimeDataKey: "stale-runtime-data",
+				},
+			},
+		},
 	}
 
 	for name, tc := range cases {
@@ -524,8 +558,11 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 			}
 
 			// Verify owner reference
-			if len(cm.OwnerReferences) == 0 {
-				t.Fatal("ConfigMap should have owner reference")
+			if len(cm.OwnerReferences) != 1 {
+				t.Fatalf("ConfigMap should have exactly 1 owner reference, got %d", len(cm.OwnerReferences))
+			}
+			if cm.OwnerReferences[0].UID != tc.trainJob.UID {
+				t.Errorf("Expected owner reference UID %s, got %s", tc.trainJob.UID, cm.OwnerReferences[0].UID)
 			}
 
 			// Verify runtime data is stored correctly

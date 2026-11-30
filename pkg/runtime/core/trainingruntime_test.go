@@ -153,6 +153,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 	// TODO (andreyvelich): Add more test cases.
 	cases := map[string]struct {
 		trainingRuntime *trainer.TrainingRuntime
+		configMap       *corev1.ConfigMap
 		trainJob        *trainer.TrainJob
 		ObjCmpOpts      []cmp.Option
 		wantObjs        []runtime.Object
@@ -217,6 +218,72 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 					MinMember(32). // 32 replicas = 30 Trainer nodes + 2 Initializer.
 					MinResources(corev1.ResourceList{
 						// Trainer node has 30 CPUs + 2 CPUs from 2 initializer containers.
+						corev1.ResourceCPU: resource.MustParse("32"),
+					}).
+					SchedulingTimeout(120).
+					Obj(),
+			},
+		},
+		"succeeded to recover and build PodGroup and JobSet when stale snapshot ConfigMap exists from previous TrainJob": {
+			trainingRuntime: testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").
+				RuntimeSpec(
+					testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+						WithMLPolicy(
+							testingutil.MakeMLPolicyWrapper().
+								WithNumNodes(100).
+								Obj(),
+						).
+						PodGroupPolicyCoschedulingSchedulingTimeout(120).
+						Container(constants.DatasetInitializer, constants.DatasetInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+						Container(constants.ModelInitializer, constants.ModelInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+						Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+						Obj(),
+				).Obj(),
+			configMap: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-job-runtime-snapshot",
+					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: trainer.GroupVersion.String(),
+							Kind:       trainer.TrainJobKind,
+							Name:       "test-job",
+							UID:        "stale-uid-123",
+							Controller: ptr.To(true),
+						},
+					},
+				},
+				Data: map[string]string{
+					runtimeDataKey: "stale-runtime-data",
+				},
+			},
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Suspend(true).
+				UID("new-uid-456").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				Trainer(
+					testingutil.MakeTrainJobTrainerWrapper().
+						NumNodes(30).
+						Obj(),
+				).
+				Obj(),
+			wantObjs: []runtime.Object{
+				testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "new-uid-456").
+					Suspend(true).
+					PodLabel(schedulerpluginsv1alpha1.PodGroupLabel, "test-job").
+					Replicas(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node, constants.Launcher).
+					Parallelism(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Launcher).
+					Completions(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Launcher).
+					NumNodes(30).
+					Container(constants.DatasetInitializer, constants.DatasetInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+					Container(constants.ModelInitializer, constants.ModelInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+					Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+					Obj(),
+				testingutil.MakeSchedulerPluginsPodGroup(metav1.NamespaceDefault, "test-job").
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "new-uid-456").
+					MinMember(32).
+					MinResources(corev1.ResourceList{
 						corev1.ResourceCPU: resource.MustParse("32"),
 					}).
 					SchedulingTimeout(120).
@@ -2543,6 +2610,9 @@ test-job-node-0-1.test-job slots=8
 			if tc.trainingRuntime != nil {
 				clientBuilder.WithObjects(tc.trainingRuntime)
 			}
+			if tc.configMap != nil {
+				clientBuilder.WithObjects(tc.configMap)
+			}
 			c := clientBuilder.Build()
 
 			trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), nil)
@@ -2562,6 +2632,27 @@ test-job-node-0-1.test-job slots=8
 
 			if diff := cmp.Diff(tc.wantObjs, resultObjs, append(cmpOpts, tc.ObjCmpOpts...)...); len(diff) != 0 {
 				t.Errorf("Unexpected objects (-want,+got):\n%s", diff)
+			}
+
+			if tc.configMap != nil && tc.wantError == nil {
+				snapshotCM := &corev1.ConfigMap{}
+				cmKey := client.ObjectKey{
+					Name:      tc.trainJob.Name + runtimeSnapshotSuffix,
+					Namespace: tc.trainJob.Namespace,
+				}
+				if err := c.Get(ctx, cmKey, snapshotCM); err != nil {
+					t.Errorf("Expected snapshot ConfigMap to exist after NewObjects, got err: %v", err)
+				} else {
+					if len(snapshotCM.OwnerReferences) != 1 {
+						t.Errorf("Expected snapshot ConfigMap to have exactly 1 owner reference, got %d", len(snapshotCM.OwnerReferences))
+					}
+					if owner := metav1.GetControllerOf(snapshotCM); owner == nil || owner.UID != tc.trainJob.UID {
+						t.Errorf("Expected snapshot ConfigMap to be owned by %s, got owner: %+v", tc.trainJob.UID, owner)
+					}
+					if snapshotCM.Data[runtimeDataKey] == tc.configMap.Data[runtimeDataKey] {
+						t.Errorf("Expected snapshot ConfigMap data to be refreshed from live runtime, but still had stale data")
+					}
+				}
 			}
 		})
 	}

@@ -18,12 +18,15 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -33,6 +36,10 @@ import (
 const (
 	runtimeSnapshotSuffix = "-runtime-snapshot"
 	runtimeDataKey        = "runtime"
+)
+
+var (
+	errorSnapshotNotOwned = errors.New("a snapshot configmap exists but is owned by another object")
 )
 
 // getRuntimeSnapshot retrieves the runtime snapshot from the ConfigMap and unmarshalls the value into runtimeObj.
@@ -51,7 +58,7 @@ func getRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.
 
 	// Validate snapshot belongs to this TrainJob
 	if owner := metav1.GetControllerOf(cm); owner == nil || owner.UID != trainJob.UID {
-		return fmt.Errorf("invalid runtime snapshot: a snapshot configmap exists but is owned by another object")
+		return fmt.Errorf("invalid runtime snapshot: %w", errorSnapshotNotOwned)
 	}
 
 	// Read the runtime data from ConfigMap
@@ -96,7 +103,7 @@ func getRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.
 
 // createRuntimeSnapshot creates a ConfigMap containing a YAML-serialized snapshot of the runtime configuration.
 // The ConfigMap is owned by the TrainJob and will be automatically deleted when the TrainJob is deleted.
-// An existing configmap will be overwritten. Callers must only invoke this when no snapshot exists.
+// An existing configmap will be overwritten in-place.
 func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.TrainJob, runtimeObj client.Object) error {
 	// client.Get() does not populate TypeMeta on typed objects, so the GVK must be resolved
 	// from the scheme before serializing. Otherwise the stored snapshot has an empty
@@ -111,6 +118,36 @@ func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *train
 	runtimeYAML, err := yaml.Marshal(runtimeObj)
 	if err != nil {
 		return fmt.Errorf("marshaling runtime to YAML: %w", err)
+	}
+
+	cmKey := client.ObjectKey{
+		Name:      trainJob.Name + runtimeSnapshotSuffix,
+		Namespace: trainJob.Namespace,
+	}
+	existingCM := &corev1.ConfigMap{}
+	err = c.Get(ctx, cmKey, existingCM)
+	if err == nil {
+		// Overwrite existing ConfigMap in-place with single new controller owner reference
+		existingCM.OwnerReferences = []metav1.OwnerReference{
+			{
+				APIVersion:         trainer.GroupVersion.String(),
+				Kind:               trainer.TrainJobKind,
+				Name:               trainJob.Name,
+				UID:                trainJob.UID,
+				Controller:         ptr.To(true),
+				BlockOwnerDeletion: ptr.To(true),
+			},
+		}
+		if existingCM.Data == nil {
+			existingCM.Data = make(map[string]string)
+		}
+		existingCM.Data[runtimeDataKey] = string(runtimeYAML)
+		if err := c.Update(ctx, existingCM); err != nil {
+			return fmt.Errorf("updating runtime snapshot ConfigMap: %w", err)
+		}
+		return nil
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("getting existing runtime snapshot ConfigMap: %w", err)
 	}
 
 	// Create ConfigMap ApplyConfiguration with runtime snapshot
