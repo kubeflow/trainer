@@ -473,6 +473,7 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 		trainJob   *trainer.TrainJob
 		runtimeObj client.Object
 		existingCM *corev1.ConfigMap // Pre-existing ConfigMap to test idempotency
+		wantError  string
 	}{
 		"successfully creates snapshot ConfigMap for ClusterTrainingRuntime": {
 			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
@@ -529,6 +530,58 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 				},
 			},
 		},
+		"rejects overwriting ConfigMap controlled by unrelated resource kind": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("new-uid").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(),
+			runtimeObj: clusterRuntime,
+			existingCM: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-job" + runtimeSnapshotSuffix,
+					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: "apps/v1",
+							Kind:       "Deployment",
+							Name:       "test-job",
+							UID:        "deploy-uid",
+							Controller: ptr.To(true),
+						},
+					},
+				},
+				Data: map[string]string{
+					runtimeDataKey: "deployment-managed-data",
+				},
+			},
+			wantError: `cannot overwrite runtime snapshot ConfigMap controlled by Deployment "test-job"`,
+		},
+		"rejects overwriting ConfigMap controlled by different-name TrainJob": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("new-uid").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(),
+			runtimeObj: clusterRuntime,
+			existingCM: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-job" + runtimeSnapshotSuffix,
+					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: trainer.GroupVersion.String(),
+							Kind:       trainer.TrainJobKind,
+							Name:       "other-job",
+							UID:        "other-uid",
+							Controller: ptr.To(true),
+						},
+					},
+				},
+				Data: map[string]string{
+					runtimeDataKey: "other-job-data",
+				},
+			},
+			wantError: `cannot overwrite runtime snapshot ConfigMap controlled by TrainJob "other-job"`,
+		},
 	}
 
 	for name, tc := range cases {
@@ -543,6 +596,30 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 			c := clientBuilder.Build()
 
 			err := createRuntimeSnapshot(ctx, c, tc.trainJob, tc.runtimeObj)
+			if tc.wantError != "" {
+				if err == nil {
+					t.Fatalf("Expected error containing %q, got nil", tc.wantError)
+				}
+				if !strings.Contains(err.Error(), tc.wantError) {
+					t.Errorf("Expected error containing %q, got %q", tc.wantError, err.Error())
+				}
+				// Verify existing ConfigMap was left unchanged
+				cm := &corev1.ConfigMap{}
+				cmKey := client.ObjectKey{
+					Name:      tc.trainJob.Name + runtimeSnapshotSuffix,
+					Namespace: tc.trainJob.Namespace,
+				}
+				if getErr := c.Get(ctx, cmKey, cm); getErr != nil {
+					t.Fatalf("Failed to get ConfigMap after rejected update: %v", getErr)
+				}
+				if diff := cmp.Diff(tc.existingCM.OwnerReferences, cm.OwnerReferences); diff != "" {
+					t.Errorf("ConfigMap OwnerReferences should be unchanged (-want +got):\n%s", diff)
+				}
+				if diff := cmp.Diff(tc.existingCM.Data, cm.Data); diff != "" {
+					t.Errorf("ConfigMap Data should be unchanged (-want +got):\n%s", diff)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Unexpected error creating snapshot: %v", err)
 			}

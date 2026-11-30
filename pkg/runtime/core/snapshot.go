@@ -127,6 +127,10 @@ func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *train
 	existingCM := &corev1.ConfigMap{}
 	err = c.Get(ctx, cmKey, existingCM)
 	if err == nil {
+		if owner := metav1.GetControllerOf(existingCM); owner != nil && (owner.Kind != trainer.TrainJobKind || owner.Name != trainJob.Name) {
+			return fmt.Errorf("cannot overwrite runtime snapshot ConfigMap controlled by %s %q", owner.Kind, owner.Name)
+		}
+
 		// Overwrite existing ConfigMap in-place with single new controller owner reference
 		existingCM.OwnerReferences = []metav1.OwnerReference{
 			{
@@ -146,7 +150,8 @@ func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *train
 			return fmt.Errorf("updating runtime snapshot ConfigMap: %w", err)
 		}
 		return nil
-	} else if !apierrors.IsNotFound(err) {
+	}
+	if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("getting existing runtime snapshot ConfigMap: %w", err)
 	}
 
