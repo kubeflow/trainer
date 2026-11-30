@@ -2,7 +2,7 @@
 
 ## Summary
 
-The MPI plugin supports two replicatedJobs, `launcher` and `node`, sized by one `numNodes` and given one `numProcPerNode`. This KEP lets an MPI runtime declare several node groups, each a replicatedJob with its own pod template, and lets a TrainJob set the size, slots, image and resources of each group and of the launcher with one shared schema. The plugin finds the launcher and the groups through `mlPolicy.mpi`, not through replicatedJob names or the `trainer.kubeflow.org/trainjob-ancestor-step` label. Runtimes that do not use the new fields keep today's behaviour.
+The MPI plugin supports two replicatedJobs, `launcher` and `node`, sized by one `numNodes` and given one `numProcPerNode`. This KEP lets an MPI runtime declare several node groups, each a replicatedJob with its own pod template, and lets a TrainJob set the size, slots, image and resources of each group and of the launcher with one shared schema. The plugin finds the launcher and the groups through `mlPolicy.mpi`, not through replicatedJob names or the `trainer.kubeflow.org/trainjob-ancestor-step` label. The launcher also forwards the TrainJob environment to every MPI rank, which today needs `mpirun -x` ([#3427](https://github.com/kubeflow/trainer/issues/3427)). Apart from that, runtimes that do not use the new fields keep today's behaviour.
 
 ## Motivation
 
@@ -21,7 +21,8 @@ A runtime could declare every flavour as its own replicatedJob, but a runtime is
 - One MPI TrainJob with several node groups, each with its own pod template, pod count and slots.
 - One TrainJob schema for the launcher and the node groups.
 - Runtimes that offer groups which stay disabled unless a TrainJob enables them.
-- No change for existing runtimes and TrainJobs.
+- The TrainJob environment reaches every MPI rank, not only the launcher.
+- No other change for existing runtimes and TrainJobs.
 
 ### Non-Goals
 
@@ -115,11 +116,13 @@ With this KEP, the flavour selectors and tolerations stay in the pod templates o
 
 Groups can use different images, for example CUDA and ROCm builds, but they must ship compatible MPI versions, since the launcher starts the MPI daemons on every host over SSH.
 
-`env` on a node group reaches its pod but not its ranks, which inherit the environment of the daemon started over SSH. Variables for the ranks belong on the launcher, with `mpirun -x` for Open MPI.
+`env` on a node group reaches its pod but not its ranks, which inherit the environment of the daemon started over SSH. The TrainJob environment reaches them because the launcher forwards it, as described in Design Details.
 
 ### Risks and Mitigations
 
 A wrong `jobName`, `containerName` or group `name` would silently drop hosts, which is the failure this KEP removes. The runtime and TrainJob webhooks reject names that do not resolve.
+
+Forwarding is on by default, so an Open MPI 4 runtime whose command uses `mpirun -x` fails at launch after the upgrade, since Open MPI 4 does not allow mixing `-x` with `mca_base_env_list`. Such runtimes set `forwardEnv: false` or drop `-x`, and the release note calls this out.
 
 MPI runtimes can be configured in two ways until the flat fields are deprecated for MPI. The webhooks reject a TrainJob that mixes them.
 
@@ -149,6 +152,15 @@ type MPIMLPolicySource struct {
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	NodeGroups []MPINodeGroup `json:"nodeGroups,omitempty"`
+
+	// forwardEnv defines whether the MPI plugin forwards the TrainJob environment variables
+	// from the launcher to every MPI rank. For Open MPI, the plugin adds their names to
+	// OMPI_MCA_mca_base_env_list on the launcher. Open MPI 4 aborts when that parameter is
+	// combined with mpirun -x, so Open MPI 4 runtimes whose command uses -x set it to false.
+	// Defaults to true.
+	// +kubebuilder:default=true
+	// +optional
+	ForwardEnv *bool `json:"forwardEnv,omitempty"`
 }
 
 // MPILauncher references the replicatedJob that runs mpirun.
@@ -294,7 +306,7 @@ type MPIGroupOverride struct {
 	// env is the list of environment variables to set in the MPI container of the group.
 	// These values will be merged with the environments of the container in the runtime.
 	// MPI ranks started over SSH do not inherit the environment of a node group container,
-	// so variables for the ranks belong on the launcher, for example with `mpirun -x`.
+	// so variables for the ranks belong on the launcher, which forwards its env to every rank.
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=128
@@ -316,6 +328,15 @@ Matching and overrides:
 - `image`, `command`, `args`, `env` and `resourcesPerNode` go only to the MPI container of the group, so sidecars and init containers are untouched. `env` is upserted and `resourcesPerNode` merged as the flat fields are today.
 - A group whose `numNodes` resolves to 0 is removed from the JobSet, together with the `dependsOn`, `successPolicy` and `failurePolicy` entries that reference it. At least one MPI host must remain.
 - When the runtime declares `nodeGroups`, the flat `spec.trainer` fields, `resourceClaimsPerNode` included, are rejected, `mlPolicy.numNodes` must be unset, and no replicatedJob may carry the `trainjob-ancestor-step: trainer` label, since the launcher is the trainer step. The new TrainJob fields are rejected on runtimes without `nodeGroups`.
+
+Environment ([#3427](https://github.com/kubeflow/trainer/issues/3427)):
+
+- The TrainJob environment is `spec.trainer.env`, or `spec.trainer.launcher.env` for runtimes with node groups. It is set on the launcher container, where `mpirun` runs, and the MPI plugin forwards it to every rank by adding the variable names to `OMPI_MCA_mca_base_env_list` on the launcher, merged with a value the runtime already sets. Ranks started over SSH do not inherit the environment of their own Pod, so without this the values reach them only through `mpirun -x`.
+- Variables set with `fieldRef` or `resourceFieldRef` are not forwarded, since every rank would get the Pod name, IP or limits of the launcher.
+- `env` of a node group is not forwarded, since forwarding sends the launcher value to every rank. It reaches the container of the group only.
+- Open MPI 5 merges `mca_base_env_list` with `mpirun -x`, while Open MPI 4 aborts. `mlPolicy.mpi.forwardEnv: false` turns forwarding off for Open MPI 4 runtimes whose command uses `-x`.
+
+We checked this on Open MPI 4.1.4 and 5.0.7 with a launcher and a worker connected over SSH.
 
 With groups `cpu` (32 slots), `l40s` and `w7900` and a launcher that runs as a node, a TrainJob `mixed` that enables one `cpu` host, two single GPU `l40s` pods and one `w7900` host with 2 slots gets this hostfile, in replicatedJob order:
 
@@ -343,14 +364,14 @@ Controller changes:
 
 Current coverage on 2026-09-30, from `go test -cover`, and what each package gains:
 
-- `pkg/runtime/framework/plugins/mpi`, 87.4%: resolution order, per group slots and GPU fallback, hostfile lines, groups with `numNodes` 0, TrainJob validation.
+- `pkg/runtime/framework/plugins/mpi`, 87.4%: resolution order, per group slots and GPU fallback, hostfile lines, groups with `numNodes` 0, TrainJob validation, forwarded variable names with the `fieldRef` and `resourceFieldRef` exclusions and `forwardEnv: false`.
 - `pkg/runtime/framework/plugins/jobset`, 85.5%: container fields reach only the named container, removed groups and their `dependsOn` entries.
 - `pkg/runtime/core`, 68.4%: per group resources merged into the named container.
 - `pkg/webhooks`, 69.6%: every rejected combination listed above.
 
 #### E2E tests
 
-A TrainJob against a runtime with two CPU node groups of different slots, checking that every host runs the expected number of ranks.
+A TrainJob against a runtime with two CPU node groups of different slots, checking that every host runs the expected number of ranks. A TrainJob with `spec.trainer.env` on the Open MPI 4 and Open MPI 5 runtimes, checking that every rank sees the values.
 
 #### Integration tests
 
@@ -365,7 +386,8 @@ The new fields are optional additions to `v1alpha1` and graduate with the API.
 - 2026-09-14: Issue [#4064](https://github.com/kubeflow/trainer/issues/4064) opened.
 - 2026-09-30: Alternative with a flat launcher proposed in [#4064](https://github.com/kubeflow/trainer/issues/4064#issuecomment-5901663962).
 - 2026-09-30: KEP drafted. A prototype with the same input shape, built on plain Jobs, runs at CERN, including on AMD W7900 nodes.
-- 2026-10-22: Draft implementation in #1234.
+- 2026-10-22: Draft implementation in #4296.
+- 2026-11-27: Environment propagation for MPI moved into this KEP ([comment](https://github.com/kubeflow/trainer/issues/3427#issuecomment-7213227825)).
 
 ## Drawbacks
 
