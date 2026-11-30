@@ -33,9 +33,9 @@ runtimes. For the example below, you need:
 
 - Kubeflow Trainer 2.4 or later to enable the OptimizationJob CRD and controller.
 - The default `torch-distributed` ClusterTrainingRuntime.
-- The `OptimizationJob` alpha feature gate enabled on the Trainer controller (`OptimizationJob` depends
-  on `TrainJobStatus`, which is Beta and enabled by default; on Trainer 2.4 where `TrainJobStatus`
-  was Alpha, also enable `TrainJobStatus=true`):
+- The following feature gates enabled:
+  - `OptimizationJob` (alpha, disabled by default)
+  - `TrainJobStatus` (beta, enabled by default in Kubeflow Trainer 2.5)
 
   ```text
   --feature-gates=OptimizationJob=true

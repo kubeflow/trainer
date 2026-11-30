@@ -557,9 +557,7 @@ func nodeContainerRequests(cpu, memory string) *corev1ac.ResourceRequirementsApp
 }
 
 func TestRunComponentBuilderPlugins(t *testing.T) {
-	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
-	// TrainJobStatus requires status server config and TLS secret; tested separately in plugins/trainjobstatus.
-	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobStatus, false)
+	const testCACert = "test-ca-cert-data"
 
 	cases := map[string]struct {
 		registry        fwkplugins.Registry
@@ -2318,9 +2316,7 @@ test-job-node-0-1.test-job slots=1
 		"an empty registry": {},
 	}
 	cmpOpts := []cmp.Option{
-		cmpopts.SortSlices(func(a, b apiruntime.Object) bool {
-			return a.GetObjectKind().GroupVersionKind().String() < b.GetObjectKind().GroupVersionKind().String()
-		}),
+		cmpopts.SortSlices(testingutil.CompareObjectsByGVKAndName),
 		cmp.Comparer(testingutil.MPISecretDataComparer),
 	}
 	for name, tc := range cases {
@@ -2328,10 +2324,11 @@ test-job-node-0-1.test-job slots=1
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 
-			clientBuilder := testingutil.NewClientBuilder()
+			clientBuilder := testingutil.NewClientBuilder().
+				WithObjects(testingutil.MakeWebhookCertSecret(testCACert))
 			c := clientBuilder.Build()
 
-			fwk, err := New(ctx, c, tc.registry, testingutil.AsIndex(clientBuilder), nil)
+			fwk, err := New(ctx, c, tc.registry, testingutil.AsIndex(clientBuilder), testingutil.DefaultTestConfiguration())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2383,7 +2380,14 @@ test-job-node-0-1.test-job slots=1
 				t.Errorf("Pipeline built unrecognizable objects: %v", err)
 			}
 
-			if diff := cmp.Diff(tc.wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
+			wantObjs := tc.wantObjs
+			if tc.wantError == nil && len(tc.registry) > 0 && tc.runtimeInfo != nil && tc.trainJob != nil {
+				wantObjs = append(
+					append([]apiruntime.Object(nil), wantObjs...),
+					testingutil.MakeTrainJobStatusConfigMap(tc.trainJob.Namespace, tc.trainJob.Name, string(tc.trainJob.UID), testCACert),
+				)
+			}
+			if diff := cmp.Diff(wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
 				t.Errorf("Unexpected objects (-want,+got):\n%s", diff)
 			}
 		})

@@ -8,10 +8,10 @@ pairs) directly into `TrainJob.status.trainerStatus` in real time. This eliminat
 to manually parse or scrape container logs to monitor training health and performance.
 
 :::{important}
-The TrainJob progress feature was introduced in Kubeflow Trainer v2.2.0. The `TrainJobStatus`
-feature is Beta and enabled by default, so no configuration is required for normal use.
-On earlier releases where it was Alpha (such as v2.2.0–v2.4.x), enable it explicitly via
-`--feature-gates=TrainJobStatus=true` or Helm (`manager.config.featureGates.TrainJobStatus=true`).
+The TrainJob progress feature requires the `TrainJobStatus` feature gate to be enabled on the controller. The feature gate was introduced in v2.2 as alpha (disabled by default) and promoted to beta (enabled by default) in v2.5.
+
+The feature gate is configured using the
+`--feature-gates=TrainJobStatus=<value>` controller flag or, if deploying by Helm, set `manager.config.featureGates.TrainJobStatus=<value>`.
 :::
 
 :::{note}
@@ -23,26 +23,6 @@ to understand the basics of Kubeflow Trainer.
 
 - Kubeflow Trainer v2.2.0 or later installed on your cluster.
 - For SDK-based progress reporting: Kubeflow SDK `>= 0.5.0`.
-
-`TrainJobStatus` is a Beta feature and is enabled by default, so no configuration is required for normal use
-(earlier releases where it was Alpha require `--feature-gates=TrainJobStatus=true` or
-`manager.config.featureGates.TrainJobStatus=true` in Helm).
-
-Before disabling `TrainJobStatus`, ensure dependent Alpha features such as `OptimizationJob` are
-also disabled (`OptimizationJob=false`), or the controller will fail its startup feature-gate
-dependency check and exit.
-
-Administrators can opt out by passing `--feature-gates=TrainJobStatus=false` to the controller at startup,
-or with Helm by passing `--set manager.config.featureGates.TrainJobStatus=false` (or in `values.yaml`):
-
-```yaml
-manager:
-  config:
-    featureGates:
-      TrainJobStatus: false
-```
-
-The command-line flag takes precedence over any value set in the controller config file.
 
 ### Status server rate limits
 

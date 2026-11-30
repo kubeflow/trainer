@@ -146,8 +146,7 @@ func wantDRATorchJobSet(requests corev1.ResourceList, numProcPerNode string) *te
 func TestTrainingRuntimeNewObjects(t *testing.T) {
 	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobDynamicResourceAllocation, true)
-	// TrainJobStatus requires status server config and TLS secret; tested separately in plugins/trainjobstatus.
-	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobStatus, false)
+	const testCACert = "test-ca-cert-data"
 	resRequests := corev1.ResourceList{
 		corev1.ResourceCPU: resource.MustParse("1"),
 	}
@@ -2519,9 +2518,7 @@ test-job-node-0-1.test-job slots=8
 		},
 	}
 	cmpOpts := []cmp.Option{
-		cmpopts.SortSlices(func(a, b runtime.Object) bool {
-			return a.GetObjectKind().GroupVersionKind().String() < b.GetObjectKind().GroupVersionKind().String()
-		}),
+		cmpopts.SortSlices(testingutil.CompareObjectsByGVKAndName),
 		cmpopts.SortSlices(func(a, b corev1.EnvVar) bool {
 			return a.Name < b.Name
 		}),
@@ -2541,13 +2538,14 @@ test-job-node-0-1.test-job slots=8
 			var cancel func()
 			ctx, cancel = context.WithCancel(ctx)
 			t.Cleanup(cancel)
-			clientBuilder := testingutil.NewClientBuilder()
+			clientBuilder := testingutil.NewClientBuilder().
+				WithObjects(testingutil.MakeWebhookCertSecret(testCACert))
 			if tc.trainingRuntime != nil {
 				clientBuilder.WithObjects(tc.trainingRuntime)
 			}
 			c := clientBuilder.Build()
 
-			trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), nil)
+			trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), testingutil.DefaultTestConfiguration())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2562,7 +2560,11 @@ test-job-node-0-1.test-job slots=8
 				t.Errorf("Pipeline built unrecognizable objects: %v", err)
 			}
 
-			if diff := cmp.Diff(tc.wantObjs, resultObjs, append(cmpOpts, tc.ObjCmpOpts...)...); len(diff) != 0 {
+			wantObjs := tc.wantObjs
+			if tc.wantError == nil {
+				wantObjs = testingutil.WithExpectedTrainJobStatus(wantObjs, tc.trainJob, constants.Node, testCACert)
+			}
+			if diff := cmp.Diff(wantObjs, resultObjs, append(cmpOpts, tc.ObjCmpOpts...)...); len(diff) != 0 {
 				t.Errorf("Unexpected objects (-want,+got):\n%s", diff)
 			}
 		})
