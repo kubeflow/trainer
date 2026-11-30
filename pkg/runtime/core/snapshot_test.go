@@ -582,6 +582,32 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 			},
 			wantError: `cannot overwrite runtime snapshot ConfigMap controlled by TrainJob "other-job"`,
 		},
+		"rejects overwriting ConfigMap controlled by different API group TrainJob": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("new-uid").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(),
+			runtimeObj: clusterRuntime,
+			existingCM: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-job" + runtimeSnapshotSuffix,
+					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: "custom.io/v1",
+							Kind:       trainer.TrainJobKind,
+							Name:       "test-job",
+							UID:        "other-uid",
+							Controller: ptr.To(true),
+						},
+					},
+				},
+				Data: map[string]string{
+					runtimeDataKey: "other-group-data",
+				},
+			},
+			wantError: `cannot overwrite runtime snapshot ConfigMap controlled by TrainJob "test-job"`,
+		},
 	}
 
 	for name, tc := range cases {

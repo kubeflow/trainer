@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/utils/ptr"
@@ -127,8 +128,11 @@ func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *train
 	existingCM := &corev1.ConfigMap{}
 	err = c.Get(ctx, cmKey, existingCM)
 	if err == nil {
-		if owner := metav1.GetControllerOf(existingCM); owner != nil && (owner.Kind != trainer.TrainJobKind || owner.Name != trainJob.Name) {
-			return fmt.Errorf("cannot overwrite runtime snapshot ConfigMap controlled by %s %q", owner.Kind, owner.Name)
+		if owner := metav1.GetControllerOf(existingCM); owner != nil {
+			ownerGV, parseErr := schema.ParseGroupVersion(owner.APIVersion)
+			if parseErr != nil || ownerGV.Group != trainer.GroupVersion.Group || owner.Kind != trainer.TrainJobKind || owner.Name != trainJob.Name {
+				return fmt.Errorf("cannot overwrite runtime snapshot ConfigMap controlled by %s %q", owner.Kind, owner.Name)
+			}
 		}
 
 		// Overwrite existing ConfigMap in-place with single new controller owner reference
