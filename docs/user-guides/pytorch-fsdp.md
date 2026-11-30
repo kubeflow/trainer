@@ -64,6 +64,7 @@ def fine_tune_t5(
 ):
     import functools
     import os
+    from datetime import timedelta
 
     import torch
     import torch.distributed as dist
@@ -81,7 +82,9 @@ def fine_tune_t5(
     local_rank = int(os.environ["LOCAL_RANK"])
     torch.cuda.set_device(local_rank)
     device = torch.device("cuda", local_rank)
-    dist.init_process_group(backend="nccl")
+    # Local rank 0 prepares the dataset while the other ranks wait at a barrier,
+    # so allow more than the 10-minute NCCL default.
+    dist.init_process_group(backend="nccl", timeout=timedelta(minutes=30))
 
     try:
         set_seed(42)
