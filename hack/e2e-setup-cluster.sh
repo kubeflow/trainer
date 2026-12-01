@@ -151,6 +151,11 @@ ${CONTAINER_RUNTIME} build . -f cmd/runtimes/deepspeed/Dockerfile -t ${DEEPSPEED
 echo "Pull JAX runtime image"
 ${CONTAINER_RUNTIME} pull ${JAX_RUNTIME_IMAGE}
 
+echo "Load common Kubeflow Trainer and Runtime images into Kind"
+load_image_to_kind "${CONTROLLER_MANAGER_CI_IMAGE}" "${CLUSTER_NAME}"
+load_image_to_kind "${DEEPSPEED_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
+load_image_to_kind "${JAX_RUNTIME_IMAGE}" "${CLUSTER_NAME}"
+
 if [ "${CLUSTER_TYPE}" = "gpu" ]; then
   ${CONTAINER_RUNTIME} build . -f cmd/initializers/dataset/Dockerfile -t ${DATASET_INITIALIZER_CI_IMAGE}
   ${CONTAINER_RUNTIME} build . -f cmd/initializers/model/Dockerfile -t ${MODEL_INITIALIZER_CI_IMAGE}
@@ -178,11 +183,6 @@ else
   load_image_to_kind "${OPTUNA_SUGGESTION_IMAGE}" "${CLUSTER_NAME}"
   load_image_to_kind "${TORCH_DISTRIBUTED_IMAGE}" "${CLUSTER_NAME}"
 fi
-
-echo "Load common Kubeflow Trainer and Runtime images into Kind"
-load_image_to_kind "${CONTROLLER_MANAGER_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${DEEPSPEED_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${JAX_RUNTIME_IMAGE}" "${CLUSTER_NAME}"
 
 # ==========================================
 # 3. Deploy Control Plane & Runtimes
