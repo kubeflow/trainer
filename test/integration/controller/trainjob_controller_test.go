@@ -1506,7 +1506,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 								},
 								corev1.EnvVar{
 									Name:  constants.OpenMPIEnvKeyRSHArgs,
-									Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+									Value: constants.MPIEnvDefaultValueSSHArgs,
 								},
 								corev1.EnvVar{
 									Name:  constants.PRTEEnvHostFileLocation,
@@ -1522,7 +1522,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 								},
 								corev1.EnvVar{
 									Name:  constants.PRTEEnvKeySSHArgs,
-									Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+									Value: constants.MPIEnvDefaultValueSSHArgs,
 								},
 							).
 							Env(constants.Node, constants.Node,
@@ -2004,8 +2004,12 @@ alpha-node-0-1.alpha slots=8
 									Value: fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName),
 								},
 								corev1.EnvVar{
+									Name:  constants.IntelMPIEnvPerHost,
+									Value: "4",
+								},
+								corev1.EnvVar{
 									Name:  constants.IntelMPIEnvBootstrapExecExtraArgs,
-									Value: constants.IntelMPIEnvDefaultValueBootstrapExecExtraArgs,
+									Value: constants.MPIEnvDefaultValueSSHArgs,
 								},
 							).
 							Env(constants.Node, constants.Node,
@@ -2201,7 +2205,7 @@ alpha-node-0-1.alpha:4
 								},
 								corev1.EnvVar{
 									Name:  constants.MPICHEnvLauncherExtraArgs,
-									Value: constants.MPICHEnvDefaultValueLauncherExtraArgs,
+									Value: constants.MPIEnvDefaultValueSSHArgs,
 								},
 							).
 							Env(constants.Node, constants.Node,

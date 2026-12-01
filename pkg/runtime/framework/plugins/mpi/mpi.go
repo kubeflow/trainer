@@ -219,7 +219,7 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 							WithValue(strconv.Itoa(int(ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.NumProcPerNode, 1)))),
 						*corev1ac.EnvVar().
 							WithName(constants.OpenMPIEnvKeyRSHArgs).
-							WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
 						// Open MPI >= 5.0 replaced ORTE with PRTE and ignores the OMPI_MCA_orte_*
 						// keys above without warning, which silently collapses a multi-node job
 						// onto the launcher. Emit the PRTE equivalents as well so the same
@@ -243,7 +243,7 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 							WithValue(strconv.Itoa(int(*info.RuntimePolicy.MLPolicySource.MPI.NumProcPerNode))),
 						*corev1ac.EnvVar().
 							WithName(constants.PRTEEnvKeySSHArgs).
-							WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
 					)
 				case trainer.MPIImplementationIntel:
 					apply.UpsertEnvVars(
@@ -252,8 +252,11 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 							WithName(constants.IntelMPIEnvHostFile).
 							WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
 						*corev1ac.EnvVar().
+							WithName(constants.IntelMPIEnvPerHost).
+							WithValue(strconv.Itoa(int(*info.RuntimePolicy.MLPolicySource.MPI.NumProcPerNode))),
+						*corev1ac.EnvVar().
 							WithName(constants.IntelMPIEnvBootstrapExecExtraArgs).
-							WithValue(constants.IntelMPIEnvDefaultValueBootstrapExecExtraArgs),
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
 					)
 				case trainer.MPIImplementationMPICH:
 					apply.UpsertEnvVars(
@@ -263,10 +266,10 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 							WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
 						*corev1ac.EnvVar().
 							WithName(constants.MPICHEnvLauncherExtraArgs).
-							WithValue(constants.MPICHEnvDefaultValueLauncherExtraArgs),
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
 					)
 				default:
-					return fmt.Errorf("MPI implementation for %v doesn't supported", info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation)
+					return fmt.Errorf("unsupported MPI implementation %q", *info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation)
 				}
 			}
 		}

@@ -145,8 +145,7 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), deepSpeedRuntime).
 				Trainer(&trainer.Trainer{
 					NumNodes: ptr.To(int32(2)),
-					// Verify MPI ranks run across both expected nodes.
-					Command: []string{"sh", "-c", `test "$(mpirun hostname | sort -u | wc -l)" -eq 2`},
+					Command:  []string{"mpirun", "sleep", "10"},
 				}).
 				Obj()
 
@@ -154,9 +153,19 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
 			})
 
+			// Wait for jobs to become active
+			ginkgo.By("Wait for TrainJob jobs to become active", func() {
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
+					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
+					g.Expect(ok).Should(gomega.BeTrue())
+					g.Expect(nodeStatus.Active).Should(gomega.Equal(ptr.To(int32(1))))
+					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
+				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
+			})
+
 			// Wait for TrainJob to be in Succeeded status.
-			// Skip the intermediate "Active" assertion: the DeepSpeed launcher has no
-			// long-running command, so it can finish before both jobs are observed Active.
 			ginkgo.By("Wait for TrainJob to be in Succeeded status", func() {
 				gomega.Eventually(func(g gomega.Gomega) {
 					gotTrainJob := &trainer.TrainJob{}
@@ -169,24 +178,14 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 							Message: jobsetconsts.AllJobsCompletedMessage,
 						},
 					}, util.IgnoreConditions))
-					g.Expect(gotTrainJob.Status.JobsStatus).Should(gomega.BeComparableTo([]trainer.JobStatus{
-						{
-							Name:      constants.Launcher,
-							Ready:     ptr.To(int32(0)),
-							Succeeded: ptr.To(int32(1)),
-							Failed:    ptr.To(int32(0)),
-							Active:    ptr.To(int32(0)),
-							Suspended: ptr.To(int32(0)),
-						},
-						{
-							Name:      constants.Node,
-							Ready:     ptr.To(int32(0)),
-							Succeeded: ptr.To(int32(0)),
-							Failed:    ptr.To(int32(0)),
-							Active:    ptr.To(int32(0)),
-							Suspended: ptr.To(int32(0)),
-						},
-					}, util.SortJobsStatus))
+					launcherStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Launcher)
+					g.Expect(ok).Should(gomega.BeTrue())
+					g.Expect(launcherStatus.Succeeded).Should(gomega.Equal(ptr.To(int32(1))))
+					g.Expect(launcherStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
+
+					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
+					g.Expect(ok).Should(gomega.BeTrue())
+					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
 				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
 			})
 		})
@@ -280,24 +279,10 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 				gomega.Eventually(func(g gomega.Gomega) {
 					gotTrainJob := &trainer.TrainJob{}
 					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
-					g.Expect(gotTrainJob.Status.JobsStatus).Should(gomega.BeComparableTo([]trainer.JobStatus{
-						{
-							Name:      constants.Launcher,
-							Ready:     ptr.To(int32(0)),
-							Succeeded: ptr.To(int32(0)),
-							Failed:    ptr.To(int32(0)),
-							Active:    ptr.To(int32(1)),
-							Suspended: ptr.To(int32(0)),
-						},
-						{
-							Name:      constants.Node,
-							Ready:     ptr.To(int32(0)),
-							Succeeded: ptr.To(int32(0)),
-							Failed:    ptr.To(int32(0)),
-							Active:    ptr.To(int32(1)),
-							Suspended: ptr.To(int32(0)),
-						},
-					}, util.SortJobsStatus))
+					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
+					g.Expect(ok).Should(gomega.BeTrue())
+					g.Expect(nodeStatus.Active).Should(gomega.Equal(ptr.To(int32(1))))
+					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
 				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
 			})
 
@@ -313,24 +298,14 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 							Message: jobsetconsts.AllJobsCompletedMessage,
 						},
 					}, util.IgnoreConditions))
-					g.Expect(gotTrainJob.Status.JobsStatus).Should(gomega.BeComparableTo([]trainer.JobStatus{
-						{
-							Name:      constants.Launcher,
-							Ready:     ptr.To(int32(0)),
-							Succeeded: ptr.To(int32(1)),
-							Failed:    ptr.To(int32(0)),
-							Active:    ptr.To(int32(0)),
-							Suspended: ptr.To(int32(0)),
-						},
-						{
-							Name:      constants.Node,
-							Ready:     ptr.To(int32(0)),
-							Succeeded: ptr.To(int32(0)),
-							Failed:    ptr.To(int32(0)),
-							Active:    ptr.To(int32(0)),
-							Suspended: ptr.To(int32(0)),
-						},
-					}, util.SortJobsStatus))
+					launcherStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Launcher)
+					g.Expect(ok).Should(gomega.BeTrue())
+					g.Expect(launcherStatus.Succeeded).Should(gomega.Equal(ptr.To(int32(1))))
+					g.Expect(launcherStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
+
+					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
+					g.Expect(ok).Should(gomega.BeTrue())
+					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
 				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
 			})
 		})

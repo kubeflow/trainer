@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/klog/v2/ktesting"
@@ -442,8 +443,11 @@ trainJob-node-1-1.trainJob slots=1
 										WithName(constants.IntelMPIEnvHostFile).
 										WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
 									*corev1ac.EnvVar().
+										WithName(constants.IntelMPIEnvPerHost).
+										WithValue("4"),
+									*corev1ac.EnvVar().
 										WithName(constants.IntelMPIEnvBootstrapExecExtraArgs).
-										WithValue(constants.IntelMPIEnvDefaultValueBootstrapExecExtraArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 								},
 							}},
 							Volumes: []corev1ac.VolumeApplyConfiguration{
@@ -623,7 +627,7 @@ trainJob-node-1-1.trainJob:4
 										WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
 									*corev1ac.EnvVar().
 										WithName(constants.MPICHEnvLauncherExtraArgs).
-										WithValue(constants.MPICHEnvDefaultValueLauncherExtraArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 								},
 							}},
 							Volumes: []corev1ac.VolumeApplyConfiguration{
@@ -948,7 +952,7 @@ trainJob-node-1-0.trainJob:2
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.OpenMPIEnvKeyRSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvHostFileLocation).
 										WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
@@ -960,7 +964,7 @@ trainJob-node-1-0.trainJob:2
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvKeySSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 								},
 							}},
 							Volumes: []corev1ac.VolumeApplyConfiguration{
@@ -1148,7 +1152,7 @@ trainJob-node-1-0.trainJob slots=1
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.OpenMPIEnvKeyRSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvHostFileLocation).
 										WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
@@ -1160,7 +1164,7 @@ trainJob-node-1-0.trainJob slots=1
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvKeySSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 								},
 							}},
 							Volumes: []corev1ac.VolumeApplyConfiguration{
@@ -1805,6 +1809,25 @@ func TestValidate(t *testing.T) {
 			}
 			if diff := gocmp.Diff(tc.wantWarnings, warnings); len(diff) != 0 {
 				t.Errorf("Unexpected warnings from Validate (-want, +got): %s", diff)
+			}
+		})
+	}
+}
+
+func TestReservedEnvNamesForImplementation(t *testing.T) {
+	cases := map[string]struct {
+		impl *trainer.MPIImplementation
+		want sets.Set[string]
+	}{
+		"nil defaults to OpenMPI": {want: constants.OpenMPIReservedEnvNames},
+		"OpenMPI":                 {impl: ptr.To(trainer.MPIImplementationOpenMPI), want: constants.OpenMPIReservedEnvNames},
+		"Intel":                   {impl: ptr.To(trainer.MPIImplementationIntel), want: constants.IntelMPIReservedEnvNames},
+		"MPICH":                   {impl: ptr.To(trainer.MPIImplementationMPICH), want: constants.MPICHReservedEnvNames},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := reservedEnvNamesForImplementation(tc.impl); !got.Equal(tc.want) {
+				t.Errorf("got %v, want %v", sets.List(got), sets.List(tc.want))
 			}
 		})
 	}

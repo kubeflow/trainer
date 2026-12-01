@@ -932,7 +932,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 														).
 														WithEnv(corev1ac.EnvVar().
 															WithName(constants.OpenMPIEnvKeyRSHArgs).
-															WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+															WithValue(constants.MPIEnvDefaultValueSSHArgs),
 														).
 														WithEnv(corev1ac.EnvVar().
 															WithName(constants.PRTEEnvHostFileLocation).
@@ -948,7 +948,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 														).
 														WithEnv(corev1ac.EnvVar().
 															WithName(constants.PRTEEnvKeySSHArgs).
-															WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+															WithValue(constants.MPIEnvDefaultValueSSHArgs),
 														),
 												).
 												WithVolumes(
@@ -1135,7 +1135,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.OpenMPIEnvKeyRSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvHostFileLocation).
 										WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
@@ -1147,7 +1147,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvKeySSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 								},
 							}},
 							Volumes: []corev1ac.VolumeApplyConfiguration{
@@ -1372,7 +1372,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 						},
 						{
 							Name:  constants.OpenMPIEnvKeyRSHArgs,
-							Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+							Value: constants.MPIEnvDefaultValueSSHArgs,
 						},
 						{
 							Name:  constants.PRTEEnvHostFileLocation,
@@ -1388,7 +1388,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 						},
 						{
 							Name:  constants.PRTEEnvKeySSHArgs,
-							Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+							Value: constants.MPIEnvDefaultValueSSHArgs,
 						}}...,
 					).
 					Parallelism(1, constants.Launcher, constants.ModelInitializer, constants.DatasetInitializer).

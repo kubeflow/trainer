@@ -191,9 +191,6 @@ const (
 	// OpenMPIEnvKeyRSHArgs is the env key for the OpenMPI rsh arguments.
 	OpenMPIEnvKeyRSHArgs string = "OMPI_MCA_plm_rsh_args"
 
-	// OpenMPIEnvDefaultValueRSHArgs is the default env valur for the OpenMPI rsh arguments.
-	OpenMPIEnvDefaultValueRSHArgs string = "-o ConnectionAttempts=10"
-
 	// OpenMPIEnvKeepFQDNHostNames is the env key for OpenMPI if FQDN should be kept.
 	OpenMPIEnvKeepFQDNHostNames string = "OMPI_MCA_orte_keep_fqdn_hostnames"
 
@@ -205,11 +202,11 @@ const (
 	// IntelMPIEnvHostFile is the Intel MPI env key for the hostfile location.
 	IntelMPIEnvHostFile string = "I_MPI_HYDRA_HOST_FILE"
 
+	// IntelMPIEnvPerHost is the Intel MPI env key for the number of processes per node.
+	IntelMPIEnvPerHost string = "I_MPI_PERHOST"
+
 	// IntelMPIEnvBootstrapExecExtraArgs is the Intel MPI env key for additional bootstrap (SSH) arguments.
 	IntelMPIEnvBootstrapExecExtraArgs string = "I_MPI_HYDRA_BOOTSTRAP_EXEC_EXTRA_ARGS"
-
-	// IntelMPIEnvDefaultValueBootstrapExecExtraArgs is the default SSH connection arguments for Intel MPI.
-	IntelMPIEnvDefaultValueBootstrapExecExtraArgs string = "-o ConnectionAttempts=10"
 
 	// Values for MPICH implementation.
 
@@ -219,8 +216,8 @@ const (
 	// MPICHEnvLauncherExtraArgs is the MPICH Hydra env key for additional launcher (SSH) arguments.
 	MPICHEnvLauncherExtraArgs string = "HYDRA_LAUNCHER_EXTRA_ARGS"
 
-	// MPICHEnvDefaultValueLauncherExtraArgs is the default SSH connection arguments for MPICH.
-	MPICHEnvDefaultValueLauncherExtraArgs string = "-o ConnectionAttempts=10"
+	// MPIEnvDefaultValueSSHArgs is the default SSH connection arguments shared by OpenMPI, Intel MPI, and MPICH.
+	MPIEnvDefaultValueSSHArgs string = "-o ConnectionAttempts=10"
 
 	// Values for the PRTE runtime used by Open MPI >= 5.0.
 	// Open MPI 5.0 removed ORTE and replaced it with PRTE, so the OMPI_MCA_orte_*
@@ -378,21 +375,13 @@ var (
 	XGBoostReservedEnvNames = sets.New(XGBoostEnvTrackerURI, XGBoostEnvTrackerPort, XGBoostEnvTaskID, XGBoostEnvNumWorker)
 
 	// OpenMPIReservedEnvNames is reserved env names for OpenMPI implementation.
-	OpenMPIReservedEnvNames = sets.New(OpenMPIEnvHostFileLocation, OpenMPIEnvKeyRSHArgs, OpenMPIEnvKeepFQDNHostNames, OpenMPIEnvDefaultSlots)
+	OpenMPIReservedEnvNames = sets.New(OpenMPIEnvHostFileLocation, OpenMPIEnvKeyRSHArgs, OpenMPIEnvKeepFQDNHostNames, OpenMPIEnvDefaultSlots, PRTEEnvHostFileLocation, PRTEEnvKeySSHArgs, PRTEEnvKeepFQDNHostNames, PRTEEnvDefaultSlots)
 
 	// IntelMPIReservedEnvNames is reserved env names for Intel MPI implementation.
-	IntelMPIReservedEnvNames = sets.New(IntelMPIEnvHostFile, IntelMPIEnvBootstrapExecExtraArgs)
+	IntelMPIReservedEnvNames = sets.New(IntelMPIEnvHostFile, IntelMPIEnvPerHost, IntelMPIEnvBootstrapExecExtraArgs)
 
 	// MPICHReservedEnvNames is reserved env names for MPICH implementation.
 	MPICHReservedEnvNames = sets.New(MPICHEnvHostFile, MPICHEnvLauncherExtraArgs)
-
-	// MPIReservedEnvNames is MPI reserved env names across all implementations that users must not set manually.
-	MPIReservedEnvNames = OpenMPIReservedEnvNames.Union(IntelMPIReservedEnvNames).Union(MPICHReservedEnvNames)
-	// MPIReservedEnvNames is MPI reserved env names that users must not set manually.
-	MPIReservedEnvNames = sets.New(
-		OpenMPIEnvHostFileLocation, OpenMPIEnvKeyRSHArgs, OpenMPIEnvKeepFQDNHostNames, OpenMPIEnvDefaultSlots,
-		PRTEEnvHostFileLocation, PRTEEnvKeySSHArgs, PRTEEnvKeepFQDNHostNames, PRTEEnvDefaultSlots,
-	)
 
 	// ResourceInUseFinalizer is a finalizer for managed resources which is used by other resources.
 	ResourceInUseFinalizer = fmt.Sprintf("%s/resource-in-use", trainer.GroupVersion.Group)
