@@ -80,6 +80,9 @@ class Kaggle(utils.DatasetProvider):
         logging.info("-" * 40)
 
         if self.config.access_token:
+            # kagglehub 1.x reads KAGGLE_API_TOKEN for authentication.
+            # Legacy KAGGLE_USERNAME/KAGGLE_KEY pair is intentionally unsupported
+            # as kagglehub 1.x primarily uses KAGGLE_API_TOKEN.
             os.environ["KAGGLE_API_TOKEN"] = self.config.access_token
 
         os.makedirs(utils.DATASET_PATH, exist_ok=True)
