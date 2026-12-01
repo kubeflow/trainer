@@ -217,7 +217,7 @@ type DatasetInitializer struct {
 
 // ModelInitializer represents the desired configuration to initialize pre-trained model.
 // The ModelInitializer spec will override the runtime Job template
-// which contains this label: `trainer.kubeflow.org/trainjob-ancestor-step: dataset-initializer`
+// which contains this label: `trainer.kubeflow.org/trainjob-ancestor-step: model-initializer`
 type ModelInitializer struct {
 	// storageUri is the URI for the model provider.
 	// If set, it may be empty, or it must be a valid URI format
@@ -424,6 +424,15 @@ type PodTemplatePatch struct {
 
 // PodSpecPatch contains the Pod spec fields that managers are permitted to patch.
 type PodSpecPatch struct {
+	// schedulerName patches the scheduler for the Pods in the target job templates.
+	// When omitted, the scheduler specified in the runtime template is preserved.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf", message="field is immutable"
+	// +optional
+	SchedulerName string `json:"schedulerName,omitempty"`
+
 	// serviceAccountName patches the service account for the Pods in the target job templates.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf", message="field is immutable"

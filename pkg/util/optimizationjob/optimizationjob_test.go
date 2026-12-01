@@ -27,9 +27,9 @@ import (
 	katibapi "github.com/kubeflow/katib/pkg/apis/manager/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
-	"github.com/kubeflow/trainer/v2/pkg/constants"
 )
 
 func TestGetAlgorithmServiceName(t *testing.T) {
@@ -45,15 +45,31 @@ func TestGetAlgorithmServiceName(t *testing.T) {
 			jobName: strings.Repeat("a", 46),
 			want:    strings.Repeat("a", 46) + "-search-algorithm",
 		},
-		"long name gets truncated to 63 chars": {
+		"shortest name that gets a hash": {
+			jobName: strings.Repeat("a", 47),
+			want:    strings.Repeat("a", 37) + "-11eaed93-search-algorithm",
+		},
+		"63-character name gets a hash": {
+			jobName: strings.Repeat("a", 63),
+			want:    strings.Repeat("a", 37) + "-7d3e74a0-search-algorithm",
+		},
+		"long name gets truncated to 63 chars with a hash of the full name": {
 			jobName: strings.Repeat("a", 60),
-			want:    strings.Repeat("a", 46) + "-search-algorithm",
+			want:    strings.Repeat("a", 37) + "-11ee3912-search-algorithm",
 		},
 		"long name with hyphen at truncation boundary gets trimmed": {
-			// 45 'a's + '-' + 14 'b's = 60 chars.
-			// Truncating to 46 gives 45 'a's + '-'. TrimRight removes the hyphen.
-			jobName: strings.Repeat("a", 45) + "-" + strings.Repeat("b", 14),
-			want:    strings.Repeat("a", 45) + "-search-algorithm",
+			// 36 'a's + '-' + 23 'b's = 60 chars.
+			// Truncating to 37 gives 36 'a's + '-'. TrimRight removes the hyphen.
+			jobName: strings.Repeat("a", 36) + "-" + strings.Repeat("b", 23),
+			want:    strings.Repeat("a", 36) + "-604b735b-search-algorithm",
+		},
+		"name sharing a 46-character prefix, run-a": {
+			jobName: strings.Repeat("b", 46) + "-run-a",
+			want:    strings.Repeat("b", 37) + "-480294b5-search-algorithm",
+		},
+		"name sharing a 46-character prefix, run-b": {
+			jobName: strings.Repeat("b", 46) + "-run-b",
+			want:    strings.Repeat("b", 37) + "-6a6e29cc-search-algorithm",
 		},
 	}
 
@@ -68,6 +84,9 @@ func TestGetAlgorithmServiceName(t *testing.T) {
 			}
 			if len(got) > 63 {
 				t.Errorf("GetAlgorithmServiceName() length %d exceeds 63 characters: %q", len(got), got)
+			}
+			if errs := validation.IsDNS1035Label(got); len(errs) > 0 {
+				t.Errorf("GetAlgorithmServiceName() = %q is not a valid DNS-1035 label: %v", got, errs)
 			}
 		})
 	}
@@ -116,33 +135,96 @@ func TestGetAlgorithmName(t *testing.T) {
 
 func TestGenerateTrialName(t *testing.T) {
 	t.Run("random suffixes distinguish trials", func(t *testing.T) {
-		name1 := generateTrialName("my-optjob", "abc12345")
-		name2 := generateTrialName("my-optjob", "def67890")
+		name1 := generateTrialName("my-optjob", "12345")
+		name2 := generateTrialName("my-optjob", "67890")
 		if name1 == name2 {
 			t.Fatalf("trial names must differ for different suffixes: %q", name1)
 		}
-		if name1 != "my-optjob-trial-abc12345" {
+		if name1 != "my-optjob-12345" {
 			t.Errorf("unexpected trial name %q", name1)
 		}
 	})
 
 	t.Run("generated suffix has expected format", func(t *testing.T) {
 		name := GenerateTrialName("my-optjob")
-		if !strings.HasPrefix(name, "my-optjob-trial-") || len(name) != len("my-optjob-trial-")+8 {
+		if !strings.HasPrefix(name, "my-optjob-") || len(name) != len("my-optjob-")+5 {
 			t.Errorf("unexpected generated trial name %q", name)
 		}
 	})
 
 	t.Run("length limit of 63 characters is enforced", func(t *testing.T) {
 		longName := strings.Repeat("x", 60)
-		trialName := generateTrialName(longName, "abc12345")
+		trialName := generateTrialName(longName, "12345")
 		if len(trialName) > 63 {
 			t.Errorf("GenerateTrialName length %d exceeds 63 characters: %q", len(trialName), trialName)
 		}
-		if !strings.Contains(trialName, "-trial-") {
-			t.Errorf("GenerateTrialName does not contain '-trial-': %q", trialName)
+		if !strings.HasSuffix(trialName, "-12345") {
+			t.Errorf("GenerateTrialName does not end with '-12345': %q", trialName)
 		}
 	})
+}
+
+func TestMaxOptimizationJobNameLength(t *testing.T) {
+	cases := map[string]struct {
+		maxTrainJobLen int
+		wantLen        int
+	}{
+		"dataset-initializer with max TrainJob length 33": {
+			maxTrainJobLen: 33,
+			wantLen:        27,
+		},
+		"node with max TrainJob length 48": {
+			maxTrainJobLen: 48,
+			wantLen:        42,
+		},
+		"launcher with max TrainJob length 44": {
+			maxTrainJobLen: 44,
+			wantLen:        38,
+		},
+		"trainJob length less than trial suffix length clamps to 0": {
+			maxTrainJobLen: 5,
+			wantLen:        0,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := MaxOptimizationJobNameLength(tc.maxTrainJobLen)
+			if got != tc.wantLen {
+				t.Errorf("MaxOptimizationJobNameLength(%d) = %d, want %d", tc.maxTrainJobLen, got, tc.wantLen)
+			}
+		})
+	}
+}
+
+func TestParameterEnvName(t *testing.T) {
+	cases := map[string]struct {
+		paramName string
+		want      string
+	}{
+		"lowercase name is uppercased": {
+			paramName: "learning_rate",
+			want:      "KUBEFLOW_TRAINER_OPT_LEARNING_RATE",
+		},
+		"mixed case name is uppercased": {
+			paramName: "batchSize",
+			want:      "KUBEFLOW_TRAINER_OPT_BATCHSIZE",
+		},
+		"uppercase name is unchanged": {
+			paramName: "LR",
+			want:      "KUBEFLOW_TRAINER_OPT_LR",
+		},
+		"leading underscore and digits are kept": {
+			paramName: "_layer2",
+			want:      "KUBEFLOW_TRAINER_OPT__LAYER2",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := ParameterEnvName(tc.paramName); got != tc.want {
+				t.Errorf("ParameterEnvName(%q) = %q, want %q", tc.paramName, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestGetFinalObjectiveMetric(t *testing.T) {
@@ -214,6 +296,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -222,7 +305,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.001"},
+								{Name: ParameterEnvName("lr"), Value: "0.001"},
 							},
 						},
 					},
@@ -240,8 +323,8 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
-								{Name: constants.EnvVarPrefix + "epochs", Value: "10"},
+								{Name: ParameterEnvName("lr"), Value: "0.01"},
+								{Name: ParameterEnvName("epochs"), Value: "10"},
 							},
 						},
 					},
@@ -269,6 +352,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "loss", Direction: trainer.ObjectiveDirectionMinimize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -277,7 +361,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -295,7 +379,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.001"},
+								{Name: ParameterEnvName("lr"), Value: "0.001"},
 							},
 						},
 					},
@@ -322,6 +406,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -333,7 +418,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -354,7 +439,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.001"},
+								{Name: ParameterEnvName("lr"), Value: "0.001"},
 							},
 						},
 					},
@@ -381,6 +466,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -392,7 +478,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -413,7 +499,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.001"},
+								{Name: ParameterEnvName("lr"), Value: "0.001"},
 							},
 						},
 					},
@@ -440,6 +526,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "loss", Direction: trainer.ObjectiveDirectionMinimize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -451,7 +538,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -472,7 +559,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.001"},
+								{Name: ParameterEnvName("lr"), Value: "0.001"},
 							},
 						},
 					},
@@ -499,6 +586,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -507,7 +595,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -538,6 +626,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -565,6 +654,83 @@ func TestExtractBestResult(t *testing.T) {
 				},
 			},
 			want: nil,
+		},
+		"result keeps original parameter names and ignores env vars outside the search space": {
+			optJob: &trainer.OptimizationJob{
+				Spec: trainer.OptimizationJobSpec{
+					Objectives: []trainer.Objective{
+						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
+					},
+					Parameters: []trainer.Parameter{{Name: "learningRate"}, {Name: "batch_size"}},
+				},
+			},
+			trainJobs: []trainer.TrainJob{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "tj-1"},
+					Spec: trainer.TrainJobSpec{
+						Trainer: &trainer.Trainer{
+							Env: []corev1.EnvVar{
+								{Name: "KUBEFLOW_TRAINER_OPT_LEARNINGRATE", Value: "0.01"},
+								{Name: "KUBEFLOW_TRAINER_OPT_BATCH_SIZE", Value: "32"},
+								{Name: "KUBEFLOW_TRAINER_OPT_UNRELATED", Value: "x"},
+							},
+						},
+					},
+					Status: trainer.TrainJobStatus{
+						Conditions: []metav1.Condition{
+							{Type: trainer.TrainJobComplete, Status: metav1.ConditionTrue},
+						},
+						TrainerStatus: &trainer.TrainerStatus{
+							Metrics: []trainer.Metric{{Name: "accuracy", Value: "0.9"}},
+						},
+					},
+				},
+			},
+			want: &trainer.Result{
+				TrainJobName: "tj-1",
+				Parameters: []trainer.ParameterAssignment{
+					{Name: "batch_size", Value: "32"},
+					{Name: "learningRate", Value: "0.01"},
+				},
+			},
+		},
+		"result keeps parameters of trials created with the original case env names": {
+			optJob: &trainer.OptimizationJob{
+				Spec: trainer.OptimizationJobSpec{
+					Objectives: []trainer.Objective{
+						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
+					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "LR"}},
+				},
+			},
+			trainJobs: []trainer.TrainJob{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "tj-1"},
+					Spec: trainer.TrainJobSpec{
+						Trainer: &trainer.Trainer{
+							Env: []corev1.EnvVar{
+								{Name: "KUBEFLOW_TRAINER_OPT_lr", Value: "0.01"},
+								{Name: "KUBEFLOW_TRAINER_OPT_LR", Value: "0.02"},
+							},
+						},
+					},
+					Status: trainer.TrainJobStatus{
+						Conditions: []metav1.Condition{
+							{Type: trainer.TrainJobComplete, Status: metav1.ConditionTrue},
+						},
+						TrainerStatus: &trainer.TrainerStatus{
+							Metrics: []trainer.Metric{{Name: "accuracy", Value: "0.9"}},
+						},
+					},
+				},
+			},
+			want: &trainer.Result{
+				TrainJobName: "tj-1",
+				Parameters: []trainer.ParameterAssignment{
+					{Name: "LR", Value: "0.02"},
+					{Name: "lr", Value: "0.01"},
+				},
+			},
 		},
 	}
 
@@ -779,6 +945,7 @@ func TestBuildSuggestionRequest(t *testing.T) {
 				Objectives: []trainer.Objective{
 					{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 				},
+				Parameters: []trainer.Parameter{{Name: "learningRate", SearchSpace: &trainer.SearchSpace{Uniform: trainer.UniformSpace{Min: "0.001", Max: "0.1"}}}},
 			},
 		}
 
@@ -788,7 +955,7 @@ func TestBuildSuggestionRequest(t *testing.T) {
 				Spec: trainer.TrainJobSpec{
 					Trainer: &trainer.Trainer{
 						Env: []corev1.EnvVar{
-							{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+							{Name: "KUBEFLOW_TRAINER_OPT_LEARNINGRATE", Value: "0.01"},
 							{Name: "OTHER_ENV", Value: "ignore_me"},
 						},
 					},
@@ -810,7 +977,8 @@ func TestBuildSuggestionRequest(t *testing.T) {
 				Spec: trainer.TrainJobSpec{
 					Trainer: &trainer.Trainer{
 						Env: []corev1.EnvVar{
-							{Name: constants.EnvVarPrefix + "lr", Value: "0.05"},
+							// Created by an earlier release, before env var names were uppercased.
+							{Name: "KUBEFLOW_TRAINER_OPT_learningRate", Value: "0.05"},
 						},
 					},
 				},
@@ -841,7 +1009,7 @@ func TestBuildSuggestionRequest(t *testing.T) {
 			t.Errorf("expected completed trial objective metric accuracy, got %q", t1.Spec.GetObjective().GetObjectiveMetricName())
 		}
 		if len(t1.Spec.ParameterAssignments.Assignments) != 1 ||
-			t1.Spec.ParameterAssignments.Assignments[0].Name != "lr" ||
+			t1.Spec.ParameterAssignments.Assignments[0].Name != "learningRate" ||
 			t1.Spec.ParameterAssignments.Assignments[0].Value != "0.01" {
 			t.Errorf("unexpected parameter assignments for trial 1: %+v", t1.Spec.ParameterAssignments.Assignments)
 		}
@@ -866,7 +1034,7 @@ func TestBuildSuggestionRequest(t *testing.T) {
 			t.Errorf("expected RUNNING status for trial 2, got %v", t2.Status.Condition)
 		}
 		if len(t2.Spec.ParameterAssignments.Assignments) != 1 ||
-			t2.Spec.ParameterAssignments.Assignments[0].Name != "lr" ||
+			t2.Spec.ParameterAssignments.Assignments[0].Name != "learningRate" ||
 			t2.Spec.ParameterAssignments.Assignments[0].Value != "0.05" {
 			t.Errorf("unexpected parameter assignments for trial 2: %+v", t2.Spec.ParameterAssignments.Assignments)
 		}

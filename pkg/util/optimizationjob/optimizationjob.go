@@ -17,29 +17,70 @@ limitations under the License.
 package optimizationjob
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	katibapi "github.com/kubeflow/katib/pkg/apis/manager/v1beta1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/util/trainjob"
 )
 
+// GetAlgorithmServiceName returns the name of the search algorithm Deployment and Service.
+// The name must fit in a 63-character DNS-1035 label. Longer names are truncated and suffixed
+// with the first 8 hex characters of the SHA-256 of the full name, so OptimizationJobs whose
+// names share a long prefix are very unlikely to share an algorithm service.
 func GetAlgorithmServiceName(optJob *trainer.OptimizationJob) string {
 	const suffix = "-search-algorithm"
 	maxPrefix := 63 - len(suffix)
 	prefix := optJob.Name
 	if len(prefix) > maxPrefix {
-		prefix = strings.TrimRight(prefix[:maxPrefix], "-")
+		hash := sha256.Sum256([]byte(optJob.Name))
+		shortHash := hex.EncodeToString(hash[:4])
+		prefix = strings.TrimRight(prefix[:maxPrefix-len(shortHash)-1], "-") + "-" + shortHash
 	}
 	return fmt.Sprintf("%s%s", prefix, suffix)
+}
+
+// ParameterEnvName returns the trainer environment variable that carries the value of a
+// hyperparameter. The parameter name is uppercased to follow environment variable conventions.
+func ParameterEnvName(paramName string) string {
+	return constants.EnvVarPrefix + strings.ToUpper(paramName)
+}
+
+// parameterValues returns the hyperparameter values injected into a trial TrainJob, keyed by
+// the parameter names from the OptimizationJob spec.
+func parameterValues(optJob *trainer.OptimizationJob, tj *trainer.TrainJob) map[string]string {
+	values := make(map[string]string)
+	if tj.Spec.Trainer == nil {
+		return values
+	}
+	envValues := make(map[string]string, len(tj.Spec.Trainer.Env))
+	for _, env := range tj.Spec.Trainer.Env {
+		envValues[env.Name] = env.Value
+	}
+	for _, param := range optJob.Spec.Parameters {
+		// Trials created by earlier releases keep the original case in the env var name.
+		value, ok := envValues[constants.EnvVarPrefix+param.Name]
+		if !ok {
+			value, ok = envValues[ParameterEnvName(param.Name)]
+		}
+		if ok {
+			values[param.Name] = value
+		}
+	}
+	return values
 }
 
 func getAlgorithmName(optJob *trainer.OptimizationJob) string {
@@ -51,20 +92,38 @@ func getAlgorithmName(optJob *trainer.OptimizationJob) string {
 	return ""
 }
 
+const (
+	// trialNameSeparator separates the OptimizationJob name prefix from the random suffix in generated trial TrainJob names.
+	trialNameSeparator = "-"
+	// trialRandomSuffixLength is the length of the random suffix appended to trial TrainJob names.
+	trialRandomSuffixLength = 5
+	// trialSuffixLength is the total overhead added to the OptimizationJob name prefix.
+	trialSuffixLength = len(trialNameSeparator) + trialRandomSuffixLength // 6
+)
+
 // GenerateTrialName gives each trial a random suffix, including trials with
 // identical parameter assignments.
 func GenerateTrialName(optJobName string) string {
-	return generateTrialName(optJobName, utilrand.String(8))
+	return generateTrialName(optJobName, utilrand.String(trialRandomSuffixLength))
 }
 
 func generateTrialName(optJobName, randomSuffix string) string {
-	const separator = "-trial-"
-	maxPrefix := 63 - len(separator) - len(randomSuffix)
+	maxPrefix := validation.DNS1035LabelMaxLength - trialSuffixLength
 	prefix := optJobName
 	if len(prefix) > maxPrefix {
 		prefix = strings.TrimRight(prefix[:maxPrefix], "-")
 	}
-	return prefix + separator + randomSuffix
+	return prefix + trialNameSeparator + randomSuffix
+}
+
+// MaxOptimizationJobNameLength returns the maximum allowed length of an OptimizationJob name
+// for a given maximum TrainJob name length.
+func MaxOptimizationJobNameLength(maxTrainJobLength int) int {
+	maxLen := maxTrainJobLength - trialSuffixLength
+	if maxLen < 0 {
+		return 0
+	}
+	return maxLen
 }
 
 var ErrObjectiveMetricMissing = errors.New("objective metric is missing")
@@ -137,18 +196,8 @@ func ExtractBestResult(optJob *trainer.OptimizationJob, trainJobs []trainer.Trai
 	}
 
 	// Sort parameters alphabetically to avoid non-deterministic status updates
-	paramMap := make(map[string]string)
-	var paramNames []string
-
-	if bestJob.Spec.Trainer != nil {
-		for _, env := range bestJob.Spec.Trainer.Env {
-			if strings.HasPrefix(env.Name, constants.EnvVarPrefix) {
-				paramName := strings.TrimPrefix(env.Name, constants.EnvVarPrefix)
-				paramNames = append(paramNames, paramName)
-				paramMap[paramName] = env.Value
-			}
-		}
-	}
+	paramMap := parameterValues(optJob, bestJob)
+	paramNames := slices.Collect(maps.Keys(paramMap))
 
 	sort.Strings(paramNames)
 	for _, name := range paramNames {
@@ -259,18 +308,16 @@ func BuildSuggestionRequest(optJob *trainer.OptimizationJob, trainJobs []trainer
 		}
 
 		// Reconstruct ParameterAssignments from TrainJob EnvVars
-		if tj.Spec.Trainer != nil {
-			for _, env := range tj.Spec.Trainer.Env {
-				if strings.HasPrefix(env.Name, constants.EnvVarPrefix) {
-					paramName := strings.TrimPrefix(env.Name, constants.EnvVarPrefix)
-					trial.Spec.ParameterAssignments.Assignments = append(
-						trial.Spec.ParameterAssignments.Assignments,
-						&katibapi.ParameterAssignment{
-							Name:  paramName,
-							Value: env.Value,
-						},
-					)
-				}
+		values := parameterValues(optJob, &tj)
+		for _, param := range optJob.Spec.Parameters {
+			if value, ok := values[param.Name]; ok {
+				trial.Spec.ParameterAssignments.Assignments = append(
+					trial.Spec.ParameterAssignments.Assignments,
+					&katibapi.ParameterAssignment{
+						Name:  param.Name,
+						Value: value,
+					},
+				)
 			}
 		}
 
