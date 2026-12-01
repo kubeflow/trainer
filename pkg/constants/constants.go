@@ -183,6 +183,10 @@ const (
 	MPIHostfileVolumeName string = "mpi-hostfile"
 
 	// Distributed envs for mpirun.
+
+	// MPIEnvDefaultValueSSHArgs is the default value for the SSH arguments of every MPI implementation.
+	MPIEnvDefaultValueSSHArgs string = "-o ConnectionAttempts=10"
+
 	// Values for OpenMPI implementation.
 
 	// OpenMPIEnvHostFileLocation is the OpenMPI default hostfile env key.
@@ -190,9 +194,6 @@ const (
 
 	// OpenMPIEnvKeyRSHArgs is the env key for the OpenMPI rsh arguments.
 	OpenMPIEnvKeyRSHArgs string = "OMPI_MCA_plm_rsh_args"
-
-	// OpenMPIEnvDefaultValueRSHArgs is the default env valur for the OpenMPI rsh arguments.
-	OpenMPIEnvDefaultValueRSHArgs string = "-o ConnectionAttempts=10"
 
 	// OpenMPIEnvKeepFQDNHostNames is the env key for OpenMPI if FQDN should be kept.
 	OpenMPIEnvKeepFQDNHostNames string = "OMPI_MCA_orte_keep_fqdn_hostnames"
@@ -217,6 +218,26 @@ const (
 
 	// PRTEEnvDefaultSlots is the PRTE default number of slots env key.
 	PRTEEnvDefaultSlots string = "PRTE_MCA_prte_set_default_slots"
+
+	// Values for Intel MPI implementation.
+
+	// IntelMPIEnvHostFile is the Intel MPI env key for the hostfile location.
+	IntelMPIEnvHostFile string = "I_MPI_HYDRA_HOST_FILE"
+
+	// IntelMPIEnvPerHost is the Intel MPI env key for the number of processes per node.
+	IntelMPIEnvPerHost string = "I_MPI_PERHOST"
+
+	// IntelMPIEnvBootstrapExecExtraArgs is the Intel MPI env key for additional bootstrap (SSH) arguments.
+	IntelMPIEnvBootstrapExecExtraArgs string = "I_MPI_HYDRA_BOOTSTRAP_EXEC_EXTRA_ARGS"
+
+	// Values for MPICH implementation.
+
+	// MPICHEnvHostFile is the MPICH Hydra env key for the hostfile location.
+	MPICHEnvHostFile string = "HYDRA_HOST_FILE"
+
+	// MPICHEnvLauncherExtraArgs is the MPICH Hydra env key for additional launcher (SSH) arguments.
+	// Ref: https://github.com/pmodels/mpich/blob/main/src/pm/hydra/lib/tools/bootstrap/external/external_common_launch.c
+	MPICHEnvLauncherExtraArgs string = "HYDRA_LAUNCHER_EXTRA_ARGS"
 	// Distributed envs for torchrun.
 	// Ref: https://github.com/pytorch/pytorch/blob/3a0d0885171376ed610c8175a19ba40411fc6f3f/torch/distributed/argparse_util.py#L45
 	// TorchEnvNumNodes is the env name for the number of training nodes.
@@ -355,11 +376,17 @@ var (
 	// XGBoostReservedEnvNames is XGBoost reserved env names that should not be set by users.
 	XGBoostReservedEnvNames = sets.New(XGBoostEnvTrackerURI, XGBoostEnvTrackerPort, XGBoostEnvTaskID, XGBoostEnvNumWorker)
 
-	// MPIReservedEnvNames is MPI reserved env names that users must not set manually.
-	MPIReservedEnvNames = sets.New(
+	// OpenMPIReservedEnvNames is OpenMPI reserved env names that users must not set manually.
+	OpenMPIReservedEnvNames = sets.New(
 		OpenMPIEnvHostFileLocation, OpenMPIEnvKeyRSHArgs, OpenMPIEnvKeepFQDNHostNames, OpenMPIEnvDefaultSlots,
 		PRTEEnvHostFileLocation, PRTEEnvKeySSHArgs, PRTEEnvKeepFQDNHostNames, PRTEEnvDefaultSlots,
 	)
+
+	// IntelMPIReservedEnvNames is Intel MPI reserved env names that users must not set manually.
+	IntelMPIReservedEnvNames = sets.New(IntelMPIEnvHostFile, IntelMPIEnvPerHost, IntelMPIEnvBootstrapExecExtraArgs)
+
+	// MPICHReservedEnvNames is MPICH reserved env names that users must not set manually.
+	MPICHReservedEnvNames = sets.New(MPICHEnvHostFile, MPICHEnvLauncherExtraArgs)
 
 	// ResourceInUseFinalizer is a finalizer for managed resources which is used by other resources.
 	ResourceInUseFinalizer = fmt.Sprintf("%s/resource-in-use", trainer.GroupVersion.Group)
