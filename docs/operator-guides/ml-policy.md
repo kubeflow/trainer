@@ -77,7 +77,8 @@ MPI-based applications. This makes it compatible with frameworks like DeepSpeed 
 [uses OpenMPI for distributed training](https://www.deepspeed.ai/getting-started/#launching-deepspeed-training).
 
 You can customize the `MPI` options such as `numProcPerNode` to define the number of slots per
-training node in the MPI hostfile.
+training node in the MPI hostfile, and `mpiImplementation` to select `OpenMPI` (the default),
+`Intel` or `MPICH`.
 
 ```yaml
 mlPolicy:

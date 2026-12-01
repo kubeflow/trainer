@@ -16,19 +16,25 @@ An MPI runtime is a `ClusterTrainingRuntime` or `TrainingRuntime` with
   nodes over SSH and starts the MPI processes there.
 - `node`: runs the SSH server and waits for `mpirun` to start the MPI processes.
 
-Kubeflow Trainer currently supports OpenMPI 4 and OpenMPI 5.
+Kubeflow Trainer currently supports OpenMPI 4, OpenMPI 5, Intel MPI and MPICH. The runtime selects
+the implementation with `mlPolicy.mpi.mpiImplementation`: `OpenMPI` (the default), `Intel` or
+`MPICH`.
 
 For every TrainJob, Kubeflow Trainer generates:
 
 - An SSH key pair in the `<trainjob-name>-mpi-ssh-auth` Secret, mounted on the launcher and on the
   nodes at the `sshAuthMountPath` of the runtime.
 - The MPI hostfile in the `<trainjob-name>-mpi-hostfile` ConfigMap, mounted on the launcher at
-  `/etc/mpi/hostfile`. It has one line per training node, for example
-  `my-mpi-job-node-0-0.my-mpi-job slots=4`.
-- The OpenMPI environment variables of the launcher, which point `mpirun` to the hostfile and set
-  the default number of slots, for both OpenMPI 4 (`OMPI_MCA_*`) and OpenMPI 5
-  (`PRTE_MCA_*`). These variables are reserved, so the TrainJob cannot set them in
-  `spec.trainer.env`.
+  `/etc/mpi/hostfile`. It has one line per training node, in the format of the MPI implementation:
+  `my-mpi-job-node-0-0.my-mpi-job slots=4` for OpenMPI, and `my-mpi-job-node-0-0.my-mpi-job:4`
+  for Intel MPI and MPICH.
+- The environment variables of the launcher, which point `mpirun` to the hostfile, set the number
+  of processes per node and retry the SSH connections to the nodes. These variables are reserved,
+  so the TrainJob cannot set them in `spec.trainer.env`:
+  - `OpenMPI`: the `OMPI_MCA_*` variables for OpenMPI 4 and the `PRTE_MCA_*` variables for
+    OpenMPI 5.
+  - `Intel`: `I_MPI_HYDRA_HOST_FILE`, `I_MPI_PERHOST` and `I_MPI_HYDRA_BOOTSTRAP_EXEC_EXTRA_ARGS`.
+  - `MPICH`: `HYDRA_HOST_FILE` and `HYDRA_LAUNCHER_EXTRA_ARGS`.
 
 Since the hostfile is already configured, the TrainJob command does not need the `-np` or
 `--hostfile` flags: `mpirun` starts one process per slot on every node of the hostfile.
@@ -109,8 +115,8 @@ launcher to all MPI processes.
 ## Use a Custom Image
 
 `spec.trainer.image` runs on the launcher and on the nodes, so all MPI processes run the same
-application and the same MPI version. Besides OpenMPI and the training code, the image must
-provide what the runtime expects on the nodes:
+application and the same MPI version. Besides the MPI implementation of the runtime and the
+training code, the image must provide what the runtime expects on the nodes:
 
 - The OpenSSH server and client, and their configuration. The built-in runtimes start `sshd` with
   `/home/mpiuser/.sshd_config`, listening on port 2222, and `/etc/ssh/ssh_config` makes the SSH
@@ -118,7 +124,7 @@ provide what the runtime expects on the nodes:
   `mpioperator/base` image.
 - A user that matches the security context of the runtime, and whose home holds the SSH keys mount
   path. The built-in runtimes use `mpiuser` with UID 1000 and `/home/mpiuser/.ssh`.
-- OpenMPI and the training dependencies on the default `PATH` of SSH sessions, since the processes
+- MPI and the training dependencies on the default `PATH` of SSH sessions, since the processes
   that `mpirun` starts over SSH do not inherit the `ENV` of the image.
 
 The simplest way to meet these requirements is to extend the image of the runtime:
