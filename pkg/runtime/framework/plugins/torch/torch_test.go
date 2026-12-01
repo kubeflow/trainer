@@ -2370,6 +2370,10 @@ func draNodeInfo(res *corev1ac.ResourceRequirementsApplyConfiguration) *runtime.
 }
 
 func TestTorchValidate(t *testing.T) {
+	withTrainerPort := func(obj *trainer.TrainJob, port string) *trainer.TrainJob {
+		obj.Annotations = map[string]string{constants.TrainerPortAnnotation: port}
+		return obj
+	}
 	cases := map[string]struct {
 		info         *runtime.Info
 		oldObj       *trainer.TrainJob
@@ -2377,6 +2381,49 @@ func TestTorchValidate(t *testing.T) {
 		wantError    field.ErrorList
 		wantWarnings admission.Warnings
 	}{
+		// Wired through Validate; the full matrix lives in TestValidateRdzvEndpointOwnership.
+		"trainer-port annotation with a hardcoded rendezvous endpoint in the trainer command is rejected": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
+					Obj(),
+				),
+			),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+			newObj: withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					Container("", []string{"torchrun", "--rdzv_endpoint=localhost:29500", "train.py"}, nil, corev1.ResourceList{}).
+					Obj()).
+				Obj(), "29501"),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "29501",
+					"must be the only source of the rendezvous port: remove --rdzv_endpoint=localhost:29500 from the trainer command, the trainer args and the runtime template args"),
+			},
+		},
+		"trainer-port annotation colliding with a port declared by the template is rejected": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
+					Obj(),
+				),
+				runtime.WithPodSet(constants.Node, ptr.To(constants.AncestorTrainer), 1, corev1.PodSpec{}, corev1ac.PodSpec().
+					WithContainers(corev1ac.Container().WithName(constants.Node).
+						WithPorts(
+							corev1ac.ContainerPort().WithContainerPort(constants.ContainerTrainerPort),
+							corev1ac.ContainerPort().WithContainerPort(29501),
+						),
+					),
+				),
+			),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Obj(),
+			newObj: withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Obj(), "29501"),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "29501",
+					"the runtime template already declares both port 29500 and port 29501; choose a different port"),
+			},
+		},
 		"no action when info is nil": {
 			info: nil,
 			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").

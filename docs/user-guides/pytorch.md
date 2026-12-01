@@ -212,6 +212,43 @@ You can use the `get_job_logs()` API to see your TrainJob logs:
 print("\n".join(TrainerClient().get_job_logs(name=job_id)))
 ```
 
+## Overriding the Trainer Rendezvous Port
+
+The PyTorch runtime injects `containerPort` 29500 on the trainer container and uses it for
+`PET_MASTER_PORT` (and for the port of the torchtune `--rdzv_endpoint` whenever a rendezvous is used). With `hostNetwork: true` pods, Kubernetes defaults `hostPort` to the `containerPort`, so only
+one training pod per node can reserve port 29500.
+
+Set the `trainer.kubeflow.org/trainer-port` annotation on the TrainJob to use a different port.
+The same value drives the `containerPort` and the injected environment variables:
+
+```yaml
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainJob
+metadata:
+  name: pytorch-job
+  annotations:
+    trainer.kubeflow.org/trainer-port: "auto" # or an explicit port, e.g. "29501"
+spec:
+  # ... runtimeRef, trainer, etc.
+```
+
+- An explicit port must be an integer in the range 1024-65535.
+- `auto` derives a port from the TrainJob UID inside 20000-29999, so the same TrainJob always
+  resolves to the same port. The mapping is best-effort: prefer an explicit port when you pack
+  many TrainJobs onto one host-network node. If the hashed port collides with a port the runtime
+  template declares next to a named default port, the TrainJob fails to reconcile with an
+  explanatory event; recreate it or use an explicit port.
+- A blank value is treated as unset; leave the annotation out rather than setting it to an empty value.
+- Any other value is rejected when the TrainJob is admitted. The annotation is immutable after
+  creation. The only exception is a malformed value that predates the admission check: it never
+  resolved, so it can be repaired in place or removed; if such a TrainJob already runs on the default
+  port, set the annotation to `29500` or remove it before suspending or resuming.
+- The annotation owns the rendezvous port: a `--rdzv_endpoint` hardcoded in `spec.trainer.command`
+  (other than the torchtune entrypoint, whose endpoint the runtime generates), in `spec.trainer.args`
+  or in the runtime template's `args` is rejected at admission, because only the template command
+  can be rewritten.
+- Only the PyTorch, JAX and XGBoost runtimes consume the annotation; other runtimes ignore it.
+
 ## Next Steps
 
 - Check out [the PyTorch MNIST example](https://github.com/kubeflow/trainer/blob/master/examples/pytorch/image-classification/mnist.ipynb).
