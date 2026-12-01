@@ -472,6 +472,9 @@ func (j *JobSet) syncPodNetwork(info *runtime.Info, trainJob *trainer.TrainJob) 
 // SyncParallelCount propagates PodSets.Count into template-level Parallelism/Completions.
 // PodSets.Count is the total number of Pods across all replicas, so each replicated Job
 // gets PodSets.Count / replicas Pods.
+// Completions follows Parallelism only when the template leaves it unset or equal to
+// Parallelism. A Job that asks for more completions than Pods running at once (e.g. an
+// Indexed initializer processing 8 shards 2 at a time) keeps its Completions.
 func (j *JobSet) syncParallelCount(info *runtime.Info) error {
 	if info == nil {
 		return nil
@@ -491,8 +494,12 @@ func (j *JobSet) syncParallelCount(info *runtime.Info) error {
 				if err != nil {
 					return err
 				}
-				rJob.Template.Spec.Parallelism = &count
-				rJob.Template.Spec.Completions = &count
+				jobSpec := rJob.Template.Spec
+				completionsFollowParallelism := jobSpec.Completions == nil || ptr.Equal(jobSpec.Completions, jobSpec.Parallelism)
+				jobSpec.Parallelism = &count
+				if completionsFollowParallelism {
+					jobSpec.Completions = &count
+				}
 				break
 			}
 		}
