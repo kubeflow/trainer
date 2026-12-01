@@ -40,3 +40,11 @@ tests:
       - equal:
           path: metadata.labels["helm.sh/chart"]
           value: kubeflow-trainer-2.4.0_0123456789ab
+
+  - it: Should end the chart label with an alphanumeric character when the chart version is cut at 63 characters
+    chart:
+      version: 2.4.0+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b
+    asserts:
+      - equal:
+          path: metadata.labels["helm.sh/chart"]
+          value: kubeflow-trainer-2.4.0_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
