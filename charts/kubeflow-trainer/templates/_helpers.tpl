@@ -47,12 +47,21 @@ Create chart name and version as used by the chart label.
 {{- end }}
 
 {{/*
+Chart version without SemVer build metadata, the part after "+".
+Tools that deliver the chart from an OCI registry may append it: Flux helm-controller
+turns 2.4.0 into 2.4.0+0123456789ab. A "+" is valid neither in a label value nor in an image tag.
+*/}}
+{{- define "trainer.chartVersion" -}}
+{{- regexReplaceAll "\\+.*$" .Chart.Version "" -}}
+{{- end }}
+
+{{/*
 Common labels
 */}}
 {{- define "trainer.labels" -}}
 helm.sh/chart: {{ include "trainer.chart" . }}
 {{ include "trainer.selectorLabels" . }}
-app.kubernetes.io/version: {{ .Chart.Version | quote }}
+app.kubernetes.io/version: {{ include "trainer.chartVersion" . | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
@@ -92,10 +101,11 @@ Usage: include "trainer.resolveImageTag" (dict "tag" .Values.image.tag "context"
 Generate the default image tag for runtimes based on chart version
 */}}
 {{- define "trainer.defaultImageTag" -}}
-{{- if hasPrefix "0.0.0-" .Chart.Version -}}
-{{- trimPrefix "0.0.0-" .Chart.Version -}}
+{{- $version := include "trainer.chartVersion" . -}}
+{{- if hasPrefix "0.0.0-" $version -}}
+{{- trimPrefix "0.0.0-" $version -}}
 {{- else -}}
-{{- printf "v%s" .Chart.Version -}}
+{{- printf "v%s" $version -}}
 {{- end -}}
 {{- end }}
 
@@ -120,9 +130,10 @@ Return the version of the trainer.
 If the version is 0.0.0, we assume it is a development version.
 */}}
 {{- define "trainer.version" -}}
-{{- if hasPrefix "0.0.0-" .Chart.Version -}}
+{{- $version := include "trainer.chartVersion" . -}}
+{{- if hasPrefix "0.0.0-" $version -}}
 dev
 {{- else -}}
-{{ printf "v%s" .Chart.Version }}
+{{ printf "v%s" $version }}
 {{- end -}}
 {{- end }}

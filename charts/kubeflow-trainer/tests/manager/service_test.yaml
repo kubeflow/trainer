@@ -29,3 +29,14 @@ tests:
           kind: Service
           name: kubeflow-trainer-controller-manager
           namespace: kubeflow-system
+
+  - it: Should drop the build metadata of the chart version from the version label
+    chart:
+      version: 2.4.0+0123456789ab
+    asserts:
+      - equal:
+          path: metadata.labels["app.kubernetes.io/version"]
+          value: 2.4.0
+      - equal:
+          path: metadata.labels["helm.sh/chart"]
+          value: kubeflow-trainer-2.4.0_0123456789ab
