@@ -169,6 +169,12 @@ if [ "${CLUSTER_TYPE}" != "gpu" ]; then
   ${CONTAINER_RUNTIME} pull ${OPTUNA_SUGGESTION_IMAGE}
 fi
 
+TORCH_DISTRIBUTED_IMAGE="pytorch/pytorch:2.15.0-cuda13.4-cudnn9-runtime"
+if [ "${CLUSTER_TYPE}" != "gpu" ]; then
+  echo "Pull Torch distributed runtime image"
+  ${CONTAINER_RUNTIME} pull ${TORCH_DISTRIBUTED_IMAGE}
+fi
+
 echo "Load Kubeflow Trainer and Runtime images into Kind"
 load_image_to_kind "${CONTROLLER_MANAGER_CI_IMAGE}" "${CLUSTER_NAME}"
 if [ "${CLUSTER_TYPE}" = "gpu" ]; then
@@ -184,6 +190,9 @@ fi
 load_image_to_kind "${JAX_RUNTIME_IMAGE}" "${CLUSTER_NAME}"
 if [ "${CLUSTER_TYPE}" != "gpu" ]; then
   load_image_to_kind "${OPTUNA_SUGGESTION_IMAGE}" "${CLUSTER_NAME}"
+fi
+if [ "${CLUSTER_TYPE}" != "gpu" ]; then
+  load_image_to_kind "${TORCH_DISTRIBUTED_IMAGE}" "${CLUSTER_NAME}"
 fi
 
 # ==========================================
