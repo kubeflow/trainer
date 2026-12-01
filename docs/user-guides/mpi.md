@@ -109,8 +109,9 @@ the nodes as follows:
 | `resourcesPerNode` | Only with `runLauncherAsNode: true` | Yes                                                        |
 
 The `env` of the nodes is set on the SSH server container, and the processes that `mpirun` starts
-over SSH do not inherit it. Use `mpirun -x <NAME>` to forward an environment variable from the
-launcher to all MPI processes.
+over SSH do not inherit it. To forward an environment variable from the launcher to all MPI
+processes, use `mpirun -x <NAME>` with OpenMPI, or `mpirun -genvlist <NAME>` with Intel MPI and
+MPICH.
 
 ## Use a Custom Image
 
