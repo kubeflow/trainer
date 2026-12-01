@@ -197,7 +197,7 @@ func TestMPI(t *testing.T) {
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.OpenMPIEnvKeyRSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvHostFileLocation).
 										WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
@@ -209,7 +209,7 @@ func TestMPI(t *testing.T) {
 										WithValue("1"),
 									*corev1ac.EnvVar().
 										WithName(constants.PRTEEnvKeySSHArgs).
-										WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+										WithValue(constants.MPIEnvDefaultValueSSHArgs),
 								},
 							}},
 						},
@@ -1574,7 +1574,7 @@ trainJob-node-1-0.trainJob slots=1
 									WithValue("1"),
 								*corev1ac.EnvVar().
 									WithName(constants.OpenMPIEnvKeyRSHArgs).
-									WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+									WithValue(constants.MPIEnvDefaultValueSSHArgs),
 								*corev1ac.EnvVar().
 									WithName(constants.PRTEEnvHostFileLocation).
 									WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
@@ -1586,7 +1586,7 @@ trainJob-node-1-0.trainJob slots=1
 									WithValue("1"),
 								*corev1ac.EnvVar().
 									WithName(constants.PRTEEnvKeySSHArgs).
-									WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+									WithValue(constants.MPIEnvDefaultValueSSHArgs),
 							},
 						}},
 					}},
