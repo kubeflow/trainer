@@ -28,7 +28,7 @@ time.
 | `Experiment` (`kubeflow.org/v1beta1`) | `OptimizationJob` (`trainer.kubeflow.org/v1alpha1`) |
 | `Trial`, which wraps any Kubernetes resource (`Job`, `PyTorchJob`, and so on) | A `TrainJob` created from `spec.trainJobTemplate` |
 | `Suggestion` resource and algorithm service | A search algorithm Deployment and Service owned by the OptimizationJob |
-| `${trialParameters.<name>}` placeholders in the trial template | `KUBEFLOW_TRAINER_OPT_<parameter-name>` environment variables on the trainer |
+| `${trialParameters.<name>}` placeholders in the trial template | `KUBEFLOW_TRAINER_OPT_<PARAMETER_NAME>` environment variables on the trainer |
 | Metrics collector sidecar (StdOut, File, TensorFlowEvent, and others) | The trial pushes metrics to the TrainJob status server. Log scraping is not supported. |
 | Katib DB Manager and its database | Trial parameters and metrics are stored on the TrainJob resources |
 | `status.currentOptimalTrial` | `status.result` |
@@ -56,6 +56,7 @@ time.
 
 Parameter names may contain only letters, digits, and underscores, and cannot start with a
 digit. Katib names such as `num-layers` must be renamed, for example to `num_layers`.
+Names that differ only by case, such as `lr` and `LR`, cannot be used together.
 
 ## Update the training code
 
@@ -63,14 +64,14 @@ Two changes are needed in the code that runs each trial.
 
 **Read parameters from the environment.** Katib replaces `${trialParameters.<name>}` in the
 trial template, usually in the container arguments. OptimizationJob sets one environment variable
-per parameter on the trainer instead, named after the parameter itself, not a trial parameter
-alias:
+per parameter on the trainer instead, named after the parameter itself in uppercase, not a trial
+parameter alias:
 
 ```python
 import os
 
-learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_learning_rate"])
-epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_epochs"])
+learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_LEARNING_RATE"])
+epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_EPOCHS"])
 ```
 
 **Push the objective metric.** Katib's default StdOut collector parses lines such as
@@ -217,8 +218,8 @@ spec:
             import os
             from kubeflow.trainer import update_trainjob_status
 
-            learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_learning_rate"])
-            epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_epochs"])
+            learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_LEARNING_RATE"])
+            epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_EPOCHS"])
             train_x = [-1.0, -0.5, 0.0, 0.5, 1.0]
             weight, bias = 0.0, 0.0
             for _ in range(epochs):

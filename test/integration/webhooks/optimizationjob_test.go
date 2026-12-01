@@ -231,6 +231,26 @@ var _ = ginkgo.Describe("OptimizationJob Webhook", ginkgo.Ordered, func() {
 						Obj()
 				},
 				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with parameter names that differ beyond case",
+				func() *trainer.OptimizationJob {
+					optimizationJob := testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						Obj()
+					optimizationJob.Spec.Parameters = append(optimizationJob.Spec.Parameters, *optimizationJob.Spec.Parameters[0].DeepCopy())
+					optimizationJob.Spec.Parameters[0].Name = "lr"
+					optimizationJob.Spec.Parameters[1].Name = "lr_decay"
+					return optimizationJob
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail in creating optimizationJob with parameter names that differ only by case",
+				func() *trainer.OptimizationJob {
+					optimizationJob := testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						Obj()
+					optimizationJob.Spec.Parameters = append(optimizationJob.Spec.Parameters, *optimizationJob.Spec.Parameters[0].DeepCopy())
+					optimizationJob.Spec.Parameters[0].Name = "lr"
+					optimizationJob.Spec.Parameters[1].Name = "LR"
+					return optimizationJob
+				},
+				testingutil.BeInvalidError()),
 			ginkgo.Entry("Should succeed in creating optimizationJob with a valid RFC 1035 name",
 				func() *trainer.OptimizationJob {
 					return testingutil.MakeOptimizationJobWrapper(ns.Name, "valid-job-name").Obj()

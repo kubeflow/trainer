@@ -68,6 +68,7 @@ type OptimizationJobList struct {
 // OptimizationJobSpec defines the desired state of OptimizationJob.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="OptimizationJobSpec is immutable and cannot be updated after creation"
 // +kubebuilder:validation:XValidation:rule="self.parallelTrials <= self.numTrials",message="parallelTrials cannot exceed numTrials"
+// +kubebuilder:validation:XValidation:rule="self.parameters.all(p, self.parameters.exists_one(q, q.name.upperAscii() == p.name.upperAscii()))",message="parameter names must be unique ignoring case, since each one is injected as an uppercase environment variable"
 // +kubebuilder:validation:XValidation:rule="!has(self.searchAlgorithm.grid) || self.parameters.all(p, has(p.searchSpace.categorical))",message="Grid search requires all parameters to be Categorical; Uniform and LogUniform are not supported."
 type OptimizationJobSpec struct {
 	// objectives is the list of objectives to optimize.

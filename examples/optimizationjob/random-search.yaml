@@ -68,8 +68,8 @@ spec:
             from kubeflow.trainer.backends.kubernetes.utils import update_trainjob_status
 
             logging.basicConfig(level=logging.INFO)
-            learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_learning_rate"])
-            epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_epochs"])
+            learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_LEARNING_RATE"])
+            epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_EPOCHS"])
 
             # Fit y = 2x + 1 with gradient descent on fixed training data.
             train_x = [-1.0, -0.5, 0.0, 0.5, 1.0]
