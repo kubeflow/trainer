@@ -124,20 +124,28 @@ ${CONTAINER_RUNTIME} build . -f cmd/trainer-controller-manager/Dockerfile -t ${C
 
 DATASET_INITIALIZER_CI_IMAGE_NAME="ghcr.io/kubeflow/trainer/dataset-initializer"
 DATASET_INITIALIZER_CI_IMAGE="${DATASET_INITIALIZER_CI_IMAGE_NAME}:${CI_IMAGE_TAG}"
-${CONTAINER_RUNTIME} build . -f cmd/initializers/dataset/Dockerfile -t ${DATASET_INITIALIZER_CI_IMAGE}
+if [ "${CLUSTER_TYPE}" = "gpu" ]; then
+  ${CONTAINER_RUNTIME} build . -f cmd/initializers/dataset/Dockerfile -t ${DATASET_INITIALIZER_CI_IMAGE}
+fi
 
 MODEL_INITIALIZER_CI_IMAGE_NAME="ghcr.io/kubeflow/trainer/model-initializer"
 MODEL_INITIALIZER_CI_IMAGE="${MODEL_INITIALIZER_CI_IMAGE_NAME}:${CI_IMAGE_TAG}"
-${CONTAINER_RUNTIME} build . -f cmd/initializers/model/Dockerfile -t ${MODEL_INITIALIZER_CI_IMAGE}
+if [ "${CLUSTER_TYPE}" = "gpu" ]; then
+  ${CONTAINER_RUNTIME} build . -f cmd/initializers/model/Dockerfile -t ${MODEL_INITIALIZER_CI_IMAGE}
+fi
 
 TRAINER_CI_IMAGE_NAME="ghcr.io/kubeflow/trainer/torchtune-trainer"
 TRAINER_CI_IMAGE="${TRAINER_CI_IMAGE_NAME}:${CI_IMAGE_TAG}"
-${CONTAINER_RUNTIME} build . -f cmd/trainers/torchtune/Dockerfile -t ${TRAINER_CI_IMAGE}
+if [ "${CLUSTER_TYPE}" = "gpu" ]; then
+  ${CONTAINER_RUNTIME} build . -f cmd/trainers/torchtune/Dockerfile -t ${TRAINER_CI_IMAGE}
+fi
 
 MLX_RUNTIME_CI_IMAGE_NAME="ghcr.io/kubeflow/trainer/mlx-runtime"
 MLX_RUNTIME_CI_IMAGE="${MLX_RUNTIME_CI_IMAGE_NAME}:${CI_IMAGE_TAG}"
-echo "Build MLX runtime image"
-${CONTAINER_RUNTIME} build . -f cmd/runtimes/mlx/Dockerfile -t ${MLX_RUNTIME_CI_IMAGE}
+if [ "${CLUSTER_TYPE}" = "gpu" ]; then
+  echo "Build MLX runtime image"
+  ${CONTAINER_RUNTIME} build . -f cmd/runtimes/mlx/Dockerfile -t ${MLX_RUNTIME_CI_IMAGE}
+fi
 
 DEEPSPEED_RUNTIME_CI_IMAGE_NAME="ghcr.io/kubeflow/trainer/deepspeed-runtime"
 DEEPSPEED_RUNTIME_CI_IMAGE="${DEEPSPEED_RUNTIME_CI_IMAGE_NAME}:${CI_IMAGE_TAG}"
@@ -146,27 +154,37 @@ ${CONTAINER_RUNTIME} build . -f cmd/runtimes/deepspeed/Dockerfile -t ${DEEPSPEED
 
 XGBOOST_RUNTIME_CI_IMAGE_NAME="ghcr.io/kubeflow/trainer/xgboost-runtime"
 XGBOOST_RUNTIME_CI_IMAGE="${XGBOOST_RUNTIME_CI_IMAGE_NAME}:${CI_IMAGE_TAG}"
-echo "Build XGBoost runtime image"
-${CONTAINER_RUNTIME} build . -f cmd/runtimes/xgboost/Dockerfile -t ${XGBOOST_RUNTIME_CI_IMAGE}
+if [ "${CLUSTER_TYPE}" != "gpu" ]; then
+  echo "Build XGBoost runtime image"
+  ${CONTAINER_RUNTIME} build . -f cmd/runtimes/xgboost/Dockerfile -t ${XGBOOST_RUNTIME_CI_IMAGE}
+fi
 
 JAX_RUNTIME_IMAGE="nvcr.io/nvidia/jax:25.10-py3"
 echo "Pull JAX runtime image"
 ${CONTAINER_RUNTIME} pull ${JAX_RUNTIME_IMAGE}
 
 OPTUNA_SUGGESTION_IMAGE="ghcr.io/kubeflow/katib/suggestion-optuna:v0.19.0"
-echo "Pull Optuna suggestion image"
-${CONTAINER_RUNTIME} pull ${OPTUNA_SUGGESTION_IMAGE}
+if [ "${CLUSTER_TYPE}" != "gpu" ]; then
+  echo "Pull Optuna suggestion image"
+  ${CONTAINER_RUNTIME} pull ${OPTUNA_SUGGESTION_IMAGE}
+fi
 
 echo "Load Kubeflow Trainer and Runtime images into Kind"
 load_image_to_kind "${CONTROLLER_MANAGER_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${DATASET_INITIALIZER_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${MODEL_INITIALIZER_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${TRAINER_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${MLX_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
+if [ "${CLUSTER_TYPE}" = "gpu" ]; then
+  load_image_to_kind "${DATASET_INITIALIZER_CI_IMAGE}" "${CLUSTER_NAME}"
+  load_image_to_kind "${MODEL_INITIALIZER_CI_IMAGE}" "${CLUSTER_NAME}"
+  load_image_to_kind "${TRAINER_CI_IMAGE}" "${CLUSTER_NAME}"
+  load_image_to_kind "${MLX_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
+fi
 load_image_to_kind "${DEEPSPEED_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${XGBOOST_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
+if [ "${CLUSTER_TYPE}" != "gpu" ]; then
+  load_image_to_kind "${XGBOOST_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
+fi
 load_image_to_kind "${JAX_RUNTIME_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${OPTUNA_SUGGESTION_IMAGE}" "${CLUSTER_NAME}"
+if [ "${CLUSTER_TYPE}" != "gpu" ]; then
+  load_image_to_kind "${OPTUNA_SUGGESTION_IMAGE}" "${CLUSTER_NAME}"
+fi
 
 # ==========================================
 # 3. Deploy Control Plane & Runtimes
