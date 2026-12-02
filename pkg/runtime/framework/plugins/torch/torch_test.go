@@ -2381,8 +2381,7 @@ func TestTorchValidate(t *testing.T) {
 		wantError    field.ErrorList
 		wantWarnings admission.Warnings
 	}{
-		// Wired through Validate; the full matrix lives in TestValidateRdzvEndpointOwnership.
-		"trainer-port annotation with a hardcoded rendezvous endpoint in the trainer command is rejected": {
+		"trainer-port annotation with a hardcoded rendezvous endpoint in the trainer command is accepted": {
 			info: runtime.NewInfo(
 				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
 					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
@@ -2395,10 +2394,20 @@ func TestTorchValidate(t *testing.T) {
 					Container("", []string{"torchrun", "--rdzv_endpoint=localhost:29500", "train.py"}, nil, corev1.ResourceList{}).
 					Obj()).
 				Obj(), "29501"),
-			wantError: field.ErrorList{
-				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "29501",
-					"must be the only source of the rendezvous port: remove --rdzv_endpoint=localhost:29500 from the trainer command, the trainer args and the runtime template args"),
-			},
+		},
+		"trainer-port annotation with a hardcoded rendezvous endpoint in the trainer args is accepted": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
+					Obj(),
+				),
+			),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+			newObj: withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					Container("", []string{"torchrun"}, []string{"--rdzv-endpoint", "localhost:29500", "train.py"}, corev1.ResourceList{}).
+					Obj()).
+				Obj(), constants.TrainerPortAuto),
 		},
 		"trainer-port annotation colliding with a port declared by the template is rejected": {
 			info: runtime.NewInfo(

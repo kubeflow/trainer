@@ -243,10 +243,9 @@ spec:
   creation. The only exception is a malformed value that predates the admission check: it never
   resolved, so it can be repaired in place or removed; if such a TrainJob already runs on the default
   port, set the annotation to `29500` or remove it before suspending or resuming.
-- The annotation owns the rendezvous port: a `--rdzv_endpoint` hardcoded in `spec.trainer.command`
-  (other than the torchtune entrypoint, whose endpoint the runtime generates), in `spec.trainer.args`
-  or in the runtime template's `args` is rejected at admission, because only the template command
-  can be rewritten.
+- Trainer does not validate rendezvous flags in your custom command or arguments. If your launcher
+  specifies its own endpoint, make sure it uses the same port as the annotation. With `auto`, use
+  the injected `PET_MASTER_PORT` rather than hardcoding a port in your launcher.
 - Only the PyTorch, JAX and XGBoost runtimes consume the annotation; other runtimes ignore it.
 
 ## Next Steps

@@ -27,11 +27,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/validation/field"
-	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/utils/ptr"
-	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
@@ -58,6 +55,9 @@ func TestTorchEnforceMLPolicyTrainerPort(t *testing.T) {
 			annotation: constants.TrainerPortAuto,
 			wantPort:   21041, // golden FNV-32a value for uid, see TestAutoTrainerPort.
 		},
+		"missing annotation preserves custom endpoint": {templateCommand: []string{"torchrun", "--rdzv_endpoint=host:31000"}, wantRdzvEndpoint: "--rdzv_endpoint=host:31000", wantPort: 29500},
+		"blank annotation preserves custom endpoint":   {annotation: "  ", templateCommand: []string{"torchrun", "--rdzv_endpoint=host:31000"}, wantRdzvEndpoint: "--rdzv_endpoint=host:31000", wantPort: 29500},
+		"explicit default overrides custom endpoint":   {annotation: "29500", templateCommand: []string{"torchrun", "--rdzv_endpoint=host:31000"}, wantRdzvEndpoint: "--rdzv_endpoint=host:29500", wantPort: 29500},
 		"explicit annotation drives PET_MASTER_PORT and containerPort": {
 			annotation: "29501",
 			wantPort:   29501,
@@ -127,7 +127,9 @@ func TestTorchEnforceMLPolicyTrainerPort(t *testing.T) {
 				)
 			}
 			trainJob := jobWrapper.Obj()
-			trainJob.Annotations = map[string]string{constants.TrainerPortAnnotation: tc.annotation}
+			if tc.annotation != "" {
+				trainJob.Annotations = map[string]string{constants.TrainerPortAnnotation: tc.annotation}
+			}
 
 			nodeContainer := corev1ac.Container().WithName(constants.Node)
 			if tc.predeclaredDefaultPort {
@@ -241,90 +243,6 @@ func TestRewriteRdzvEndpoint(t *testing.T) {
 			rewriteRdzvEndpoint(container, 29501)
 			if diff := cmp.Diff(tc.want, container.Command); diff != "" {
 				t.Errorf("unexpected command after rewriteRdzvEndpoint (-want, +got): %s", diff)
-			}
-		})
-	}
-}
-
-func TestValidateRdzvEndpointOwnership(t *testing.T) {
-	annotationPath := field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation)
-	const detail = "must be the only source of the rendezvous port: remove %s from the trainer command, the trainer args and the runtime template args"
-	templateWithArgs := func(args ...string) *runtime.Info {
-		return runtime.NewInfo(
-			runtime.WithTemplateSpecObjApply(jobsetv1alpha2ac.JobSetSpec().
-				WithReplicatedJobs(jobsetv1alpha2ac.ReplicatedJob().
-					WithName(constants.Node).
-					WithTemplate(batchv1ac.JobTemplateSpec().
-						WithSpec(batchv1ac.JobSpec().
-							WithTemplate(corev1ac.PodTemplateSpec().
-								WithSpec(corev1ac.PodSpec().
-									WithContainers(corev1ac.Container().WithName(constants.Node).WithArgs(args...)),
-								),
-							),
-						),
-					),
-				),
-			),
-		)
-	}
-	cases := map[string]struct {
-		annotations map[string]string
-		trainer     *trainer.Trainer
-		info        *runtime.Info
-		wantErrs    field.ErrorList
-	}{
-		"no annotation is accepted": {
-			trainer: utiltesting.MakeTrainJobTrainerWrapper().
-				Container("", []string{"torchrun", "--rdzv_endpoint=localhost:29500"}, nil, corev1.ResourceList{}).
-				Obj(),
-		},
-		"default port is accepted": {
-			annotations: map[string]string{constants.TrainerPortAnnotation: "29500"},
-			trainer: utiltesting.MakeTrainJobTrainerWrapper().
-				Container("", []string{"torchrun", "--rdzv_endpoint=localhost:29500"}, nil, corev1.ResourceList{}).
-				Obj(),
-		},
-		"torchtune entrypoint is accepted because the plugin generates its endpoint": {
-			annotations: map[string]string{constants.TrainerPortAnnotation: constants.TrainerPortAuto},
-			trainer: utiltesting.MakeTrainJobTrainerWrapper().
-				Container("", constants.TorchTuneEntrypoint, nil, corev1.ResourceList{}).
-				Obj(),
-		},
-		"hardcoded endpoint in the trainer command is rejected": {
-			annotations: map[string]string{constants.TrainerPortAnnotation: "29501"},
-			trainer: utiltesting.MakeTrainJobTrainerWrapper().
-				Container("", []string{"torchrun", "--rdzv-endpoint=localhost:29500"}, nil, corev1.ResourceList{}).
-				Obj(),
-			wantErrs: field.ErrorList{field.Invalid(annotationPath, "29501", fmt.Sprintf(detail, "--rdzv-endpoint=localhost:29500"))},
-		},
-		"hardcoded endpoint in the trainer args is rejected": {
-			annotations: map[string]string{constants.TrainerPortAnnotation: "29501"},
-			trainer: utiltesting.MakeTrainJobTrainerWrapper().
-				Container("", nil, []string{"--rdzv_endpoint", "localhost:29500"}, corev1.ResourceList{}).
-				Obj(),
-			wantErrs: field.ErrorList{field.Invalid(annotationPath, "29501", fmt.Sprintf(detail, "--rdzv_endpoint localhost:29500"))},
-		},
-		"hardcoded endpoint in the runtime template args is rejected": {
-			annotations: map[string]string{constants.TrainerPortAnnotation: "29501"},
-			info:        templateWithArgs("--rdzv_endpoint=localhost:29500"),
-			wantErrs:    field.ErrorList{field.Invalid(annotationPath, "29501", fmt.Sprintf(detail, "--rdzv_endpoint=localhost:29500"))},
-		},
-		"all hardcoded endpoints are reported together": {
-			annotations: map[string]string{constants.TrainerPortAnnotation: "29501"},
-			trainer: utiltesting.MakeTrainJobTrainerWrapper().
-				Container("", []string{"torchrun", "--rdzv_endpoint=localhost:29500"}, []string{"--rdzv-endpoint=localhost:29500"}, corev1.ResourceList{}).
-				Obj(),
-			info:     templateWithArgs("--rdzv_endpoint=localhost:29500"),
-			wantErrs: field.ErrorList{field.Invalid(annotationPath, "29501", fmt.Sprintf(detail, "--rdzv_endpoint=localhost:29500, --rdzv-endpoint=localhost:29500, --rdzv_endpoint=localhost:29500"))},
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
-			trainJob.Annotations = tc.annotations
-			trainJob.Spec.Trainer = tc.trainer
-			if diff := cmp.Diff(tc.wantErrs, validateRdzvEndpointOwnership(tc.info, trainJob)); diff != "" {
-				t.Errorf("unexpected errors from validateRdzvEndpointOwnership (-want, +got): %s", diff)
 			}
 		})
 	}
