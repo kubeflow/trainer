@@ -2,12 +2,15 @@
 
 Why the Training Operator needs the fine-tuning API
 
-:::{admonition} Old Version
-:class: warning
-This page is about **Kubeflow Training Operator V1**, for the latest information check
-[the Kubeflow Trainer V2 documentation](../../overview/index.md).
+:::{admonition} End of Life
+:class: danger
+**Kubeflow Training Operator V1 will reach end of life on June 4 2027** and will receive no
+further releases, bug fixes, security patches, or support from the maintainers after
+that date.
 
-Follow [this guide for migrating to Kubeflow Trainer V2](../../operator-guides/migration.md).
+These guides cover the legacy V1 APIs. Follow [the migration guide](../../operator-guides/migration.md) to move your
+workloads to the `TrainJob` API, or see [the Kubeflow Trainer documentation](../../overview/index.md) for
+the latest information.
 :::
 
 This page explains how the [Training Operator fine-tuning API](../user-guides/fine-tuning.md) fits into the Kubeflow ecosystem.
