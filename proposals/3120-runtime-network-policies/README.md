@@ -27,12 +27,12 @@ same exceptions.
 
 - Define approved access per runtime, with optional initializer-specific rules.
 - Maintain per-job isolation across pod replacement, retries and cleanup.
-- Preserve required infrastructure access behind an opt-in feature gate.
+- Provide selector-based DNS/status access behind an opt-in feature gate.
 
 ### Non-Goals
 
-Generic resource templates, PVC provisioning, Gateway management, authentication
-and encryption are outside scope. TrainJob and `runtimePatches` will not expose
+Automatic API-server destination discovery, generic resource templates, PVC
+provisioning, Gateway management, authentication and encryption are outside scope. TrainJob and `runtimePatches` will not expose
 arbitrary policy overrides.
 
 ## Proposal
@@ -50,7 +50,7 @@ new workloads. Policy-object creation does not guarantee immediate CNI enforceme
 flowchart TD
     R["TrainingRuntime or ClusterTrainingRuntime<br/>networkPolicy rules"] -->|runtime snapshot| C["Trainer controller<br/>feature gate enabled"]
     J["TrainJob"] -->|reconcile| C
-    I["Infrastructure destinations"] -->|discovery or configuration| C
+    A["Platform author"] -->|explicit selectors and static IP rules| R
     C -->|1. Apply| N["NetworkPolicies owned by this TrainJob"]
     C -->|2. Create workloads| P["Initializer, trainer and private-cache pods"]
     N -.->|select job and role| P
@@ -111,30 +111,27 @@ alpha includes role targeting remain open.
 
 ### Baseline and Infrastructure
 
-Baseline allows same-job and private-cache communication, plus DNS, Kubernetes API
+Baseline allows same-job and private-cache communication, plus selector-based DNS
 and Trainer status access when applicable.
 
 - **DNS:** scoped pod/namespace selectors, with documented configuration for custom
   DNS and NodeLocal paths.
-- **Status service:** prefer selectors with a named or configured target port.
-- **Kubernetes API:** narrowly scoped automatic destination discovery is the candidate
-  default. Allow Service/backend addresses and ports required by tested CNI behavior.
-  Grant required destinations and ports rather than general outbound HTTPS.
+- **Status service:** use its pod selector and named or numeric target port. Watch
+  that Service for changes; EndpointSlice discovery is unnecessary.
+- **Kubernetes API:** no automatic allowance, destination discovery or control-plane
+  special cases. Runtime authors add standard pod/namespace selectors or static
+  IP/CIDR rules and ports when their workloads need API access.
 
-Managed control planes such as EKS are not ordinary selectable workload pods.
-Their API destinations may require address-based rules; private endpoints do not
-become pod identities. Prefer selectors for ordinary in-cluster services.
+For selectorless managed control planes, administrators must identify suitable
+API destinations for their platform. Kubernetes does not specify whether Service
+address translation precedes NetworkPolicy evaluation. Discovering backend IPs
+from EndpointSlices therefore cannot guarantee portable enforcement. Explicit IP
+rules have the same CNI caveat and must be validated on the target cluster.
 
-EndpointSlice discovery refreshes allowances as relevant backend addresses or ports
-change. Costs include cache memory, read permissions, reconciliations and
-CNI-specific behavior. Scope new infrastructure watches to their namespaces,
-filter relevant Services, enqueue only opted-in jobs, and generate deterministic rules.
-
-Report discovery failures through actionable conditions or events. These errors
-block new workloads with incomplete policies. Existing workloads keep their last
-applied policies, which cannot guarantee continued connectivity.
-Administrator-maintained API destinations are an alternative; choosing the alpha
-default remains open. EKS compatibility and watch overhead require validation.
+Without an applicable allowance, API access may be blocked by egress isolation.
+Do not replace discovery with unrestricted outbound HTTPS. Platform owners maintain
+any static destinations as infrastructure changes. Status Service lookup errors
+block new workloads with incomplete policies; existing policies remain in place.
 
 ### Ownership and Lifecycle
 
@@ -145,7 +142,7 @@ default remains open. EKS compatibility and watch overhead require validation.
   runtimes. Never adopt foreign objects; use conditional writes and deletion
   preconditions to handle concurrent replacement.
 - Snapshot runtime intent so later edits do not change running jobs. Do not retrofit
-  snapshots lacking policy configuration. Infrastructure refreshes remain separate.
+  snapshots lacking policy configuration. Status Service updates remain separate.
 - Retain policies while completed or suspended jobs retain pods or private caches.
   Garbage-collect with the TrainJob; PVCs and shared caches keep separate ownership.
 - Disabling the gate or downgrading must retain existing policies. Document explicit
@@ -162,26 +159,26 @@ Cross-job denial must be checked even for jobs using the same runtime, so shared
 templates never imply shared workload network identity.
 
 - **Unit:** omitted/empty fields, gate and rule validation, role targeting, cache
-  selection, identity protection, deterministic discovery and errors.
-- **Integration:** policy-before-workload ordering, scoped watches, ownership races,
+  selection, identity protection, explicit API exceptions and status lookup errors.
+- **Integration:** policy-before-workload ordering, status Service watches, ownership races,
   repair, snapshots, retries, suspension, completion, cleanup and rollback.
 - **E2E:** enforcing-CNI checks across nodes and namespaces for same-job access,
-  cross-job denial, initializer-only storage, DNS/API/status, recreated pods, native
-  LWS caches and garbage collection. Cover selectorless destinations, endpoint
-  rotation and supported IP families. Validate EKS before claiming support; existing
-  connection behavior depends on the CNI.
+  cross-job denial, initializer-only storage, DNS/status, recreated pods, native
+  LWS caches and garbage collection. Test explicit API exceptions on supported
+  platforms, including selectorless destinations and IP families. Verify no API
+  destination discovery occurs. Existing-connection behavior depends on the CNI.
 
 ### Graduation Criteria
 
 Alpha requires an agreed API, disabled-by-default gate, schema/webhook and controller
 coverage, enforcing-CNI tests, and documented trust, RBAC and rollback requirements.
 Beta requires runtime-author feedback, a supported platform/CNI matrix, measured
-overhead and settled discovery semantics. No release target is assigned.
+overhead and validated standard-rule behavior. No release target is assigned.
 
 ## Drawbacks
 
-Trainer gains policy-management responsibilities, infrastructure dependencies and
-failure modes. Role targeting expands the API and requires reliable workload labels.
+Trainer gains policy-management responsibilities and status-service dependencies.
+Platform owners must maintain and validate explicit API-access rules. Role targeting expands the API and requires reliable workload labels.
 
 ## Alternatives and Prior Art
 
@@ -194,13 +191,14 @@ failure modes. Role targeting expands the API and requires reliable workload lab
 - **Kueue:** component policies protect Kueue itself, rather than isolating individual
   training jobs. AdmissionChecks could coordinate prerequisites, but Trainer should
   not require Kueue for basic isolation.
-- **Static API destinations or CNI-specific identities:** reduce discovery at the
-  cost of administrator maintenance or portability.
+- **Automatic API discovery:** rejected because backend IP discovery cannot remove
+  CNI-dependent Service translation behavior. Platform-specific CNI identities may
+  be managed externally.
 
 ## Open Questions
 
 1. Should alpha include ReplicatedJob targeting or start with common runtime rules?
-2. Which infrastructure access is baseline, and should API discovery be automatic?
+2. Which DNS/status configurations need documented administrator exceptions?
 3. Which stable labels cover initializers, private caches, long names and recreation?
    What are the support boundaries for stateful workloads, host networking, meshes
    and secondary interfaces?
@@ -210,7 +208,6 @@ failure modes. Role targeting expands the API and requires reliable workload lab
 - [Kubeflow KEP process](https://github.com/kubeflow/community/blob/master/proposals/README.md)
 - [Trainer runtime guide](https://trainer.kubeflow.org/en/latest/operator-guides/runtime.html)
 - [Kubernetes NetworkPolicy semantics](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
-- [Amazon EKS architecture](https://docs.aws.amazon.com/eks/latest/userguide/eks-architecture.html)
 - [Argo resource templates](https://argo-workflows.readthedocs.io/en/latest/walk-through/kubernetes-resources/)
 - [Argo PVC templates](https://argo-workflows.readthedocs.io/en/latest/walk-through/volumes/)
 - [Kueue AdmissionChecks](https://kueue.sigs.k8s.io/docs/concepts/admission_check/)
