@@ -375,7 +375,10 @@ var (
 	XGBoostReservedEnvNames = sets.New(XGBoostEnvTrackerURI, XGBoostEnvTrackerPort, XGBoostEnvTaskID, XGBoostEnvNumWorker)
 
 	// OpenMPIReservedEnvNames is reserved env names for OpenMPI implementation.
-	OpenMPIReservedEnvNames = sets.New(OpenMPIEnvHostFileLocation, OpenMPIEnvKeyRSHArgs, OpenMPIEnvKeepFQDNHostNames, OpenMPIEnvDefaultSlots, PRTEEnvHostFileLocation, PRTEEnvKeySSHArgs, PRTEEnvKeepFQDNHostNames, PRTEEnvDefaultSlots)
+	OpenMPIReservedEnvNames = sets.New(
+		OpenMPIEnvHostFileLocation, OpenMPIEnvKeyRSHArgs, OpenMPIEnvKeepFQDNHostNames, OpenMPIEnvDefaultSlots,
+		PRTEEnvHostFileLocation, PRTEEnvKeySSHArgs, PRTEEnvKeepFQDNHostNames, PRTEEnvDefaultSlots,
+	)
 
 	// IntelMPIReservedEnvNames is reserved env names for Intel MPI implementation.
 	IntelMPIReservedEnvNames = sets.New(IntelMPIEnvHostFile, IntelMPIEnvPerHost, IntelMPIEnvBootstrapExecExtraArgs)

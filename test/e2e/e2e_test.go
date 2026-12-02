@@ -17,6 +17,7 @@ limitations under the License.
 package e2e
 
 import (
+	"strings"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -252,241 +253,13 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 
 	ginkgo.When("Creating TrainJob to perform Intel MPI workload", func() {
 		ginkgo.It("should create TrainJob with Intel MPI stub runtime reference", func() {
-			ginkgo.By("Create the mpi-intel-stub ClusterTrainingRuntime", func() {
-				runtime := &trainer.ClusterTrainingRuntime{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:   intelMPIStubRuntime,
-						Labels: map[string]string{"trainer.kubeflow.org/framework": "mpi"},
-					},
-					Spec: trainer.TrainingRuntimeSpec{
-						MLPolicy: &trainer.MLPolicy{
-							NumNodes: ptr.To(int32(1)),
-							MLPolicySource: trainer.MLPolicySource{
-								MPI: &trainer.MPIMLPolicySource{
-									NumProcPerNode:    ptr.To(int32(1)),
-									MPIImplementation: ptr.To(trainer.MPIImplementationIntel),
-									SSHAuthMountPath:  ptr.To("/root/.ssh"),
-									RunLauncherAsNode: ptr.To(false),
-								},
-							},
-						},
-						Template: trainer.JobSetTemplateSpec{
-							Spec: jobsetv1alpha2.JobSetSpec{
-								Network: &jobsetv1alpha2.Network{
-									PublishNotReadyAddresses: ptr.To(true),
-								},
-								SuccessPolicy: &jobsetv1alpha2.SuccessPolicy{
-									Operator:             jobsetv1alpha2.OperatorAll,
-									TargetReplicatedJobs: []string{constants.Launcher},
-								},
-								ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{
-									{
-										Name: constants.Launcher,
-										Template: batchv1.JobTemplateSpec{
-											ObjectMeta: metav1.ObjectMeta{
-												Labels: map[string]string{
-													"trainer.kubeflow.org/trainjob-ancestor-step": "trainer",
-												},
-											},
-											Spec: batchv1.JobSpec{
-												Template: corev1.PodTemplateSpec{
-													Spec: corev1.PodSpec{
-														Containers: []corev1.Container{{
-															Name:    constants.Node,
-															Image:   "busybox",
-															Command: []string{"sh", "-c", "sleep 5"},
-														}},
-													},
-												},
-											},
-										},
-									},
-									{
-										Name: constants.Node,
-										Template: batchv1.JobTemplateSpec{
-											Spec: batchv1.JobSpec{
-												Template: corev1.PodTemplateSpec{
-													Spec: corev1.PodSpec{
-														Containers: []corev1.Container{{
-															Name:    constants.Node,
-															Image:   "busybox",
-															Command: []string{"sh", "-c", "sleep 120"},
-														}},
-													},
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				}
-				gomega.Expect(k8sClient.Create(ctx, runtime)).Should(gomega.Succeed())
-				ginkgo.DeferCleanup(k8sClient.Delete, runtime)
-			})
-
-			trainJob := testingutil.MakeTrainJobWrapper(ns.Name, "e2e-test-intel-mpi").
-				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), intelMPIStubRuntime).
-				Obj()
-
-			ginkgo.By("Create a TrainJob with mpi-intel-stub runtime reference", func() {
-				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
-			})
-
-			ginkgo.By("Wait for TrainJob jobs to become active", func() {
-				gomega.Eventually(func(g gomega.Gomega) {
-					gotTrainJob := &trainer.TrainJob{}
-					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
-					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
-					g.Expect(ok).Should(gomega.BeTrue())
-					g.Expect(nodeStatus.Active).Should(gomega.Equal(ptr.To(int32(1))))
-					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
-				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
-			})
-
-			ginkgo.By("Wait for TrainJob to be in Succeeded status", func() {
-				gomega.Eventually(func(g gomega.Gomega) {
-					gotTrainJob := &trainer.TrainJob{}
-					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
-					g.Expect(gotTrainJob.Status.Conditions).Should(gomega.BeComparableTo([]metav1.Condition{
-						{
-							Type:    trainer.TrainJobComplete,
-							Status:  metav1.ConditionTrue,
-							Reason:  jobsetconsts.AllJobsCompletedReason,
-							Message: jobsetconsts.AllJobsCompletedMessage,
-						},
-					}, util.IgnoreConditions))
-					launcherStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Launcher)
-					g.Expect(ok).Should(gomega.BeTrue())
-					g.Expect(launcherStatus.Succeeded).Should(gomega.Equal(ptr.To(int32(1))))
-					g.Expect(launcherStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
-
-					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
-					g.Expect(ok).Should(gomega.BeTrue())
-					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
-				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
-			})
+			runMPIStubTest(ns, intelMPIStubRuntime, "e2e-test-intel-mpi", trainer.MPIImplementationIntel)
 		})
 	})
 
 	ginkgo.When("Creating TrainJob to perform MPICH workload", func() {
 		ginkgo.It("should create TrainJob with MPICH stub runtime reference", func() {
-			ginkgo.By("Create the mpi-mpich-stub ClusterTrainingRuntime", func() {
-				runtime := &trainer.ClusterTrainingRuntime{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:   mpichStubRuntime,
-						Labels: map[string]string{"trainer.kubeflow.org/framework": "mpi"},
-					},
-					Spec: trainer.TrainingRuntimeSpec{
-						MLPolicy: &trainer.MLPolicy{
-							NumNodes: ptr.To(int32(1)),
-							MLPolicySource: trainer.MLPolicySource{
-								MPI: &trainer.MPIMLPolicySource{
-									NumProcPerNode:    ptr.To(int32(1)),
-									MPIImplementation: ptr.To(trainer.MPIImplementationMPICH),
-									SSHAuthMountPath:  ptr.To("/root/.ssh"),
-									RunLauncherAsNode: ptr.To(false),
-								},
-							},
-						},
-						Template: trainer.JobSetTemplateSpec{
-							Spec: jobsetv1alpha2.JobSetSpec{
-								Network: &jobsetv1alpha2.Network{
-									PublishNotReadyAddresses: ptr.To(true),
-								},
-								SuccessPolicy: &jobsetv1alpha2.SuccessPolicy{
-									Operator:             jobsetv1alpha2.OperatorAll,
-									TargetReplicatedJobs: []string{constants.Launcher},
-								},
-								ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{
-									{
-										Name: constants.Launcher,
-										Template: batchv1.JobTemplateSpec{
-											ObjectMeta: metav1.ObjectMeta{
-												Labels: map[string]string{
-													"trainer.kubeflow.org/trainjob-ancestor-step": "trainer",
-												},
-											},
-											Spec: batchv1.JobSpec{
-												Template: corev1.PodTemplateSpec{
-													Spec: corev1.PodSpec{
-														Containers: []corev1.Container{{
-															Name:    constants.Node,
-															Image:   "busybox",
-															Command: []string{"sh", "-c", "sleep 5"},
-														}},
-													},
-												},
-											},
-										},
-									},
-									{
-										Name: constants.Node,
-										Template: batchv1.JobTemplateSpec{
-											Spec: batchv1.JobSpec{
-												Template: corev1.PodTemplateSpec{
-													Spec: corev1.PodSpec{
-														Containers: []corev1.Container{{
-															Name:    constants.Node,
-															Image:   "busybox",
-															Command: []string{"sh", "-c", "sleep 120"},
-														}},
-													},
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				}
-				gomega.Expect(k8sClient.Create(ctx, runtime)).Should(gomega.Succeed())
-				ginkgo.DeferCleanup(k8sClient.Delete, runtime)
-			})
-
-			trainJob := testingutil.MakeTrainJobWrapper(ns.Name, "e2e-test-mpich").
-				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), mpichStubRuntime).
-				Obj()
-
-			ginkgo.By("Create a TrainJob with mpi-mpich-stub runtime reference", func() {
-				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
-			})
-
-			ginkgo.By("Wait for TrainJob jobs to become active", func() {
-				gomega.Eventually(func(g gomega.Gomega) {
-					gotTrainJob := &trainer.TrainJob{}
-					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
-					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
-					g.Expect(ok).Should(gomega.BeTrue())
-					g.Expect(nodeStatus.Active).Should(gomega.Equal(ptr.To(int32(1))))
-					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
-				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
-			})
-
-			ginkgo.By("Wait for TrainJob to be in Succeeded status", func() {
-				gomega.Eventually(func(g gomega.Gomega) {
-					gotTrainJob := &trainer.TrainJob{}
-					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
-					g.Expect(gotTrainJob.Status.Conditions).Should(gomega.BeComparableTo([]metav1.Condition{
-						{
-							Type:    trainer.TrainJobComplete,
-							Status:  metav1.ConditionTrue,
-							Reason:  jobsetconsts.AllJobsCompletedReason,
-							Message: jobsetconsts.AllJobsCompletedMessage,
-						},
-					}, util.IgnoreConditions))
-					launcherStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Launcher)
-					g.Expect(ok).Should(gomega.BeTrue())
-					g.Expect(launcherStatus.Succeeded).Should(gomega.Equal(ptr.To(int32(1))))
-					g.Expect(launcherStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
-
-					nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
-					g.Expect(ok).Should(gomega.BeTrue())
-					g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
-				}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
-			})
+			runMPIStubTest(ns, mpichStubRuntime, "e2e-test-mpich", trainer.MPIImplementationMPICH)
 		})
 	})
 
@@ -1164,6 +937,140 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 		)
 	})
 })
+
+func runMPIStubTest(ns *corev1.Namespace, runtimeName, trainJobName string, impl trainer.MPIImplementation) {
+	ginkgo.By("Create the MPI stub ClusterTrainingRuntime", func() {
+		runtime := &trainer.ClusterTrainingRuntime{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   runtimeName,
+				Labels: map[string]string{"trainer.kubeflow.org/framework": "mpi"},
+			},
+			Spec: trainer.TrainingRuntimeSpec{
+				MLPolicy: &trainer.MLPolicy{
+					NumNodes: ptr.To(int32(1)),
+					MLPolicySource: trainer.MLPolicySource{
+						MPI: &trainer.MPIMLPolicySource{
+							NumProcPerNode:    ptr.To(int32(1)),
+							MPIImplementation: ptr.To(impl),
+							SSHAuthMountPath:  ptr.To("/root/.ssh"),
+							RunLauncherAsNode: ptr.To(false),
+						},
+					},
+				},
+				Template: trainer.JobSetTemplateSpec{
+					Spec: jobsetv1alpha2.JobSetSpec{
+						Network: &jobsetv1alpha2.Network{
+							PublishNotReadyAddresses: ptr.To(true),
+						},
+						SuccessPolicy: &jobsetv1alpha2.SuccessPolicy{
+							Operator:             jobsetv1alpha2.OperatorAll,
+							TargetReplicatedJobs: []string{constants.Launcher},
+						},
+						ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{
+							{
+								Name: constants.Launcher,
+								Template: batchv1.JobTemplateSpec{
+									ObjectMeta: metav1.ObjectMeta{
+										Labels: map[string]string{
+											"trainer.kubeflow.org/trainjob-ancestor-step": "trainer",
+										},
+									},
+									Spec: batchv1.JobSpec{
+										Template: corev1.PodTemplateSpec{
+											Spec: corev1.PodSpec{
+												Containers: []corev1.Container{{
+													Name:    constants.Node,
+													Image:   "busybox",
+													Command: []string{"sh", "-c", "sleep 5"},
+												}},
+											},
+										},
+									},
+								},
+							},
+							{
+								Name: constants.Node,
+								Template: batchv1.JobTemplateSpec{
+									Spec: batchv1.JobSpec{
+										Template: corev1.PodTemplateSpec{
+											Spec: corev1.PodSpec{
+												Containers: []corev1.Container{{
+													Name:    constants.Node,
+													Image:   "busybox",
+													Command: []string{"sh", "-c", "sleep 120"},
+												}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		gomega.Expect(k8sClient.Create(ctx, runtime)).Should(gomega.Succeed())
+		ginkgo.DeferCleanup(k8sClient.Delete, runtime)
+	})
+
+	trainJob := testingutil.MakeTrainJobWrapper(ns.Name, trainJobName).
+		RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), runtimeName).
+		Obj()
+
+	ginkgo.By("Create a TrainJob with the MPI stub runtime reference", func() {
+		gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+	})
+
+	ginkgo.By("Wait for the Hydra hostfile ConfigMap", func() {
+		gomega.Eventually(func(g gomega.Gomega) {
+			cm := &corev1.ConfigMap{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{
+				Namespace: ns.Name,
+				Name:      trainJob.Name + constants.MPIHostfileConfigMapSuffix,
+			}, cm)).Should(gomega.Succeed())
+			hostfile := strings.TrimSpace(cm.Data[constants.MPIHostfileName])
+			g.Expect(hostfile).NotTo(gomega.BeEmpty())
+			g.Expect(hostfile).NotTo(gomega.ContainSubstring("slots="))
+			for _, line := range strings.Split(hostfile, "\n") {
+				g.Expect(line).To(gomega.HaveSuffix(":1"))
+			}
+		}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
+	})
+
+	ginkgo.By("Wait for TrainJob jobs to become active", func() {
+		gomega.Eventually(func(g gomega.Gomega) {
+			gotTrainJob := &trainer.TrainJob{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
+			nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
+			g.Expect(ok).Should(gomega.BeTrue())
+			g.Expect(nodeStatus.Active).Should(gomega.Equal(ptr.To(int32(1))))
+			g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
+		}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
+	})
+
+	ginkgo.By("Wait for TrainJob to be in Succeeded status", func() {
+		gomega.Eventually(func(g gomega.Gomega) {
+			gotTrainJob := &trainer.TrainJob{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), gotTrainJob)).Should(gomega.Succeed())
+			g.Expect(gotTrainJob.Status.Conditions).Should(gomega.BeComparableTo([]metav1.Condition{
+				{
+					Type:    trainer.TrainJobComplete,
+					Status:  metav1.ConditionTrue,
+					Reason:  jobsetconsts.AllJobsCompletedReason,
+					Message: jobsetconsts.AllJobsCompletedMessage,
+				},
+			}, util.IgnoreConditions))
+			launcherStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Launcher)
+			g.Expect(ok).Should(gomega.BeTrue())
+			g.Expect(launcherStatus.Succeeded).Should(gomega.Equal(ptr.To(int32(1))))
+			g.Expect(launcherStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
+
+			nodeStatus, ok := jobStatusByName(gotTrainJob.Status.JobsStatus, constants.Node)
+			g.Expect(ok).Should(gomega.BeTrue())
+			g.Expect(nodeStatus.Failed).Should(gomega.Equal(ptr.To(int32(0))))
+		}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
+	})
+}
 
 func jobStatusByName(statuses []trainer.JobStatus, name string) (trainer.JobStatus, bool) {
 	for _, status := range statuses {

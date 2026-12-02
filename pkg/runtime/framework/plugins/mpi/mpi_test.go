@@ -1666,6 +1666,50 @@ trainJob-node-1-0.trainJob slots=1
 	}
 }
 
+func TestEnforceMLPolicyIntelUnsetNumProcPerNode(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	p, err := New(ctx, utiltesting.NewClientBuilder().Build(), nil, nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize MPI plugin: %v", err)
+	}
+	info := &runtime.Info{
+		RuntimePolicy: runtime.RuntimePolicy{
+			MLPolicySource: utiltesting.MakeMLPolicySourceWrapper().
+				MPIPolicy(nil, trainer.MPIImplementationIntel, ptr.To("/root/.ssh"), ptr.To(false)).
+				Obj(),
+		},
+		TemplateSpec: runtime.TemplateSpec{
+			PodSets: []runtime.PodSet{{
+				Name:  constants.Launcher,
+				Count: ptr.To[int32](1),
+				Containers: []runtime.Container{{
+					Name: constants.Node,
+				}},
+			}},
+		},
+	}
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
+		UID("trainJob").
+		Obj()
+	if err := p.(framework.EnforceMLPolicyPlugin).EnforceMLPolicy(info, trainJob); err != nil {
+		t.Fatalf("EnforceMLPolicy returned error: %v", err)
+	}
+	var got string
+	found := false
+	for _, env := range info.TemplateSpec.PodSets[0].Containers[0].Env {
+		if ptr.Deref(env.Name, "") == constants.IntelMPIEnvPerHost {
+			got = ptr.Deref(env.Value, "")
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("I_MPI_PERHOST was not set")
+	}
+	if got != "1" {
+		t.Fatalf("I_MPI_PERHOST = %q, want %q", got, "1")
+	}
+}
+
 func TestValidate(t *testing.T) {
 	cases := map[string]struct {
 		info         *runtime.Info
@@ -1978,6 +2022,47 @@ func TestValidate(t *testing.T) {
 					fmt.Sprintf("must not have reserved envs, invalid envs configured: %v", []string{constants.MPICHEnvHostFile}),
 				),
 			},
+		},
+		"trainer has reserved Intel MPI env I_MPI_PERHOST": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().
+						MPIPolicy(ptr.To[int32](1), trainer.MPIImplementationIntel, nil, nil).
+						Obj(),
+					).
+					Obj(),
+				),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					Env(corev1.EnvVar{Name: constants.IntelMPIEnvPerHost, Value: "2"}).
+					Obj(),
+				).
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(
+					field.NewPath("spec").Child("trainer").Child("env"),
+					[]corev1.EnvVar{{Name: constants.IntelMPIEnvPerHost, Value: "2"}},
+					fmt.Sprintf("must not have reserved envs, invalid envs configured: %v", []string{constants.IntelMPIEnvPerHost}),
+				),
+			},
+		},
+		"Intel reserved env is valid for MPICH implementation": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().
+						MPIPolicy(ptr.To[int32](1), trainer.MPIImplementationMPICH, nil, nil).
+						Obj(),
+					).
+					Obj(),
+				),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					Env(corev1.EnvVar{Name: constants.IntelMPIEnvPerHost, Value: "2"}).
+					Obj(),
+				).
+				Obj(),
 		},
 		"OpenMPI reserved env is valid for Intel MPI implementation": {
 			info: runtime.NewInfo(
