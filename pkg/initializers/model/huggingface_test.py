@@ -107,6 +107,18 @@ def test_load_config(test_name, test_config, expected):
                 "expected_repo_id": "Qwen/Qwen2.5-1.5B-Instruct",
             },
         ),
+        (
+            "Hub tree path is ignored for a one-component model ID",
+            {
+                "config": {
+                    "storage_uri": "hf://gpt2/tree/main",
+                    "ignore_patterns": ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"],
+                    "access_token": None,
+                },
+                "should_login": False,
+                "expected_repo_id": "gpt2",
+            },
+        ),
     ],
 )
 def test_download_model(test_name, test_case):
@@ -148,5 +160,7 @@ def test_download_model_rejects_missing_repo_id():
         access_token=None,
     )
 
-    with pytest.raises(ValueError, match="Expected hf://<model> or hf://<namespace>/<model>"):
+    with pytest.raises(
+        ValueError, match="Expected hf://<model> or hf://<namespace>/<model>"
+    ):
         huggingface_model_instance.download_model()

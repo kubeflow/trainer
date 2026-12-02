@@ -35,12 +35,28 @@ class HuggingFace(utils.ModelProvider):
 
     def download_model(self):
         storage_uri_parsed = urlparse(self.config.storage_uri)
-        # Model id is either "name" or "namespace/name". Ignore extra URL path segments.
-        segments = [storage_uri_parsed.netloc] + storage_uri_parsed.path.split("/")
-        model_uri = "/".join([segment for segment in segments if segment][:2])
+        # Model id is either "name" or "namespace/name". Ignore Hub page suffixes
+        # before selecting the repository components, including for one-part IDs.
+        segments = [
+            segment
+            for segment in [storage_uri_parsed.netloc]
+            + storage_uri_parsed.path.split("/")
+            if segment
+        ]
+        tree_index = next(
+            (
+                index
+                for index, segment in enumerate(segments)
+                if segment == "tree" and index in (1, 2) and index + 1 < len(segments)
+            ),
+            None,
+        )
+        if tree_index is not None:
+            segments = segments[:tree_index]
+        model_uri = "/".join(segments[:2])
         if not model_uri:
             raise ValueError(
-                f"Invalid HuggingFace model URI: {self.config.storage_uri}. "
+                "Invalid HuggingFace model URI. "
                 "Expected hf://<model> or hf://<namespace>/<model>"
             )
 
