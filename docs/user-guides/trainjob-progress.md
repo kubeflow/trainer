@@ -8,8 +8,10 @@ pairs) directly into `TrainJob.status.trainerStatus` in real time. This eliminat
 to manually parse or scrape container logs to monitor training health and performance.
 
 :::{important}
-The TrainJob progress feature was introduced in Kubeflow Trainer v2.2.0 and requires the `TrainJobStatus` alpha
-feature gate to be enabled on the controller.
+The TrainJob progress feature requires the `TrainJobStatus` feature gate to be enabled on the controller. The feature gate was introduced in v2.2 as alpha (disabled by default) and promoted to beta (enabled by default) in v2.5.
+
+The feature gate is configured using the
+`--feature-gates=TrainJobStatus=<value>` controller flag or, if deploying by Helm, set `manager.config.featureGates.TrainJobStatus=<value>`.
 :::
 
 :::{note}
@@ -20,17 +22,6 @@ to understand the basics of Kubeflow Trainer.
 ## Prerequisites
 
 - Kubeflow Trainer v2.2.0 or later installed on your cluster.
-- The `TrainJobStatus` alpha feature gate enabled on the Trainer controller. To enable
-  it, pass the flag to the controller at startup:
-
-  ```bash
-  --feature-gates=TrainJobStatus=true
-  ```
-
-  Or, if deploying via Helm, set `manager.config.featureGates.TrainJobStatus=true`.
-
-  The command-line flag takes precedence over any value set in the controller config file.
-
 - For SDK-based progress reporting: Kubeflow SDK `>= 0.5.0`.
 
 ### Status server rate limits
@@ -137,9 +128,9 @@ trainer = Trainer(
     compute_metrics=compute_metrics,
 )
 
-# When running inside a Kubeflow TrainJob with TrainJobStatus enabled,
-# KubeflowTrainerCallback is auto-registered and reports the following
-# at each logging step: loss, learning_rate, epoch, completion percentage.
+# When running inside a Kubeflow TrainJob, KubeflowTrainerCallback is
+# auto-registered and reports the following at each logging step:
+# loss, learning_rate, epoch, completion percentage.
 # Any custom metrics returned by compute_metrics (like 'accuracy') are also automatically reported.
 trainer.train()
 ```
