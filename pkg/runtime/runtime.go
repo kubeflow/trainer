@@ -350,6 +350,19 @@ func ReplicatedJobReplicas(info *Info, rJobName string) int32 {
 	return constants.DefaultJobReplicas
 }
 
+// replicatedJobTemplateCompletions returns the completions set in the Job template of the
+// replicatedJob with the given name from the Info object, or 0 if they are not set.
+func replicatedJobTemplateCompletions(info *Info, rJobName string) int32 {
+	if jobSetSpec, ok := TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info); ok {
+		for _, rJob := range jobSetSpec.ReplicatedJobs {
+			if ptr.Deref(rJob.Name, "") == rJobName && rJob.Template != nil && rJob.Template.Spec != nil {
+				return ptr.Deref(rJob.Template.Spec.Completions, 0)
+			}
+		}
+	}
+	return 0
+}
+
 // MaxTrainJobNameLength returns the maximum allowed length of a TrainJob name across all
 // PodSets in the Info object for the given TrainJob.
 // If no PodSets are defined, it returns validation.DNS1035LabelMaxLength.
@@ -374,6 +387,11 @@ func MaxTrainJobNameLength(info *Info, trainJob *trainer.TrainJob) int {
 		}
 
 		completions := count / replicas
+		// A Job other than the trainer keeps the completions of its template when they are
+		// higher than its Pod count, so its Pods can have higher indexes.
+		if ptr.Deref(ps.Ancestor, "") != constants.AncestorTrainer {
+			completions = max(completions, replicatedJobTemplateCompletions(info, rJobName))
+		}
 		if completions < 1 {
 			completions = 1
 		}
