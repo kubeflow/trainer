@@ -67,7 +67,8 @@ func TrainerPort(trainJob *trainer.TrainJob) (int32, error) {
 // ValidateTrainerPort rejects a malformed trainer-port annotation at admission time. The TrainJob
 // webhook calls it on create and update for every runtime, so a typo is rejected even when no
 // framework plugin consumes the annotation. The "auto" form is only checked for spelling here:
-// its port depends on the UID, which is empty on create.
+// The "auto" form is only checked for spelling when the UID is unavailable; normal API admission
+// assigns the UID before validation, allowing template collision checks to use the final port.
 func ValidateTrainerPort(trainJob *trainer.TrainJob) field.ErrorList {
 	if trainJob == nil {
 		return nil
@@ -172,10 +173,14 @@ func UpsertTrainerPort(ports *[]corev1ac.ContainerPortApplyConfiguration, traine
 // container no longer declares. Templates that only declare the default port are fine: the entry is
 // migrated in place at reconcile time, see UpsertTrainerPort.
 //
-// An "auto" annotation is not checked: its port is derived from the UID, which is empty at admission,
-// so the collision cannot be known yet and auto stays best-effort against template ports.
+// An "auto" annotation is checked when the API server has assigned a UID; a defensive object with
+// an empty UID is skipped because its final port cannot yet be known.
 func ValidateTrainerPortTemplate(info *Info, trainJob *trainer.TrainJob) field.ErrorList {
-	if trainJob == nil || strings.TrimSpace(trainJob.Annotations[constants.TrainerPortAnnotation]) == constants.TrainerPortAuto {
+	if trainJob == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(trainJob.Annotations[constants.TrainerPortAnnotation])
+	if raw == constants.TrainerPortAuto && trainJob.UID == "" {
 		return nil
 	}
 	port, err := TrainerPort(trainJob)

@@ -374,9 +374,6 @@ func TestUpsertTrainerPort(t *testing.T) {
 
 func TestValidateTrainerPortTemplate(t *testing.T) {
 	annotationPath := field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation)
-	// The port an "auto" annotation would hash from the job NAME, i.e. what TrainerPort returns at
-	// admission where the UID is still empty; it must not drive the template check.
-	nameHashedPort := AutoTrainerPort("", "test")
 	infoWithPorts := func(ports ...*corev1ac.ContainerPortApplyConfiguration) *Info {
 		return NewInfo(WithPodSet(constants.Node, ptr.To(constants.AncestorTrainer), 1, corev1.PodSpec{},
 			corev1ac.PodSpec().WithContainers(corev1ac.Container().WithName(constants.Node).WithPorts(ports...))))
@@ -421,12 +418,16 @@ func TestValidateTrainerPortTemplate(t *testing.T) {
 			wantErrs: field.ErrorList{field.Invalid(annotationPath, "29501",
 				"the runtime template already declares both port 29500 and port 29501; choose a different port")},
 		},
-		"auto is not checked because its port is derived from the UID, which is empty at admission": {
+		"auto with a persisted UID checks a template collision": {
 			annotations: map[string]string{constants.TrainerPortAnnotation: constants.TrainerPortAuto},
+			uid:         goldenUID,
 			info: infoWithPorts(
 				corev1ac.ContainerPort().WithContainerPort(constants.ContainerTrainerPort),
-				corev1ac.ContainerPort().WithContainerPort(nameHashedPort),
+				corev1ac.ContainerPort().WithContainerPort(goldenPort),
 			),
+			wantErrs: field.ErrorList{field.Invalid(annotationPath, constants.TrainerPortAuto,
+				fmt.Sprintf("the runtime template already declares both port %d and port %d; choose a different port",
+					constants.ContainerTrainerPort, goldenPort))},
 		},
 		"a nil TrainJob is accepted": {},
 	}
