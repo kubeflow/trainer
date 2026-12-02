@@ -163,6 +163,7 @@ After that date, the Training Operator V1 source code will remain available, but
 [the `release-1.9` branch](https://github.com/kubeflow/trainer/tree/release-1.9).
 
 You can find the documentation for Kubeflow Training Operator V1 in [these guides](https://trainer.kubeflow.org/en/latest/legacy-v1/index.html).
+These guides will be removed from the documentation after that date.
 
 ## Acknowledgement
 

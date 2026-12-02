@@ -8,7 +8,7 @@ User guides for Training Operator
 further releases, bug fixes, security patches, or support from the maintainers after
 that date.
 
-These guides cover the legacy V1 APIs. Follow [the migration guide](../../operator-guides/migration.md) to move your
+These guides cover the legacy V1 APIs and will be removed after End of Life. Follow [the migration guide](../../operator-guides/migration.md) to move your
 workloads to the `TrainJob` API, or see [the Kubeflow Trainer documentation](../../overview/index.md) for
 the latest information.
 :::
