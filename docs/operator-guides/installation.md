@@ -132,13 +132,19 @@ networkPolicy:
 ```
 
 The controller automatically allows DNS to `kube-dns`/`node-local-dns` pods in
-`kube-system`, the Kubernetes API's discovered Service/endpoint IPs and ports,
-and the Trainer status service when enabled. API/status endpoint changes refresh
-active-job policies. No ML engineer API or SDK changes are needed.
+`kube-system` and the Trainer status service when enabled. Status access uses its
+Service pod selector and target port; changes to that Service refresh active-job
+policies. No ML engineer API or SDK changes are needed.
+
+API-server access is not automatically allowed or discovered. If a workload needs
+it, add standard selector-based or static IP/CIDR egress rules and the required
+ports for your cluster. Service address translation and NetworkPolicy evaluation
+order vary by CNI; validate the rules on your platform rather than assuming that
+a Service IP or backend IP allowance is portable.
 
 Before enabling, platform owners should add administrator rules for:
 
-- Approved storage/download destinations and shared caches.
+- Approved storage/download destinations, shared caches and required API-server access.
 - Custom DNS paths, service meshes and monitoring used by their runtimes.
 - Matching ingress on independently isolated shared caches or infrastructure.
 

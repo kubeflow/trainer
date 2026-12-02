@@ -17,14 +17,10 @@ limitations under the License.
 package networkpolicy
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"net/netip"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -64,7 +60,6 @@ var _ framework.OrderedComponentBuilderPlugin = (*NetworkPolicy)(nil)
 var _ framework.ComponentDeleterPlugin = (*NetworkPolicy)(nil)
 var _ framework.WatchExtensionPlugin = (*NetworkPolicy)(nil)
 
-// +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=create;get;list;watch;patch;delete
 
 func New(_ context.Context, c client.Client, _ client.FieldIndexer, cfg *configapi.Configuration) (framework.Plugin, error) {
@@ -89,11 +84,10 @@ func (p *NetworkPolicy) ReconcilerBuilders() []runtime.ReconcilerBuilder {
 			// Keep opt-out cleanup cached without retaining full policy specs.
 			b = b.Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestForOwner(
 				p.client.Scheme(), p.client.RESTMapper(), &trainer.TrainJob{}, handler.OnlyControllerOwner()), builder.OnlyMetadata)
-			if !ptr.Deref(p.config.Enabled, false) {
+			if !ptr.Deref(p.config.Enabled, false) || p.statusService == "" {
 				return b
 			}
-			return b.Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(p.infrastructureChanged)).
-				Watches(&discoveryv1.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(p.infrastructureChanged))
+			return b.Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(p.statusServiceChanged))
 		},
 	}
 }
@@ -173,14 +167,8 @@ func policyNames(job *trainer.TrainJob) []string {
 	return []string{"trainjob-" + string(job.UID), "trainjob-cache-" + string(job.UID)}
 }
 
-func (p *NetworkPolicy) infrastructureChanged(ctx context.Context, object client.Object) []reconcile.Request {
-	name := object.GetName()
-	if _, ok := object.(*discoveryv1.EndpointSlice); ok {
-		name = object.GetLabels()[discoveryv1.LabelServiceName]
-	}
-	apiService := object.GetNamespace() == "default" && name == "kubernetes"
-	statusService := p.statusService != "" && object.GetNamespace() == cert.GetOperatorNamespace() && name == p.statusService
-	if !ptr.Deref(p.config.Enabled, false) || !apiService && !statusService {
+func (p *NetworkPolicy) statusServiceChanged(ctx context.Context, object client.Object) []reconcile.Request {
+	if !ptr.Deref(p.config.Enabled, false) || p.statusService == "" || object.GetNamespace() != cert.GetOperatorNamespace() || object.GetName() != p.statusService {
 		return nil
 	}
 	jobs := &trainer.TrainJobList{}
@@ -203,11 +191,6 @@ func (p *NetworkPolicy) infrastructureEgress(ctx context.Context) ([]networkingv
 		}},
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolUDP), Port: ptr.To(intstr.FromInt32(53))}, {Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(53))}},
 	}}
-	api, err := p.serviceEgress(ctx, client.ObjectKey{Namespace: "default", Name: "kubernetes"}, "https")
-	if err != nil {
-		return nil, err
-	}
-	rules = append(rules, api...)
 	if p.statusService != "" {
 		status, err := p.serviceEgress(ctx, client.ObjectKey{Namespace: cert.GetOperatorNamespace(), Name: p.statusService}, "status-server")
 		if err != nil {
@@ -218,73 +201,30 @@ func (p *NetworkPolicy) infrastructureEgress(ctx context.Context) ([]networkingv
 	return rules, nil
 }
 
-// Include Service and endpoint addresses because CNIs apply policy before or after DNAT.
+// Select the status pods and their target port without depending on Service IP translation.
 func (p *NetworkPolicy) serviceEgress(ctx context.Context, key client.ObjectKey, portName string) ([]networkingv1.NetworkPolicyEgressRule, error) {
 	service := &corev1.Service{}
 	if err := p.client.Get(ctx, key, service); err != nil {
 		return nil, fmt.Errorf("discovering network dependency %s: %w", key, err)
 	}
-	endpointSlices := &discoveryv1.EndpointSliceList{}
-	if err := p.client.List(ctx, endpointSlices, client.InNamespace(key.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: key.Name}); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(endpointSlices.Items, func(a, b discoveryv1.EndpointSlice) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-	var rules []networkingv1.NetworkPolicyEgressRule
-	add := func(addresses []string, port int32) error {
-		rule := networkingv1.NetworkPolicyEgressRule{Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(port))}}}
-		if len(service.Spec.Selector) > 0 {
-			rule.To = []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: key.Namespace}}, PodSelector: &metav1.LabelSelector{MatchLabels: service.Spec.Selector}}}
-		} else {
-			for _, address := range addresses {
-				ip, err := netip.ParseAddr(address)
-				if err != nil {
-					return fmt.Errorf("invalid network dependency address %q: %w", address, err)
-				}
-				rule.To = append(rule.To, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: netip.PrefixFrom(ip, ip.BitLen()).String()}})
-			}
-		}
-
-		if len(rule.To) > 0 {
-			rules = append(rules, rule)
-		}
-		return nil
-	}
-	ips := service.Spec.ClusterIPs
-	if len(ips) == 0 && service.Spec.ClusterIP != "" && service.Spec.ClusterIP != corev1.ClusterIPNone {
-		ips = []string{service.Spec.ClusterIP}
+	if len(service.Spec.Selector) == 0 {
+		return nil, fmt.Errorf("network dependency %s has no pod selector", key)
 	}
 	for _, port := range service.Spec.Ports {
-		if port.Name == portName && len(service.Spec.Selector) == 0 {
-			if err := add(ips, port.Port); err != nil {
-				return nil, err
-			}
+		if port.Name != portName || port.Protocol != "" && port.Protocol != corev1.ProtocolTCP {
+			continue
 		}
-	}
-	for _, slice := range endpointSlices.Items {
-		for _, port := range slice.Ports {
-			if ptr.Deref(port.Name, "") != portName || port.Port == nil || ptr.Deref(port.Protocol, corev1.ProtocolTCP) != corev1.ProtocolTCP {
-				continue
-			}
-			if len(service.Spec.Selector) > 0 {
-				if err := add(nil, *port.Port); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			for _, endpoint := range slice.Endpoints {
-				if !ptr.Deref(endpoint.Conditions.Ready, true) {
-					continue
-				}
-				if err := add(endpoint.Addresses, *port.Port); err != nil {
-					return nil, err
-				}
-			}
+		targetPort := port.TargetPort
+		if targetPort == (intstr.IntOrString{}) {
+			targetPort = intstr.FromInt32(port.Port)
 		}
+		return []networkingv1.NetworkPolicyEgressRule{{
+			To: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: key.Namespace}},
+				PodSelector:       &metav1.LabelSelector{MatchLabels: service.Spec.Selector},
+			}},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: &targetPort}},
+		}}, nil
 	}
-	if len(rules) == 0 {
-		return nil, fmt.Errorf("no %s destinations found for network dependency %s", portName, key)
-	}
-	return rules, nil
+	return nil, fmt.Errorf("no TCP port %s found for network dependency %s", portName, key)
 }
