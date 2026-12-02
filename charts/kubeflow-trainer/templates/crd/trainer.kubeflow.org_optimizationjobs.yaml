@@ -119,6 +119,7 @@ spec:
                                 from.
                               items:
                                 maxLength: 64
+                                minLength: 1
                                 type: string
                               maxItems: 100
                               minItems: 1
@@ -6611,6 +6612,10 @@ spec:
               rule: self == oldSelf
             - message: parallelTrials cannot exceed numTrials
               rule: self.parallelTrials <= self.numTrials
+            - message: parameter names must be unique ignoring case, since each one
+                is injected as an uppercase environment variable
+              rule: self.parameters.all(p, self.parameters.exists_one(q, q.name.upperAscii()
+                == p.name.upperAscii()))
             - message: Grid search requires all parameters to be Categorical; Uniform
                 and LogUniform are not supported.
               rule: '!has(self.searchAlgorithm.grid) || self.parameters.all(p, has(p.searchSpace.categorical))'

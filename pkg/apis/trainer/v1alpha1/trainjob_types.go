@@ -217,7 +217,7 @@ type DatasetInitializer struct {
 
 // ModelInitializer represents the desired configuration to initialize pre-trained model.
 // The ModelInitializer spec will override the runtime Job template
-// which contains this label: `trainer.kubeflow.org/trainjob-ancestor-step: dataset-initializer`
+// which contains this label: `trainer.kubeflow.org/trainjob-ancestor-step: model-initializer`
 type ModelInitializer struct {
 	// storageUri is the URI for the model provider.
 	// If set, it may be empty, or it must be a valid URI format
@@ -583,7 +583,7 @@ type TrainJobStatus struct {
 	// status, or if no status has been observed yet (for example,
 	// immediately after the TrainJob is created).
 	//
-	// This is an alpha feature and requires enabling the TrainJobStatus feature gate.
+	// This is a beta feature enabled by default and can be disabled through the TrainJobStatus feature gate.
 	// +optional
 	TrainerStatus *TrainerStatus `json:"trainerStatus,omitempty"`
 }
@@ -680,7 +680,7 @@ type UpdateTrainJobStatusRequest struct {
 	// status, or if no status has been observed yet (for example,
 	// immediately after the TrainJob is created).
 	//
-	// This is an alpha feature and requires enabling the TrainJobStatus feature gate.
+	// This is a beta feature enabled by default and can be disabled through the TrainJobStatus feature gate.
 	// +optional
 	TrainerStatus *TrainerStatus `json:"trainerStatus,omitempty"`
 }

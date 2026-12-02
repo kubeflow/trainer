@@ -81,6 +81,12 @@
   type: End User
   contacts:
     - Jeffwan
+- name: Capital One
+  url: https://www.capitalone.com/
+  type: End User
+  description: Pytorch training and fine-tuning workloads
+  contacts:
+    - droctothorpe
 - name: Cisco
   url: https://www.cisco.com/
   type: End User
@@ -101,6 +107,11 @@
   type: End User
   contacts:
     - vtlrazin
+- name: Nutanix
+  url: https://www.nutanix.com/
+  type: End User
+  contacts:
+    - johnugeorge
 - name: NVIDIA
   url: https://www.nvidia.com/
   type: End User
