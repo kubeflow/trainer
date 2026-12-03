@@ -126,9 +126,15 @@ def fine_tune_t5(
             dataset = prepare_dataset()
         if len(dataset) < dist.get_world_size():
             raise ValueError("Use at least one training example per GPU.")
-        dataset.set_format("torch")
+        # Build tensors in a collate function. `dataset.set_format("torch")` needs a
+        # `torchvision` build that matches the image, which the runtime may not have.
+        def collate(rows):
+            return {key: torch.tensor([row[key] for row in rows]) for key in rows[0]}
+
         sampler = DistributedSampler(dataset, shuffle=True, seed=42)
-        loader = DataLoader(dataset, batch_size=batch_size, sampler=sampler)
+        loader = DataLoader(
+            dataset, batch_size=batch_size, sampler=sampler, collate_fn=collate
+        )
 
         # Keep the model on CPU until FSDP moves each wrapped unit to its GPU.
         model = T5ForConditionalGeneration.from_pretrained(model_name)
