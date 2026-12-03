@@ -95,17 +95,30 @@ func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.Train
 	volumeMount := createTokenVolumeMount()
 	volume := createTokenVolume(trainJob)
 
-	// Inject into all trainer containers
-	trainerPS := podSets.FindByAncestor(constants.AncestorTrainer)
-	if trainerPS != nil {
-		for i := range trainerPS.Containers {
-			apply.UpsertEnvVars(&trainerPS.Containers[i].Env, envVars...)
-			apply.UpsertVolumeMounts(&trainerPS.Containers[i].VolumeMounts, volumeMount)
+	// In MPI runtimes, only one ReplicatedJob (typically launcher, or node in some custom layouts)
+	// carries the trainer ancestor label, while training ranks run on node Pods and optionally on
+	// launcher Pods. Inject status config into both launcher and node when either is the trainer.
+	launcherPS := podSets.FindByName(constants.Launcher)
+	nodePS := podSets.FindByName(constants.Node)
+	injectMPINodes := launcherPS != nil && nodePS != nil && (isTrainerPodSet(*launcherPS) || isTrainerPodSet(*nodePS))
+
+	for idx := range podSets {
+		ps := &podSets[idx]
+		if !isTrainerPodSet(*ps) && !(injectMPINodes && (ps.Name == constants.Launcher || ps.Name == constants.Node)) {
+			continue
 		}
-		apply.UpsertVolumes(&trainerPS.Volumes, volume)
+		for i := range ps.Containers {
+			apply.UpsertEnvVars(&ps.Containers[i].Env, envVars...)
+			apply.UpsertVolumeMounts(&ps.Containers[i].VolumeMounts, volumeMount)
+		}
+		apply.UpsertVolumes(&ps.Volumes, volume)
 	}
 
 	return nil
+}
+
+func isTrainerPodSet(ps runtime.PodSet) bool {
+	return ps.Ancestor != nil && *ps.Ancestor == constants.AncestorTrainer
 }
 
 func (p *Status) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
