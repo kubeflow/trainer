@@ -76,13 +76,24 @@ would need coordination with node placement or allocation rather than a hash alo
 
 ## Design Details
 
-When opted in, resolve the port once per TrainJob for the purposes of constructing the workload. For a fixed setting, use the configured number directly. For `auto`, one
-candidate is a deterministic mapping from its UID into `20000–29999`; this is a design option, not a
-final API or a cluster-wide allocator. Use the result for the trainer container's TCP port and for the
-framework settings Trainer generates: PyTorch's `PET_MASTER_PORT` or a generated torchtune endpoint,
-JAX's `JAX_COORDINATOR_ADDRESS` where injected, and XGBoost's `DMLC_TRACKER_PORT`.
-A custom launcher that supplies its own endpoint remains responsible for using that port. With the policy
-unset, preserve both the default port and existing custom runtime commands.
+Trainer already snapshots the referenced runtime when it first builds a TrainJob's workload. We
+propose using the port policy from that snapshot rather than reading the live runtime policy on
+every reconcile. For example, if job A's snapshot specifies `29501` and an administrator later
+changes the runtime to `29502`, job A continues to use `29501`; a job whose snapshot is first
+created after the change uses `29502`.
+
+For a fixed setting, use the configured number directly. For `auto`, the snapshot retains the
+policy, not the selected port number. Under the proposed UID-based approach, Trainer derives the
+port from the TrainJob's immutable UID using the same mapping on every retry and reconcile,
+including after a controller restart. One candidate maps the UID into `20000–29999`. This does not
+require a separate port field in TrainJob status. Any future change to the mapping must preserve the
+result for existing jobs.
+
+Use the result for the trainer container's TCP port and for the framework settings Trainer
+generates: PyTorch's `PET_MASTER_PORT` or a generated torchtune endpoint, JAX's
+`JAX_COORDINATOR_ADDRESS` where injected, and XGBoost's `DMLC_TRACKER_PORT`. A custom launcher that
+supplies its own endpoint remains responsible for using that port. With the policy unset, preserve
+both the default port and existing custom runtime commands.
 
 ### Test Plan
 
@@ -107,7 +118,10 @@ selected ports. Verify that both schedule and establish their own rendezvous. Th
 
 For each supported framework, exercise both fixed and `auto` settings and inspect the generated JobSet: the port declaration and Trainer-generated
 settings must agree, the old trainer reservation must not linger, and repeated reconciliation must not
-change the port. Verify that unsafe template conflicts produce a useful error.
+change the port. Verify that unsafe template conflicts produce a useful error. Also create job A and
+wait for its runtime snapshot, change the live runtime policy, reconcile A again, and create job B;
+verify that A retains the original policy while B follows the updated policy. Cover a fixed-port change
+(for example, `29501` to `29502`) and a switch from `auto` to a fixed port.
 
 ### Graduation Criteria
 
