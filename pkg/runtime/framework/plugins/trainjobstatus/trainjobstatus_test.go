@@ -57,6 +57,62 @@ func singleNodeTrainerInfo() *runtime.Info {
 	}
 }
 
+func expectedStatusPodSet(name string, ancestor *string, count int32) runtime.PodSet {
+	return runtime.PodSet{
+		Name:     name,
+		Ancestor: ancestor,
+		Count:    ptr.To(count),
+		Containers: []runtime.Container{
+			{
+				Name: constants.Node,
+				Env: []corev1ac.EnvVarApplyConfiguration{
+					*corev1ac.EnvVar().
+						WithName(envNameStatusURL).
+						WithValue("https://kubeflow-trainer-controller-manager.kubeflow-system.svc:10443/apis/trainer.kubeflow.org/v1alpha1/namespaces/default/trainjobs/test-job/status"),
+					*corev1ac.EnvVar().
+						WithName(envNameCACert).
+						WithValue(fmt.Sprintf("%s/%s", configMountPath, caCertFileName)),
+					*corev1ac.EnvVar().
+						WithName(envNameToken).
+						WithValue(fmt.Sprintf("%s/%s", configMountPath, tokenFileName)),
+				},
+				VolumeMounts: []corev1ac.VolumeMountApplyConfiguration{
+					*corev1ac.VolumeMount().
+						WithName(tokenVolumeName).
+						WithMountPath(configMountPath).
+						WithReadOnly(true),
+				},
+			},
+		},
+		Volumes: []corev1ac.VolumeApplyConfiguration{
+			*corev1ac.Volume().
+				WithName(tokenVolumeName).
+				WithProjected(
+					corev1ac.ProjectedVolumeSource().
+						WithSources(
+							corev1ac.VolumeProjection().
+								WithServiceAccountToken(
+									corev1ac.ServiceAccountTokenProjection().
+										WithAudience("trainer.kubeflow.org/v1alpha1/namespaces/default/trainjobs/test-job/status").
+										WithExpirationSeconds(3600).
+										WithPath(tokenFileName),
+								),
+							corev1ac.VolumeProjection().
+								WithConfigMap(
+									corev1ac.ConfigMapProjection().
+										WithName("test-job-tls-config").
+										WithItems(
+											corev1ac.KeyToPath().
+												WithKey(caCertFileName).
+												WithPath(caCertFileName),
+										),
+								),
+						),
+				),
+		},
+	}
+}
+
 func TestEnforcePodSpec(t *testing.T) {
 	cases := map[string]struct {
 		cfgOverride func(*configapi.Configuration) *configapi.Configuration
@@ -297,6 +353,145 @@ func TestEnforcePodSpec(t *testing.T) {
 											),
 									),
 							},
+						},
+					},
+				},
+			},
+		},
+		"injects status config into both node and launcher when launcher has trainer ancestor": {
+			info: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:       constants.DatasetInitializer,
+							Ancestor:   ptr.To(constants.DatasetInitializer),
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.DatasetInitializer}},
+						},
+						{
+							Name:       constants.Node,
+							Count:      ptr.To[int32](2),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+						{
+							Name:       constants.Launcher,
+							Ancestor:   ptr.To(constants.AncestorTrainer),
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+					},
+				},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj(),
+			wantInfo: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:       constants.DatasetInitializer,
+							Ancestor:   ptr.To(constants.DatasetInitializer),
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.DatasetInitializer}},
+						},
+						expectedStatusPodSet(constants.Node, nil, 2),
+						expectedStatusPodSet(constants.Launcher, ptr.To(constants.AncestorTrainer), 1),
+					},
+				},
+			},
+		},
+		"injects status config into both launcher and node when node has trainer ancestor": {
+			info: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:       constants.Launcher,
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+						{
+							Name:       constants.Node,
+							Ancestor:   ptr.To(constants.AncestorTrainer),
+							Count:      ptr.To[int32](2),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+					},
+				},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj(),
+			wantInfo: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						expectedStatusPodSet(constants.Launcher, nil, 1),
+						expectedStatusPodSet(constants.Node, ptr.To(constants.AncestorTrainer), 2),
+					},
+				},
+			},
+		},
+		"injects status config into all PodSets with trainer ancestor": {
+			info: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:       "trainer-a",
+							Ancestor:   ptr.To(constants.AncestorTrainer),
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+						{
+							Name:       "trainer-b",
+							Ancestor:   ptr.To(constants.AncestorTrainer),
+							Count:      ptr.To[int32](2),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+						{
+							Name:       "helper",
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: "helper"}},
+						},
+					},
+				},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj(),
+			wantInfo: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						expectedStatusPodSet("trainer-a", ptr.To(constants.AncestorTrainer), 1),
+						expectedStatusPodSet("trainer-b", ptr.To(constants.AncestorTrainer), 2),
+						{
+							Name:       "helper",
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: "helper"}},
+						},
+					},
+				},
+			},
+		},
+		"does not inject into non-trainer node when launcher is absent": {
+			info: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:       "worker-a",
+							Ancestor:   ptr.To(constants.AncestorTrainer),
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+						{
+							Name:       constants.Node,
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+					},
+				},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj(),
+			wantInfo: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						expectedStatusPodSet("worker-a", ptr.To(constants.AncestorTrainer), 1),
+						{
+							Name:       constants.Node,
+							Count:      ptr.To[int32](1),
+							Containers: []runtime.Container{{Name: constants.Node}},
 						},
 					},
 				},
