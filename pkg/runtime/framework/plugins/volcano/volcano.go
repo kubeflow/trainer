@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -61,6 +62,7 @@ type Volcano struct {
 }
 
 var _ framework.EnforcePodGroupPolicyPlugin = (*Volcano)(nil)
+var _ framework.CustomValidationPlugin = (*Volcano)(nil)
 var _ framework.ComponentBuilderPlugin = (*Volcano)(nil)
 var _ framework.ComponentDeleterPlugin = (*Volcano)(nil)
 var _ framework.WatchExtensionPlugin = (*Volcano)(nil)
@@ -70,11 +72,16 @@ const Name = "Volcano"
 // +kubebuilder:rbac:groups=scheduling.volcano.sh,resources=podgroups,verbs=create;get;list;watch;update;patch;delete
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get;list;watch
 
-func New(_ context.Context, client client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+func New(ctx context.Context, client client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+	var logger logr.Logger
+	if ctx != nil {
+		logger = ctrl.LoggerFrom(ctx).WithValues("pluginName", Name)
+	}
 	v := &Volcano{
 		client:     client,
 		restMapper: client.RESTMapper(),
 		scheme:     client.Scheme(),
+		logger:     logger,
 	}
 	v.podGroupCRDInstalled = sync.OnceValue(func() bool {
 		_, err := v.restMapper.RESTMapping(
@@ -166,12 +173,16 @@ func (v *Volcano) Build(ctx context.Context, info *runtime.Info, trainJob *train
 	var totalMembers int32
 	totalResources := make(corev1.ResourceList)
 	for _, ps := range info.TemplateSpec.PodSets {
-		count := *ps.Count
+		count := ptr.Deref(ps.Count, 0)
+		if count == 0 {
+			continue
+		}
 		totalMembers += count
 		for resName, quantity := range ps.SinglePodRequests {
-			quantity.Mul(int64(count))
+			scaled := quantity.DeepCopy()
+			scaled.Mul(int64(count))
 			current := totalResources[resName]
-			current.Add(quantity)
+			current.Add(scaled)
 			totalResources[resName] = current
 		}
 	}
@@ -200,9 +211,14 @@ func (v *Volcano) Build(ctx context.Context, info *runtime.Info, trainJob *train
 	}
 
 	if volcanoSpec.NetworkTopology != nil {
-		pg.Spec.WithNetworkTopology(volcanov1beta1ac.NetworkTopologySpec().
-			WithMode(volcanoSpec.NetworkTopology.Mode).
-			WithHighestTierAllowed(*volcanoSpec.NetworkTopology.HighestTierAllowed))
+		ntSpec := volcanov1beta1ac.NetworkTopologySpec()
+		if volcanoSpec.NetworkTopology.Mode != "" {
+			ntSpec.WithMode(volcanoSpec.NetworkTopology.Mode)
+		}
+		if volcanoSpec.NetworkTopology.HighestTierAllowed != nil {
+			ntSpec.WithHighestTierAllowed(*volcanoSpec.NetworkTopology.HighestTierAllowed)
+		}
+		pg.Spec.WithNetworkTopology(ntSpec)
 	}
 
 	pg.WithOwnerReferences(metav1ac.OwnerReference().
