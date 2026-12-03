@@ -127,7 +127,7 @@ Device: Device(gpu, 0)
 
 ## Fine-Tune LLM with MLX and TrainJob
 
-The following sections describe how to fine-tune Llama using MLX and Kubeflow Trainer.
+The following sections describe how to fine-tune Qwen2.5 using MLX and Kubeflow Trainer.
 
 ### Configure MLX Training Function
 
@@ -146,9 +146,8 @@ them on every training node.
 Your training function might look like this:
 
 ```py
-def fine_tune_llama():
+def fine_tune_qwen():
     import types
-    import os
     import mlx.core as mx
     from mlx_lm.lora import train_model, CONFIG_DEFAULTS
     from mlx_lm.tuner.datasets import load_dataset
@@ -157,21 +156,21 @@ def fine_tune_llama():
 
     # Set parameters for the mlx-lm.
     args = types.SimpleNamespace()
-    args.model = "meta-llama/Llama-3.2-3B-Instruct"
+    args.model = "Qwen/Qwen2.5-1.5B-Instruct"
     args.data = "mlx-community/WikiSQL"
     args.train = True
+    args.iters = 100
 
     # Set defaults for other required parameters.
     for k, v in CONFIG_DEFAULTS.items():
         if not hasattr(args, k):
             setattr(args, k, v)
 
-    # Load pre-trained model and dataset, set your HF token.
-    os.environ["HF_TOKEN"] = "<YOUR_HF_TOKEN>"  # Replace with your Hugging Face token.
+    # Load pre-trained model and dataset.
     model, tokenizer = load(args.model)
     train_set, valid_set, _ = load_dataset(args, tokenizer)
 
-    # Start the Llama distributed fine-tuning.
+    # Start the Qwen distributed fine-tuning.
     train_model(args, model, train_set, valid_set)
 
     # Evaluate the fine-tuned adapter.
@@ -201,7 +200,7 @@ from kubeflow.trainer import TrainerClient, CustomTrainer
 job_id = TrainerClient().train(
     runtime="mlx-distributed",
     trainer=CustomTrainer(
-        func=fine_tune_llama,
+        func=fine_tune_qwen,
         num_nodes=2,
         resources_per_node={
             "gpu": 1,
@@ -226,20 +225,20 @@ node-0, which acts as the OpenMPI launcher.
 You should see the fine-tuning results as follows:
 
 ```shell
-Trainable parameters: 0.041% (1.311M/3212.750M)
-Starting training..., iters: 1000
+Trainable parameters: 0.342% (5.276M/1543.714M)
+Starting training..., iters: 100
 Node 0 of 2
 Node 1 of 2
-Calculating loss...: 100%|██████████| 25/25 [00:28<00:00,  1.13s/it]
-Calculating loss...: 100%|██████████| 25/25 [00:28<00:00,  1.13s/it]
-Iter 1: Val loss 2.935, Val took 28.274s
-Iter 10: Train loss 2.687, Learning Rate 1.000e-05, It/sec 0.051, Tokens/sec 16.150, Trained Tokens 3137, Peak mem 8.008 GB
-Iter 20: Train loss 2.010, Learning Rate 1.000e-05, It/sec 7.467, Tokens/sec 2425.386, Trained Tokens 6385, Peak mem 8.034 GB
-Iter 30: Train loss 1.746, Learning Rate 1.000e-05, It/sec 7.789, Tokens/sec 2425.490, Trained Tokens 9499, Peak mem 8.469 GB
-Iter 40: Train loss 1.737, Learning Rate 1.000e-05, It/sec 7.643, Tokens/sec 2533.776, Trained Tokens 12814, Peak mem 8.469 GB
+Calculating loss...: 100%|██████████| 12/12 [00:13<00:00,  1.11s/it]
+Calculating loss...: 100%|██████████| 12/12 [00:13<00:00,  1.11s/it]
+Iter 1: Val loss 2.679, Val took 13.382s
+Iter 10: Train loss 2.069, Learning Rate 1.000e-05, It/sec 0.062, Tokens/sec 46.915, Trained Tokens 7510, Peak mem 6.055 GB
+Iter 20: Train loss 1.273, Learning Rate 1.000e-05, It/sec 5.653, Tokens/sec 4088.005, Trained Tokens 14742, Peak mem 6.055 GB
+Iter 30: Train loss 1.130, Learning Rate 1.000e-05, It/sec 4.497, Tokens/sec 3267.229, Trained Tokens 22008, Peak mem 6.055 GB
+Iter 40: Train loss 1.047, Learning Rate 1.000e-05, It/sec 5.486, Tokens/sec 4123.579, Trained Tokens 29524, Peak mem 6.463 GB
 ...
 
-SQL (Structured Query Language) is a programming language designed for managing and manipulating data stored in relational database management systems (RDBMS).
+SQL is a programming language used to manage and manipulate data in a relational database management system (RDBMS).
 ```
 
 ## Gradient Averaging Patterns
@@ -261,7 +260,7 @@ For more information, check the [official MLX guides](https://ml-explore.github.
 ## Next Steps
 
 - Check out [the distributed MNIST example with MLX](https://github.com/kubeflow/trainer/tree/master/examples/mlx/image-classification/mnist.ipynb).
-- Follow [the complete example](https://github.com/kubeflow/trainer/tree/master/examples/mlx/language-modeling/fine-tune-llama.ipynb)
- to fine-tune Llama3.2 with MLX and Kubeflow Trainer.
+- Follow [the complete example](https://github.com/kubeflow/trainer/tree/master/examples/mlx/language-modeling/fine-tune-qwen.ipynb)
+ to fine-tune Qwen2.5 with MLX and Kubeflow Trainer.
 - Explore [the official MLX documentation](https://ml-explore.github.io/mlx/build/html/index.html).
 - Learn more about `TrainerClient()` APIs [in the Kubeflow SDK](https://github.com/kubeflow/sdk/blob/main/kubeflow/trainer/api/trainer_client.py).
