@@ -43,16 +43,10 @@ class HuggingFace(utils.ModelProvider):
             + storage_uri_parsed.path.split("/")
             if segment
         ]
-        tree_index = next(
-            (
-                index
-                for index, segment in enumerate(segments)
-                if segment == "tree" and index in (1, 2) and index + 1 < len(segments)
-            ),
-            None,
-        )
-        if tree_index is not None:
-            segments = segments[:tree_index]
+        if len(segments) > 3 and segments[2] == "tree":
+            segments = segments[:2]
+        elif len(segments) > 2 and segments[1] == "tree":
+            segments = segments[:1]
         model_uri = "/".join(segments[:2])
         if not model_uri:
             raise ValueError(

@@ -119,6 +119,18 @@ def test_load_config(test_name, test_config, expected):
                 "expected_repo_id": "gpt2",
             },
         ),
+        (
+            "Hub tree path is ignored for a namespaced model named tree",
+            {
+                "config": {
+                    "storage_uri": "hf://owner/tree/tree/main",
+                    "ignore_patterns": ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"],
+                    "access_token": None,
+                },
+                "should_login": False,
+                "expected_repo_id": "owner/tree",
+            },
+        ),
     ],
 )
 def test_download_model(test_name, test_case):
