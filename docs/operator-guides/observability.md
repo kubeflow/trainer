@@ -46,8 +46,17 @@ when the runtime is unavailable or its configured count is invalid.
 - Creation, completion, and workload metrics are event-based and reset when
   the controller process restarts or leadership changes. Existing objects
   found during the initial informer listing are not counted as newly created.
-- Runtime inventory is evaluated at scrape time, so it reflects current
-  runtime resources. It is rebuilt from informer state after a restart.
+  As a consequence, TrainJobs created while no leader replica is running
+  (for example, during a leadership transition or controller downtime) are
+  not counted by `kubeflow_trainer_trainjob_created_total`.
+- TrainJob metrics are updated by event handlers on the same informer cache
+  that drives reconciliation, so they are eventually consistent with the API
+  server. Updates appear shortly after the corresponding object change,
+  with a delay that is small relative to a typical scrape interval. Metric
+  collection is best effort; events during downtime or observer startup may
+  be missed.
+- Runtime inventory reflects the current informer-backed snapshot, which is
+  rebuilt after a restart. Scraping does not make Kubernetes API calls.
 - A follower's metrics endpoint remains available, but Trainer metric families
   are exposed only by the elected leader.
 - These metrics do not show scheduling wait time, actual resource use,
