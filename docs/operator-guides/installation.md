@@ -145,13 +145,13 @@ You can configure feature gates through the controller `Configuration` ConfigMap
    kubectl rollout restart deployment/kubeflow-trainer-controller-manager -n kubeflow-system
    ```
 
-2. **With Helm**, set values under `manager.config.featureGates` (defined in [`charts/kubeflow-trainer/values.yaml`](https://github.com/kubeflow/trainer/blob/master/charts/kubeflow-trainer/values.yaml)):
+2. **With Helm**, set values under `manager.config.featureGates` (defined in [`charts/kubeflow-trainer/values.yaml`](https://github.com/kubeflow/trainer/blob/master/charts/kubeflow-trainer/values.yaml)). On an existing release, pass `--reuse-values` (or pass your complete values file with `-f values.yaml`) and set `VERSION` to the installed chart version so other custom Helm values are preserved:
 
    ```bash
-   helm upgrade --install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
+   helm upgrade kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
        --namespace kubeflow-system \
-       --create-namespace \
        --version ${VERSION#v} \
+       --reuse-values \
        --set manager.config.featureGates.TrainJobDynamicResourceAllocation=true
    ```
 
@@ -173,7 +173,7 @@ You can configure feature gates through the controller `Configuration` ConfigMap
    +       - --feature-gates=TrainJobDynamicResourceAllocation=true
    ```
 
-Feature gates are read once at controller startup: `featureGates` from `controller_manager_config.yaml` is loaded first, and `--feature-gates` command-line flags override any values in the configuration file. Passing an unrecognized feature gate name causes `kubeflow-trainer-controller-manager` startup to fail.
+Feature gates are read once at controller startup: `featureGates` from `controller_manager_config.yaml` is loaded and validated first, and `--feature-gates` command-line flags then override those values. Because `controller_manager_config.yaml` is validated before CLI flags are applied, the config file must satisfy gate dependency rules on its own (for example, a CLI `--feature-gates=TrainJobStatus=true` flag cannot override a ConfigMap that enables `OptimizationJob` while disabling `TrainJobStatus`). Passing an unrecognized feature gate name in either place also causes `kubeflow-trainer-controller-manager` startup to fail.
 
 ### Feature Gate Lifecycle and Compatibility
 
