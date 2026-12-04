@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Prerequisites: Kubeflow Trainer 2.4+ with OptimizationJob controller, TrainJobStatus=true, and the
+# Prerequisites: Kubeflow Trainer 2.4+ with the `OptimizationJob` and `TrainJobStatus` feature gates enabled, and the
 # default torch-distributed ClusterTrainingRuntime. No GPUs or dataset downloads.
 # Apply: kubectl apply -f examples/optimizationjob/random-search.yaml
 # Clean: kubectl delete optimizationjob linear-regression-search
@@ -68,8 +68,8 @@ spec:
             from kubeflow.trainer.backends.kubernetes.utils import update_trainjob_status
 
             logging.basicConfig(level=logging.INFO)
-            learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_learning_rate"])
-            epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_epochs"])
+            learning_rate = float(os.environ["KUBEFLOW_TRAINER_OPT_LEARNING_RATE"])
+            epochs = int(os.environ["KUBEFLOW_TRAINER_OPT_EPOCHS"])
 
             # Fit y = 2x + 1 with gradient descent on fixed training data.
             train_x = [-1.0, -0.5, 0.0, 0.5, 1.0]

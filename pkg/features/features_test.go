@@ -31,12 +31,16 @@ func TestOptimizationJobDependencies(t *testing.T) {
 		wantError    bool
 	}{
 		"disabled by default": {},
-		"enabled with TrainJobStatus": {
+		"enabled with default TrainJobStatus": {
+			featureGates: map[string]bool{string(OptimizationJob): true},
+			wantEnabled:  true,
+		},
+		"enabled with explicit TrainJobStatus": {
 			featureGates: map[string]bool{string(OptimizationJob): true, string(TrainJobStatus): true},
 			wantEnabled:  true,
 		},
 		"requires TrainJobStatus": {
-			featureGates: map[string]bool{string(OptimizationJob): true},
+			featureGates: map[string]bool{string(OptimizationJob): true, string(TrainJobStatus): false},
 			wantError:    true,
 		},
 	}
