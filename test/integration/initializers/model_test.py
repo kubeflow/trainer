@@ -94,7 +94,10 @@ class TestModelIntegration:
                 "Kaggle - Invalid model",
                 "kaggle",
                 {
-                    "storage_uri": "kaggle://models/invalid/nonexistent-model",
+                    "storage_uri": (
+                        "kaggle://models/invalid/nonexistent-model/"
+                        "tensorFlow2/default"
+                    ),
                     "access_token": os.getenv("KAGGLE_API_TOKEN"),
                     "expected_files": None,
                     "expected_error": Exception,
