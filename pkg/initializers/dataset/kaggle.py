@@ -89,7 +89,6 @@ class Kaggle(utils.DatasetProvider):
 
         try:
             download_func(handle=handle, output_dir=utils.DATASET_PATH)
-            logging.info("Download completed successfully")
         except Exception as e:
             logging.error(f"Download failed: {e}")
             raise

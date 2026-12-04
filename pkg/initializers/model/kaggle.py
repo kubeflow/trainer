@@ -48,14 +48,7 @@ class Kaggle(utils.ModelProvider):
             )
 
         path = storage_uri_parsed.path.lstrip("/")
-        if not path:
-            raise ValueError(
-                f"Invalid Kaggle model URI: {self.config.storage_uri}. "
-                f"Expected format: kaggle://models/<username>/<model>/<framework>/<variation>"
-            )
-
-        path_parts = path.split("/")
-        if len(path_parts) < 4:
+        if len(path.split("/")) < 4:
             raise ValueError(
                 f"Invalid Kaggle model URI: {self.config.storage_uri}. "
                 f"Expected format: kaggle://models/<username>/<model>/<framework>/<variation>"
@@ -79,7 +72,6 @@ class Kaggle(utils.ModelProvider):
                 handle=model_handle,
                 output_dir=utils.MODEL_PATH,
             )
-            logging.info("Model successfully downloaded")
         except Exception as e:
             logging.error(f"Model download failed: {e}")
             raise
