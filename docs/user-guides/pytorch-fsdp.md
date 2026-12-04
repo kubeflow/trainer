@@ -181,7 +181,7 @@ from kubeflow.trainer import CustomTrainer, TrainerClient
 
 client = TrainerClient()
 job_id = client.train(
-    runtime=client.get_runtime("torch-distributed"),
+    runtime="torch-distributed",
     trainer=CustomTrainer(
         func=fine_tune_t5,
         func_args={"num_samples": 1500, "epochs": 2, "batch_size": 4},
