@@ -83,8 +83,8 @@ func (p *Status) Name() string {
 // EnforcePodSpec injects the status server endpoint, its CA certificate, and the
 // projected service account token into every trainer container, so the instrumented
 // runtime can report the TrainJob status back to the control plane.
-func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.TrainJob) error {
-	if podSets == nil || trainJob == nil {
+func (p *Status) EnforcePodSpec(info *runtime.Info, trainJob *trainer.TrainJob) error {
+	if info == nil || info.TemplateSpec.PodSets == nil || trainJob == nil {
 		return nil
 	}
 
@@ -98,13 +98,15 @@ func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.Train
 	// In MPI runtimes, only one ReplicatedJob (typically launcher, or node in some custom layouts)
 	// carries the trainer ancestor label, while training ranks run on node Pods and optionally on
 	// launcher Pods. Inject status config into both launcher and node when either is the trainer.
-	launcherPS := podSets.FindByName(constants.Launcher)
-	nodePS := podSets.FindByName(constants.Node)
-	injectMPINodes := launcherPS != nil && nodePS != nil && (isTrainerPodSet(*launcherPS) || isTrainerPodSet(*nodePS))
+	isMPIRuntime := info.RuntimePolicy.MLPolicySource != nil && info.RuntimePolicy.MLPolicySource.MPI != nil
+	launcherPS := info.FindPodSetByName(constants.Launcher)
+	nodePS := info.FindPodSetByName(constants.Node)
+	injectMPINodes := isMPIRuntime && launcherPS != nil && nodePS != nil && (isTrainerPodSet(*launcherPS) || isTrainerPodSet(*nodePS))
 
-	for idx := range podSets {
-		ps := &podSets[idx]
-		if !isTrainerPodSet(*ps) && !(injectMPINodes && (ps.Name == constants.Launcher || ps.Name == constants.Node)) {
+	for idx := range info.TemplateSpec.PodSets {
+		ps := &info.TemplateSpec.PodSets[idx]
+		isMPIPairPodSet := injectMPINodes && (ps.Name == constants.Launcher || ps.Name == constants.Node)
+		if !isTrainerPodSet(*ps) && !isMPIPairPodSet {
 			continue
 		}
 		for i := range ps.Containers {

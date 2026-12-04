@@ -158,7 +158,7 @@ func (f *Framework) RunEnforcePodSpecPlugins(info *runtime.Info, trainJob *train
 		return nil
 	}
 	for _, plugin := range f.enforcePodSpecPlugins {
-		if err := plugin.EnforcePodSpec(info.TemplateSpec.PodSets, trainJob); err != nil {
+		if err := plugin.EnforcePodSpec(info, trainJob); err != nil {
 			return err
 		}
 	}
