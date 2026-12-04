@@ -34,10 +34,10 @@ tests:
           pattern: "kind: Configuration"
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "healthProbeBindAddress: :8081"
+          pattern: 'healthProbeBindAddress: ":8081"'
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "bindAddress: :8443"
+          pattern: 'bindAddress: ":8443"'
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "port: 9443"
@@ -115,7 +115,19 @@ tests:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: |
-            (?s)metrics:\s+bindAddress: :8443\s+secureServing: true\s+auth:\s+enabled: true
+            (?s)metrics:\s+bindAddress: ":8443"\s+secureServing: true\s+auth:\s+enabled: true
+
+  - it: should render bind addresses as strings
+    set:
+      manager.config.health.healthProbeBindAddress: "0"
+      manager.config.metrics.bindAddress: "0"
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: 'healthProbeBindAddress: "0"'
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: 'bindAddress: "0"'
 
   - it: should fail when authentication is enabled without secure serving
     set:
