@@ -123,7 +123,7 @@ Kubeflow Trainer uses a mechanism similar to [Kubernetes Feature Gates](https://
 
 You can configure feature gates through the controller `Configuration` ConfigMap (via Kustomize or Helm values) or via controller command-line flags:
 
-1. **Edit the `kubeflow-trainer-config` `ConfigMap` (Kustomize)** and add the `featureGates` map under `controller_manager_config.yaml`:
+- **Edit the `kubeflow-trainer-config` `ConfigMap` (Kustomize)** and add the `featureGates` map under `controller_manager_config.yaml`:
 
    ```yaml
    apiVersion: v1
