@@ -187,13 +187,6 @@ Feature gates are read once at controller startup: `featureGates` from `controll
 Before upgrading past a GA gate's removal release, remove all explicit references to that gate (`=true` or `=false`) from `--feature-gates`, Helm values, and `controller_manager_config.yaml`. Because removed gates are no longer recognized by the binary, leaving them configured prevents `kubeflow-trainer-controller-manager` from starting.
 :::
 
-### Feature Gate Dependencies
-
-Feature gates can declare dependencies on other gates (`defaultFeatureGateDependencies` in `pkg/features/features.go`). Currently, **`OptimizationJob` depends on `TrainJobStatus`** because optimization trials report their objective metrics through the TrainJob status server:
-
-- **Trainer v2.5+**: `TrainJobStatus` is **Beta** (`true` by default), so enabling `OptimizationJob=true` works on its own. Explicitly disabling `TrainJobStatus` while `OptimizationJob` is enabled (`--feature-gates=OptimizationJob=true,TrainJobStatus=false`) fails controller startup with `OptimizationJob is enabled, but depends on features that are disabled: [TrainJobStatus]`.
-- **Trainer v2.4**: `TrainJobStatus` was **Alpha** (`false` by default), so enabling `OptimizationJob` required enabling both `TrainJobStatus=true` and `OptimizationJob=true`.
-
 ### Feature Gates for Alpha and Beta Features
 
 Each row below records when a feature gate entered a maturity stage (`Since`) and when it transitioned to the next stage (`Until`):
