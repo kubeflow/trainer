@@ -67,7 +67,14 @@ type EnforceSchedulingPlugin interface {
 // concerns that are not driven by MLPolicy or PodGroupPolicy APIs.
 type EnforcePodSpecPlugin interface {
 	Plugin
-	EnforcePodSpec(info *runtime.Info, trainJob *trainer.TrainJob) error
+	EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.TrainJob) error
+}
+
+// EnforceRuntimePodSpecPlugin mutates the PodSpec of a TrainJob's PodSets with full runtime Info context.
+// When a plugin implements both this interface and EnforcePodSpecPlugin, the framework prefers EnforceRuntimePodSpec.
+type EnforceRuntimePodSpecPlugin interface {
+	Plugin
+	EnforceRuntimePodSpec(info *runtime.Info, trainJob *trainer.TrainJob) error
 }
 
 // PreComponentBuilderPlugin consolidates the Info object with the concrete runtime
