@@ -7,7 +7,8 @@ Shared resources for AI coding agents working on Kubeflow Trainer.
 ├── docs/       # Reference docs (Kubernetes API conventions)
 └── skills/     # Agent skills
     ├── add-new-crd/
-    └── review-pr/
+    ├── review-pr/
+    └── triage-issue/
 ```
 
 ## review-pr
@@ -74,3 +75,14 @@ jq --arg cmd '"$CLAUDE_PROJECT_DIR"/.agents/skills/review-pr/hooks/gh-publish-gu
 ```
 
 Run `/hooks` in Claude Code to verify that it is registered.
+
+## triage-issue
+
+Triages GitHub issues by proposing `kind/` and `area/` labels from the repo's existing label
+taxonomy. It applies nothing until you approve the proposal, and it writes an undo script for each run.
+
+```
+/triage-issue            # all open issues missing a kind/ or area/ label
+/triage-issue 4583       # one issue (number, #number, or issue URL)
+/triage-issue 4583 4564  # several issues
+```
