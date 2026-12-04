@@ -157,8 +157,7 @@ gh issue view <number> --repo kubeflow/trainer \
 ```
 
 For an explicitly requested issue, always read the comments. Still follow the rules below: propose
-only missing labels, correct only clear mismatches, and report human-applied labels that look
-wrong. If the issue is closed, `lifecycle/frozen`, or about the legacy v1 Training Operator,
+only missing labels, and report any existing labels that look wrong without removing them. If the issue is closed, `lifecycle/frozen`, or about the legacy v1 Training Operator,
 do not silently skip it: say why you would not label it and ask whether to continue. If it
 already has a `kind/` and an `area/` label, say there is nothing to add (and whether
 `needs-triage` can be removed).
@@ -173,10 +172,15 @@ gh issue list --repo kubeflow/trainer --state open --limit 500 \
       or ([.labels[].name | select(startswith("area/"))] | length == 0))]'
 ```
 
+The limit applies before the jq filter. Check the open issue count first (for example with
+`gh issue list --state open --limit 1000 --json number --jq length`). If it is 500 or more,
+raise `--limit` so no issue is silently dropped.
+
 Read titles and bodies; use `gh issue view <n> --comments` only when the body is ambiguous. Then
-scan already-labeled issues and correct only clear mismatches: a crash filed as `kind/feature`,
-a KEP tracker without `kind/plan-kep`, or `kind/plan-kep` on a non-KEP. For human-applied
-mismatches, report them rather than remove them.
+scan already-labeled issues for clear mismatches: a crash filed as `kind/feature`, a KEP tracker
+without `kind/plan-kep`, or `kind/plan-kep` on a non-KEP. Propose adding a missing
+`kind/plan-kep`. Report every other mismatch under "Flagged, not changed" and never remove a
+label, so the undo script stays a pure reversal of additions.
 
 In backlog mode, skip `lifecycle/frozen` issues and legacy v1 issues, and label
 `lifecycle/stale` issues only when the kind and area are obvious. In both modes, only propose
@@ -198,7 +202,7 @@ Output the full proposal, then **stop and wait**. Apply nothing in the same turn
 ### Uncertain (best guess included above, please confirm)
 - #4576 — kind/bug or kind/feature: unclear if the missing PodSets are intended.
 
-### Flagged, not changed (human-applied labels that look wrong)
+### Flagged, not changed (existing labels that look wrong)
 - #4553 — has kind/plan-kep but does not track a KEP.
 
 ### Skipped
@@ -219,7 +223,8 @@ gh issue edit <number> --repo kubeflow/trainer --add-label "kind/bug,area/runtim
 ```
 
 After the labels are applied, post the `/remove-label needs-triage` comment (see "Removing
-`needs-triage`") for each approved issue. `gh issue comment` prints the comment URL; keep the
+`needs-triage`") only for approved issues that meet every removal condition and whose label
+additions all succeeded. `gh issue comment` prints the comment URL; keep the
 numeric id after `#issuecomment-`, since the undo needs it. Prow processes the command
 asynchronously, so the label may disappear a few seconds later.
 
