@@ -14,7 +14,7 @@ This guide defines the conventions for adding, promoting, locking, and removing 
 
 | Stage | `FeatureSpec` | Stability & Rules |
 | --- | --- | --- |
-| **Alpha** | `Default: false, PreRelease: featuregate.Alpha` | Experimental, disabled by default. API fields and behavior may break or be removed across releases. Gated API fields must be **optional pointers** so they do not serialize when disabled. |
+| **Alpha** | `Default: false, PreRelease: featuregate.Alpha` | Experimental, disabled by default. API fields and behavior may break or be removed across releases. Gated API fields must be **optional pointers** so they can be omitted when `nil` (unset), though pre-existing objects retain already-set values even when the gate is disabled. |
 | **Beta** | `Default: true, PreRelease: featuregate.Beta` | Enabled by default; operators can still disable (`=false`). **Treated with GA-level compatibility expectations** — do not introduce breaking changes to Beta features or APIs. |
 | **GA** | `Default: true, PreRelease: featuregate.GA, LockToDefault: true` | Permanently enabled; passing `=false` fails startup. Keep the gate locked in `pkg/features/features.go` for **at least 2 minor releases** after reaching GA before removing it. |
 
