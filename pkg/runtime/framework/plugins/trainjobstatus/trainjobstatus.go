@@ -71,6 +71,7 @@ type Status struct {
 
 var _ framework.ComponentBuilderPlugin = (*Status)(nil)
 var _ framework.EnforcePodSpecPlugin = (*Status)(nil)
+var _ framework.EnforceRuntimePodSpecPlugin = (*Status)(nil)
 
 func New(_ context.Context, c client.Client, _ client.FieldIndexer, cfg *configapi.Configuration) (framework.Plugin, error) {
 	return &Status{client: c, cfg: cfg}, nil
@@ -81,10 +82,24 @@ func (p *Status) Name() string {
 }
 
 // EnforcePodSpec injects the status server endpoint, its CA certificate, and the
-// projected service account token into every trainer container, so the instrumented
-// runtime can report the TrainJob status back to the control plane.
+// projected service account token into every trainer container, preserving compatibility
+// with callers that pass PodSets without runtime policy context.
 func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.TrainJob) error {
 	if podSets == nil || trainJob == nil {
+		return nil
+	}
+	return p.EnforceRuntimePodSpec(&runtime.Info{
+		TemplateSpec: runtime.TemplateSpec{
+			PodSets: podSets,
+		},
+	}, trainJob)
+}
+
+// EnforceRuntimePodSpec injects the status server endpoint, its CA certificate, and the
+// projected service account token into trainer containers, including both launcher and node
+// PodSets when the runtime uses MPI policy.
+func (p *Status) EnforceRuntimePodSpec(info *runtime.Info, trainJob *trainer.TrainJob) error {
+	if info == nil || info.TemplateSpec.PodSets == nil || trainJob == nil {
 		return nil
 	}
 
@@ -95,17 +110,32 @@ func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.Train
 	volumeMount := createTokenVolumeMount()
 	volume := createTokenVolume(trainJob)
 
-	// Inject into all trainer containers
-	trainerPS := podSets.FindByAncestor(constants.AncestorTrainer)
-	if trainerPS != nil {
-		for i := range trainerPS.Containers {
-			apply.UpsertEnvVars(&trainerPS.Containers[i].Env, envVars...)
-			apply.UpsertVolumeMounts(&trainerPS.Containers[i].VolumeMounts, volumeMount)
+	// In MPI runtimes, only one ReplicatedJob (typically launcher, or node in some custom layouts)
+	// carries the trainer ancestor label, while training ranks run on node Pods and optionally on
+	// launcher Pods. Inject status config into both launcher and node when either is the trainer.
+	isMPIRuntime := info.RuntimePolicy.MLPolicySource != nil && info.RuntimePolicy.MLPolicySource.MPI != nil
+	launcherPS := info.FindPodSetByName(constants.Launcher)
+	nodePS := info.FindPodSetByName(constants.Node)
+	injectMPINodes := isMPIRuntime && launcherPS != nil && nodePS != nil && (isTrainerPodSet(*launcherPS) || isTrainerPodSet(*nodePS))
+
+	for idx := range info.TemplateSpec.PodSets {
+		ps := &info.TemplateSpec.PodSets[idx]
+		isMPIPairPodSet := injectMPINodes && (ps.Name == constants.Launcher || ps.Name == constants.Node)
+		if !isTrainerPodSet(*ps) && !isMPIPairPodSet {
+			continue
 		}
-		apply.UpsertVolumes(&trainerPS.Volumes, volume)
+		for i := range ps.Containers {
+			apply.UpsertEnvVars(&ps.Containers[i].Env, envVars...)
+			apply.UpsertVolumeMounts(&ps.Containers[i].VolumeMounts, volumeMount)
+		}
+		apply.UpsertVolumes(&ps.Volumes, volume)
 	}
 
 	return nil
+}
+
+func isTrainerPodSet(ps runtime.PodSet) bool {
+	return ps.Ancestor != nil && *ps.Ancestor == constants.AncestorTrainer
 }
 
 func (p *Status) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {

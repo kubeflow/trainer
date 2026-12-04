@@ -110,7 +110,7 @@ func TestNew(t *testing.T) {
 					&coscheduling.CoScheduling{},
 					&volcano.Volcano{},
 				},
-				enforcePodSpecPlugins: []framework.EnforcePodSpecPlugin{
+				enforceRuntimePodSpecPlugins: []framework.EnforceRuntimePodSpecPlugin{
 					&trainjobstatus.Status{},
 				},
 				customValidationPlugins: []framework.CustomValidationPlugin{
@@ -2881,6 +2881,66 @@ func TestRunPreComponentBuilderPlugins(t *testing.T) {
 				t.Errorf("Unexpected runtimeInfo (-want,+got):\n%s", diff)
 			}
 		})
+	}
+}
+
+type stubPodSpecPlugin struct {
+	name             string
+	enforceCalls     int
+	enforceInfoCalls int
+}
+
+func (s *stubPodSpecPlugin) Name() string { return s.name }
+
+func (s *stubPodSpecPlugin) EnforcePodSpec(podSets runtime.PodSets, _ *trainer.TrainJob) error {
+	s.enforceCalls++
+	podSets[0].Count = ptr.To[int32](2)
+	return nil
+}
+
+type stubRuntimePodSpecPlugin struct {
+	stubPodSpecPlugin
+}
+
+func (s *stubRuntimePodSpecPlugin) EnforceRuntimePodSpec(info *runtime.Info, _ *trainer.TrainJob) error {
+	s.enforceInfoCalls++
+	info.TemplateSpec.PodSets[0].Count = ptr.To[int32](3)
+	return nil
+}
+
+func TestRunEnforcePodSpecPlugins(t *testing.T) {
+	legacyOnly := &stubPodSpecPlugin{name: "legacy-only"}
+	both := &stubRuntimePodSpecPlugin{stubPodSpecPlugin: stubPodSpecPlugin{name: "runtime-aware"}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	clientBuilder := testingutil.NewClientBuilder()
+
+	fwk, err := New(ctx, clientBuilder.Build(), fwkplugins.Registry{
+		legacyOnly.name: func(_ context.Context, _ client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+			return legacyOnly, nil
+		},
+		both.name: func(_ context.Context, _ client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+			return both, nil
+		},
+	}, testingutil.AsIndex(clientBuilder), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	info := &runtime.Info{
+		TemplateSpec: runtime.TemplateSpec{
+			PodSets: []runtime.PodSet{{Name: constants.Node, Count: ptr.To[int32](1)}},
+		},
+	}
+	if err = fwk.RunEnforcePodSpecPlugins(info, &trainer.TrainJob{}); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if both.enforceInfoCalls != 1 || both.enforceCalls != 0 {
+		t.Errorf("Expected runtime-aware plugin to run EnforceRuntimePodSpec once without legacy fallback, got info=%d legacy=%d", both.enforceInfoCalls, both.enforceCalls)
+	}
+	if legacyOnly.enforceCalls != 1 {
+		t.Errorf("Expected legacy-only plugin to run EnforcePodSpec once, got %d", legacyOnly.enforceCalls)
 	}
 }
 
