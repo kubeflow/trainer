@@ -27,9 +27,12 @@ For stage definitions, defaults, compatibility expectations, and the GA retentio
 
 ### Alpha → Beta
 
-1. Update `defaultFeatureGates` to `Default: true, PreRelease: featuregate.Beta` (following GA-level compatibility expectations per the lifecycle policy).
-2. Ensure existing unit and integration tests pass with the gate enabled by default instead of disabling it across unrelated tests; keep explicit tests for opt-out (`=false`) and any gate dependencies.
-3. In `docs/operator-guides/installation.md`, set `Until` on the `Alpha` row to the Beta release version and add a new `Beta` row (`Default: true`, `Since: v<release>`, `Until: —`). Update feature guides to distinguish older release defaults from the new Beta default.
+1. Before promoting a gate with entries in `defaultFeatureGateDependencies`:
+   - Confirm all prerequisite gates are already enabled by default (`Beta` or `GA`), so an empty configuration does not fail dependency validation at startup.
+   - Preserve compatibility for operators who explicitly opt out of a Beta prerequisite (`<Prerequisite>=false`): promote the prerequisite to `GA` first or define an explicit migration/compatibility path before enabling the dependent gate by default.
+2. Update `defaultFeatureGates` to `Default: true, PreRelease: featuregate.Beta` (following GA-level compatibility expectations per the lifecycle policy).
+3. Ensure existing unit and integration tests pass with the gate enabled by default instead of disabling it across unrelated tests; keep explicit tests for opt-out (`=false`) and any gate dependencies.
+4. In `docs/operator-guides/installation.md`, set `Until` on the `Alpha` row to the Beta release version and add a new `Beta` row (`Default: true`, `Since: v<release>`, `Until: —`). Update feature guides to distinguish older release defaults from the new Beta default.
 
 ### Beta → GA
 
