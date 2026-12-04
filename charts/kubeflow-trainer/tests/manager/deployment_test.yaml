@@ -407,3 +407,87 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: platform-critical
+
+  - it: Should expose the default manager ports
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].ports
+          value:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+            - name: metrics
+              containerPort: 8443
+              protocol: TCP
+            - name: webhook
+              containerPort: 9443
+              protocol: TCP
+            - name: status-server
+              containerPort: 10443
+              protocol: TCP
+
+  - it: Should expose the ports set in `manager.config`
+    set:
+      manager:
+        config:
+          health:
+            healthProbeBindAddress: ":8082"
+          metrics:
+            bindAddress: "0.0.0.0:8444"
+          webhook:
+            port: 9444
+          statusServer:
+            port: 10444
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].ports
+          value:
+            - name: health
+              containerPort: 8082
+              protocol: TCP
+            - name: metrics
+              containerPort: 8444
+              protocol: TCP
+            - name: webhook
+              containerPort: 9444
+              protocol: TCP
+            - name: status-server
+              containerPort: 10444
+              protocol: TCP
+
+  - it: Should not expose the metrics port if `manager.config.metrics.bindAddress` is "0"
+    set:
+      manager:
+        config:
+          metrics:
+            bindAddress: "0"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[?(@.name=="manager")].ports
+          content:
+            name: metrics
+          any: true
+
+  - it: Should use the default health endpoints in the manager probes
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].livenessProbe.httpGet.path
+          value: /healthz
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].readinessProbe.httpGet.path
+          value: /readyz
+
+  - it: Should use the health endpoints set in `manager.config.health` in the manager probes
+    set:
+      manager:
+        config:
+          health:
+            livenessEndpointName: live
+            readinessEndpointName: /ready
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].livenessProbe.httpGet.path
+          value: /live
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].readinessProbe.httpGet.path
+          value: /ready

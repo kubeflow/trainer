@@ -29,3 +29,28 @@ tests:
           kind: Service
           name: kubeflow-trainer-controller-manager
           namespace: kubeflow-system
+
+  - it: Should expose the status server on the default port
+    asserts:
+      - contains:
+          path: spec.ports
+          content:
+            name: status-server
+            port: 10443
+            targetPort: status-server
+            protocol: TCP
+
+  - it: Should expose the status server on the port set in `manager.config.statusServer.port`
+    set:
+      manager:
+        config:
+          statusServer:
+            port: 10444
+    asserts:
+      - contains:
+          path: spec.ports
+          content:
+            name: status-server
+            port: 10444
+            targetPort: status-server
+            protocol: TCP
