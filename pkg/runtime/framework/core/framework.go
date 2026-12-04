@@ -43,6 +43,7 @@ type Framework struct {
 	enforcePodGroupPolicyPlugins []framework.EnforcePodGroupPolicyPlugin
 	enforceSchedulingPlugins     []framework.EnforceSchedulingPlugin
 	enforcePodSpecPlugins        []framework.EnforcePodSpecPlugin
+	enforceRuntimePodSpecPlugins []framework.EnforceRuntimePodSpecPlugin
 	customValidationPlugins      []framework.CustomValidationPlugin
 	watchExtensionPlugins        []framework.WatchExtensionPlugin
 	preComponentBuilderPlugins   []framework.PreComponentBuilderPlugin
@@ -84,7 +85,9 @@ func New(ctx context.Context, c client.Client, r fwkplugins.Registry, indexer cl
 		if p, ok := plugin.(framework.EnforceSchedulingPlugin); ok {
 			f.enforceSchedulingPlugins = append(f.enforceSchedulingPlugins, p)
 		}
-		if p, ok := plugin.(framework.EnforcePodSpecPlugin); ok {
+		if p, ok := plugin.(framework.EnforceRuntimePodSpecPlugin); ok {
+			f.enforceRuntimePodSpecPlugins = append(f.enforceRuntimePodSpecPlugins, p)
+		} else if p, ok := plugin.(framework.EnforcePodSpecPlugin); ok {
 			f.enforcePodSpecPlugins = append(f.enforcePodSpecPlugins, p)
 		}
 		if p, ok := plugin.(framework.CustomValidationPlugin); ok {
@@ -157,8 +160,13 @@ func (f *Framework) RunEnforcePodSpecPlugins(info *runtime.Info, trainJob *train
 	if info == nil {
 		return nil
 	}
+	for _, plugin := range f.enforceRuntimePodSpecPlugins {
+		if err := plugin.EnforceRuntimePodSpec(info, trainJob); err != nil {
+			return err
+		}
+	}
 	for _, plugin := range f.enforcePodSpecPlugins {
-		if err := plugin.EnforcePodSpec(info, trainJob); err != nil {
+		if err := plugin.EnforcePodSpec(info.TemplateSpec.PodSets, trainJob); err != nil {
 			return err
 		}
 	}

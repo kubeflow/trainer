@@ -71,6 +71,7 @@ type Status struct {
 
 var _ framework.ComponentBuilderPlugin = (*Status)(nil)
 var _ framework.EnforcePodSpecPlugin = (*Status)(nil)
+var _ framework.EnforceRuntimePodSpecPlugin = (*Status)(nil)
 
 func New(_ context.Context, c client.Client, _ client.FieldIndexer, cfg *configapi.Configuration) (framework.Plugin, error) {
 	return &Status{client: c, cfg: cfg}, nil
@@ -81,9 +82,23 @@ func (p *Status) Name() string {
 }
 
 // EnforcePodSpec injects the status server endpoint, its CA certificate, and the
-// projected service account token into every trainer container, so the instrumented
-// runtime can report the TrainJob status back to the control plane.
-func (p *Status) EnforcePodSpec(info *runtime.Info, trainJob *trainer.TrainJob) error {
+// projected service account token into every trainer container, preserving compatibility
+// with callers that pass PodSets without runtime policy context.
+func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.TrainJob) error {
+	if podSets == nil || trainJob == nil {
+		return nil
+	}
+	return p.EnforceRuntimePodSpec(&runtime.Info{
+		TemplateSpec: runtime.TemplateSpec{
+			PodSets: podSets,
+		},
+	}, trainJob)
+}
+
+// EnforceRuntimePodSpec injects the status server endpoint, its CA certificate, and the
+// projected service account token into trainer containers, including both launcher and node
+// PodSets when the runtime uses MPI policy.
+func (p *Status) EnforceRuntimePodSpec(info *runtime.Info, trainJob *trainer.TrainJob) error {
 	if info == nil || info.TemplateSpec.PodSets == nil || trainJob == nil {
 		return nil
 	}

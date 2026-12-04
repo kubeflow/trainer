@@ -585,19 +585,52 @@ func TestEnforcePodSpec(t *testing.T) {
 				t.Fatalf("Failed to initialize Status plugin: %v", err)
 			}
 
-			err = p.(framework.EnforcePodSpecPlugin).EnforcePodSpec(tc.info, tc.trainJob)
+			err = p.(framework.EnforceRuntimePodSpecPlugin).EnforceRuntimePodSpec(tc.info, tc.trainJob)
 			if diff := gocmp.Diff(tc.wantError, err, cmpopts.EquateErrors()); len(diff) != 0 {
-				t.Errorf("Unexpected error from EnforcePodSpec (-want, +got): %s", diff)
+				t.Errorf("Unexpected error from EnforceRuntimePodSpec (-want, +got): %s", diff)
 			}
 
 			if diff := gocmp.Diff(tc.wantInfo, tc.info,
 				cmpopts.SortSlices(func(a, b string) bool { return a < b }),
 				cmpopts.SortMaps(func(a, b int) bool { return a < b }),
 			); len(diff) != 0 {
-				t.Errorf("Unexpected info from EnforcePodSpec (-want, +got): %s", diff)
+				t.Errorf("Unexpected info from EnforceRuntimePodSpec (-want, +got): %s", diff)
 			}
 		})
 	}
+
+	t.Run("legacy EnforcePodSpec preserves PodSets contract", func(t *testing.T) {
+		_, ctx := ktesting.NewTestContext(t)
+		var cancel func()
+		ctx, cancel = context.WithCancel(ctx)
+		t.Cleanup(cancel)
+
+		cli := utiltesting.NewClientBuilder().Build()
+		cfg := &configapi.Configuration{
+			CertManagement: &configapi.CertManagement{
+				ServiceName: "kubeflow-trainer-controller-manager",
+				SecretName:  "kubeflow-trainer-webhook-cert",
+			},
+			StatusServer: &configapi.StatusServer{
+				Port:  ptr.To[int32](10443),
+				QPS:   ptr.To[float32](5),
+				Burst: ptr.To[int32](10),
+			},
+		}
+		p, err := New(ctx, cli, nil, cfg)
+		if err != nil {
+			t.Fatalf("Failed to initialize Status plugin: %v", err)
+		}
+		info := singleNodeTrainerInfo()
+		trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+		if err = p.(framework.EnforcePodSpecPlugin).EnforcePodSpec(info.TemplateSpec.PodSets, trainJob); err != nil {
+			t.Fatalf("Unexpected error from EnforcePodSpec: %v", err)
+		}
+		want := expectedStatusPodSet("trainer", ptr.To(constants.AncestorTrainer), 1)
+		if diff := gocmp.Diff(want, info.TemplateSpec.PodSets[0]); len(diff) != 0 {
+			t.Errorf("Unexpected PodSet from EnforcePodSpec (-want, +got): %s", diff)
+		}
+	})
 }
 
 func TestBuild(t *testing.T) {
