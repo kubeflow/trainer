@@ -181,7 +181,7 @@ Feature gates are read once at controller startup: `featureGates` from `controll
 | --- | --- | --- | --- |
 | **Alpha** | `false` *(disabled)* | Yes (`true` / `false`) | Experimental. May contain bugs and change in backward-incompatible ways or be removed across releases without deprecation. Not recommended for production. |
 | **Beta** | `true` *(enabled)* | Yes (`true` / `false`) | Feature-complete and tested. Treated with GA-level compatibility expectations (no breaking changes); operators can still disable a Beta gate (`=false`) as an opt-out if needed. |
-| **GA** | `true` *(locked)* | **No** *(locked to `true`)* | Permanently enabled (`LockToDefault: true`). Passing `<FeatureName>=false` fails controller startup. GA features graduate without a separate enable/disable flag unless Beta feedback shows operators need an opt-out, and GA gates remain in the binary for **at least 2 minor releases** before removal. |
+| **GA** | `true` *(locked)* | **No** *(locked to `true`)* | Permanently enabled (`LockToDefault: true`). Passing `<FeatureName>=false` fails controller startup. GA features graduate without a separate enable/disable flag unless Beta feedback shows operators need an opt-out, and GA gates remain in the binary for at least two minor releases before removal (as agreed in [maintainer discussion](https://github.com/kubeflow/trainer/issues/4566#issuecomment-7384858920)). |
 
 :::{warning}
 Before upgrading past a GA gate's removal release, remove all explicit references to that gate (`=true` or `=false`) from `--feature-gates`, Helm values, and `controller_manager_config.yaml`. Because removed gates are no longer recognized by the binary, leaving them configured prevents `kubeflow-trainer-controller-manager` from starting.
@@ -189,14 +189,17 @@ Before upgrading past a GA gate's removal release, remove all explicit reference
 
 ### Feature Gates for Alpha and Beta Features
 
-Each row below records when a feature gate entered a maturity stage (`Since`) and when it transitioned to the next stage (`Until`):
+Each row below records when a feature gate entered a maturity stage (`Since`), when it transitioned to the next stage (`Until`), and any required gates (`Dependencies`):
 
-| Feature | Default | Stage | Since | Until |
-| --- | --- | --- | --- | --- |
-| `OptimizationJob` | `false` | Alpha | `v2.4` | — |
-| `TrainJobDynamicResourceAllocation` | `false` | Alpha | `v2.4` | — |
-| `TrainJobStatus` | `false` | Alpha | `v2.2` | — |
-| `TrainJobWorkloadAwareScheduling` | `false` | Alpha | `v2.4` | — |
+| Feature | Default | Stage | Since | Until | Dependencies |
+| --- | --- | --- | --- | --- | --- |
+| `OptimizationJob` | `false` | Alpha | `v2.4` | — | `TrainJobStatus` |
+| `TrainJobDynamicResourceAllocation` | `false` | Alpha | `v2.4` | — | — |
+| `TrainJobStatus` | `false` | Alpha | `v2.2` | `v2.5` | — |
+| `TrainJobStatus` | `true` | Beta | `v2.5` | — | — |
+| `TrainJobWorkloadAwareScheduling` | `false` | Alpha | `v2.4` | — | — |
+
+Enabling a gate while any entry in its **Dependencies** column is disabled fails controller startup (for example, setting `OptimizationJob=true` with `TrainJobStatus=false` fails with `OptimizationJob is enabled, but depends on features that are disabled: [TrainJobStatus]`).
 
 Feature details and prerequisites:
 
@@ -207,7 +210,7 @@ Feature details and prerequisites:
 
 ### Feature Gates for Graduated or Deprecated Features
 
-No Kubeflow Trainer feature gates have reached GA, been deprecated, or been removed yet. As feature gates graduate to GA (locked to `true` for at least two minor releases before removal) or are deprecated, their `GA` and `Deprecated` stage history will be tracked here.
+No Kubeflow Trainer feature gates have reached GA, been deprecated, or been removed yet. As feature gates graduate to GA (locked to `true` for at least two minor releases before removal, per [maintainer consensus](https://github.com/kubeflow/trainer/issues/4566#issuecomment-7384858920)) or are deprecated, their `GA` and `Deprecated` stage history will be tracked here.
 
 ## Next Steps
 
