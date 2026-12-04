@@ -195,8 +195,7 @@ Each row below records when a feature gate entered a maturity stage (`Since`) an
 | --- | --- | --- | --- | --- |
 | `OptimizationJob` | `false` | Alpha | `v2.4` | — |
 | `TrainJobDynamicResourceAllocation` | `false` | Alpha | `v2.4` | — |
-| `TrainJobStatus` | `false` | Alpha | `v2.2` | `v2.5` |
-| `TrainJobStatus` | `true` | Beta | `v2.5` | — |
+| `TrainJobStatus` | `false` | Alpha | `v2.2` | — |
 | `TrainJobWorkloadAwareScheduling` | `false` | Alpha | `v2.4` | — |
 
 Feature details and prerequisites:
