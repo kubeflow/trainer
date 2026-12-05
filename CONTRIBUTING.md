@@ -9,6 +9,38 @@ Before using AI agents, please review the
 [Kubeflow AI Policy](https://www.kubeflow.org/docs/about/ai_policy/) to understand
 the guidelines and responsibilities for such contributions.
 
+### CodeRabbit issue enrichment
+
+As of 2026-12-05, CodeRabbit's [issue enrichment documentation](https://docs.coderabbit.ai/issues/enrichment)
+and [configuration schema](https://coderabbit.ai/integrations/schema.v2.json)
+do not provide independent switches for duplicate detection, similar issues,
+related pull requests, and suggested assignees. The enrichment format is
+standardized, so enabling the general feature cannot currently limit the comment
+to the first three sections. The schema does expose separate controls for
+`issue_enrichment.labeling.auto_apply_labels`,
+`issue_enrichment.planning.enabled`, and
+`issue_enrichment.planning.auto_planning.enabled`, but no assignee-section
+toggle.
+
+The repository `.coderabbit.yaml` has no `issue_enrichment` override. The
+configuration schema marks `auto_enrich.enabled` as `false`, while the
+enrichment guide says enrichment is enabled by default. Consequently, the
+repository file alone does not establish the effective organization or GitHub
+App behavior. Maintainers have two choices before enabling it:
+
+- Keep `issue_enrichment.auto_enrich.enabled` set to `false` to avoid the
+  standardized enrichment comment until CodeRabbit supports section-level
+  controls. If plans must also be absent, explicitly verify both planning
+  switches as well.
+- Accept the standardized comment, including suggested assignees, and verify
+  label suggestions, label application, and planning behavior on a test issue.
+  `auto_apply_labels: false` controls automatic application by itself; it is
+  not evidence that every form of label suggestion is disabled.
+
+A maintainer with access to the organization and GitHub App settings still
+needs to verify the effective configuration and observe a new test issue.
+Repository documentation alone cannot prove which enrichment sections appear.
+
 ## Project Board
 
 The Kubeflow Trainer community uses the
