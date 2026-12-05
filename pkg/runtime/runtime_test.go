@@ -1133,3 +1133,74 @@ func TestFindByName(t *testing.T) {
 		})
 	}
 }
+
+func TestWithPodSet_SinglePodRequests(t *testing.T) {
+	rl := func(kv ...string) corev1.ResourceList {
+		out := corev1.ResourceList{}
+		for i := 0; i < len(kv); i += 2 {
+			out[corev1.ResourceName(kv[i])] = resource.MustParse(kv[i+1])
+		}
+		return out
+	}
+	container := func(name string, req, lim corev1.ResourceList) corev1.Container {
+		return corev1.Container{Name: name, Resources: corev1.ResourceRequirements{Requests: req, Limits: lim}}
+	}
+
+	cases := map[string]struct {
+		containers     []corev1.Container
+		initContainers []corev1.Container
+		want           corev1.ResourceList
+	}{
+		"limits only defaults requests from limits": {
+			containers: []corev1.Container{
+				container("node", nil, rl("cpu", "4", "memory", "2Gi", "nvidia.com/gpu", "2")),
+			},
+			want: rl("cpu", "4", "memory", "2Gi", "nvidia.com/gpu", "2"),
+		},
+		"explicit request below limit is preserved": {
+			containers: []corev1.Container{
+				container("node", rl("cpu", "1"), rl("cpu", "4", "memory", "2Gi")),
+			},
+			want: rl("cpu", "1", "memory", "2Gi"),
+		},
+		"init containers default requests from limits too": {
+			initContainers: []corev1.Container{
+				container("init", nil, rl("cpu", "8", "memory", "3Gi")),
+			},
+			containers: []corev1.Container{
+				container("node", rl("cpu", "1", "memory", "1Gi"), nil),
+			},
+			want: rl("cpu", "8", "memory", "3Gi"),
+		},
+		"explicit zero request is preserved": {
+			containers: []corev1.Container{
+				container("node", rl("cpu", "0"), rl("cpu", "4")),
+			},
+			want: rl("cpu", "0"),
+		},
+		"explicit requests with no limits are unchanged": {
+			containers: []corev1.Container{
+				container("node", rl("cpu", "1", "memory", "1Gi", "nvidia.com/gpu", "2"), nil),
+			},
+			want: rl("cpu", "1", "memory", "1Gi", "nvidia.com/gpu", "2"),
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podSpec := corev1.PodSpec{Containers: tc.containers, InitContainers: tc.initContainers}
+			original := podSpec.DeepCopy()
+
+			info := NewInfo(WithPodSet("node", ptr.To(constants.AncestorTrainer), 1, podSpec, corev1ac.PodSpec()))
+			if len(info.TemplateSpec.PodSets) != 1 {
+				t.Fatalf("expected 1 PodSet, got %d", len(info.TemplateSpec.PodSets))
+			}
+			got := info.TemplateSpec.PodSets[0].SinglePodRequests
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("Unexpected SinglePodRequests (-want,+got):\n%s", diff)
+			}
+			if diff := cmp.Diff(original, &podSpec); diff != "" {
+				t.Errorf("WithPodSet mutated the caller's PodSpec (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}

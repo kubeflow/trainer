@@ -162,11 +162,53 @@ func WithPodSet(
 			Volumes:           podSpecApply.Volumes,
 			SchedulingGroup:   podSpecApply.SchedulingGroup,
 			ResourceClaims:    podSpecApply.ResourceClaims,
-			SinglePodRequests: resourcehelpers.PodRequests(&corev1.Pod{Spec: typedPodSpec}, resourcehelpers.PodResourcesOptions{}),
+			SinglePodRequests: singlePodRequests(typedPodSpec),
 			InitContainers:    slices.Collect(toPodSetContainer(podSpecApply.InitContainers...)),
 			Containers:        slices.Collect(toPodSetContainer(podSpecApply.Containers...)),
 		}
 		o.templateSpec.PodSets = append(o.templateSpec.PodSets, ps)
+	}
+}
+
+// singlePodRequests returns the effective per Pod resource requests used by the
+// PodGroup builders to advertise group demand.
+//
+// Runtime Pod templates are frequently authored with limits only. Kubernetes
+// defaults a container's missing requests to its limits when the Pod is admitted
+// (SetDefaults_Pod), but resourcehelpers.PodRequests only aggregates requests that
+// are already present, so a limits only template would otherwise contribute an
+// empty or undercounted ResourceList to PodSet.SinglePodRequests. Both the
+// CoScheduling and Volcano PodGroup builders sum SinglePodRequests, so the
+// undercount would let a group's resource precheck pass without accounting for its
+// real CPU, memory, or GPU demand.
+//
+// This defaults any resource key that is present in a container's limits but absent
+// from its requests, on a deep copy so the caller's template is not mutated.
+// Explicitly set requests, including explicit zero, are preserved.
+func singlePodRequests(typedPodSpec corev1.PodSpec) corev1.ResourceList {
+	podSpec := typedPodSpec.DeepCopy()
+	defaultRequestsFromLimits(podSpec.InitContainers)
+	defaultRequestsFromLimits(podSpec.Containers)
+	return resourcehelpers.PodRequests(&corev1.Pod{Spec: *podSpec}, resourcehelpers.PodResourcesOptions{})
+}
+
+// defaultRequestsFromLimits fills a missing per resource request from the matching
+// limit for each container. A request that is set, even to zero, is left untouched.
+func defaultRequestsFromLimits(containers []corev1.Container) {
+	for i := range containers {
+		limits := containers[i].Resources.Limits
+		if len(limits) == 0 {
+			continue
+		}
+		if containers[i].Resources.Requests == nil {
+			containers[i].Resources.Requests = make(corev1.ResourceList, len(limits))
+		}
+		requests := containers[i].Resources.Requests
+		for resName, limit := range limits {
+			if _, ok := requests[resName]; !ok {
+				requests[resName] = limit.DeepCopy()
+			}
+		}
 	}
 }
 
