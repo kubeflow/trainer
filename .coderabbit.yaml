@@ -27,6 +27,9 @@ knowledge_base:
         applyTo: "pkg/apis/**"
       - files: ".agents/docs/api_changes.md"
         applyTo: "pkg/apis/**"
+      # Feature gate conventions apply when adding, promoting, or modifying gates.
+      - files: ".agents/docs/feature-gates.md"
+        applyTo: "pkg/features/**"
       # Reviewer personas from the review-pr skill (.agents/skills/review-pr).
       - files: ".agents/skills/review-pr/agents/code-reviewer.md"
         applyTo: "**"
