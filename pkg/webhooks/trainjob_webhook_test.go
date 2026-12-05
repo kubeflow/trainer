@@ -325,6 +325,34 @@ func TestValidateCreate(t *testing.T) {
 		wantWarnings           admission.Warnings
 		enableFeatureGates     []featuregate.Feature
 	}{
+		// The trainer-port annotation is validated for every runtime, including runtimes whose
+		// plugins do not consume it: this runtime has no framework policy at all.
+		"malformed trainer-port annotation is rejected": {
+			obj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), "abc"),
+			clusterTrainingRuntime: testingutil.MakeClusterTrainingRuntimeWrapper("test-runtime").
+				RuntimeSpec(trainer.TrainingRuntimeSpec{
+					Template: trainer.JobSetTemplateSpec{
+						Spec: testingutil.MakeJobSetWrapper("", "").Obj().Spec,
+					},
+				}).Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "abc",
+					`must be "auto" or an integer in [1024, 65535]`),
+			},
+		},
+		"valid trainer-port annotation is accepted": {
+			obj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), constants.TrainerPortAuto),
+			clusterTrainingRuntime: testingutil.MakeClusterTrainingRuntimeWrapper("test-runtime").
+				RuntimeSpec(trainer.TrainingRuntimeSpec{
+					Template: trainer.JobSetTemplateSpec{
+						Spec: testingutil.MakeJobSetWrapper("", "").Obj().Spec,
+					},
+				}).Obj(),
+		},
 		"DRA fields are accepted with the TrainJobDynamicResourceAllocation gate enabled": {
 			obj: testingutil.MakeTrainJobWrapper("default", "test").
 				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
@@ -510,6 +538,16 @@ func TestValidateCreate(t *testing.T) {
 	}
 }
 
+// withTrainerPort sets the trainer-port annotation on a TrainJob for admission tests, keeping any
+// other annotation the object already carries.
+func withTrainerPort(obj *trainer.TrainJob, port string) *trainer.TrainJob {
+	if obj.Annotations == nil {
+		obj.Annotations = map[string]string{}
+	}
+	obj.Annotations[constants.TrainerPortAnnotation] = port
+	return obj
+}
+
 func TestValidateUpdate(t *testing.T) {
 	clusterRuntime := testingutil.MakeClusterTrainingRuntimeWrapper("test-runtime").
 		RuntimeSpec(trainer.TrainingRuntimeSpec{
@@ -573,6 +611,83 @@ func TestValidateUpdate(t *testing.T) {
 				Suspend(true).
 				Obj(),
 		},
+		// The trainer-port annotation is resolved into the immutable JobSet replicatedJobs, so a value
+		// that resolved can neither be changed, added nor removed after creation, while keeping it as
+		// is must stay updatable.
+		"update changes the trainer-port annotation: rejected": {
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "29501", "field is immutable"),
+			},
+			oldObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), constants.TrainerPortAuto),
+			newObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), "29501"),
+		},
+		"update adds the trainer-port annotation: rejected": {
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), constants.TrainerPortAuto, "field is immutable"),
+			},
+			oldObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(),
+			newObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), constants.TrainerPortAuto),
+		},
+		"update removes the trainer-port annotation: rejected": {
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "", "field is immutable"),
+			},
+			oldObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), constants.TrainerPortAuto),
+			newObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(),
+		},
+		"update keeps the trainer-port annotation: passes": {
+			oldObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), constants.TrainerPortAuto),
+			newObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				Obj(), constants.TrainerPortAuto),
+		},
+		// A malformed value never resolved, so no JobSet was created from it: it may be repaired or
+		// removed, and an unchanged one is not re-checked so suspend, labels and other updates stay
+		// possible for a TrainJob that predates the admission check.
+		"update repairs a malformed trainer-port annotation: passes": {
+			oldObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), "abc"),
+			newObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), constants.TrainerPortAuto),
+		},
+		"update changes a malformed trainer-port annotation to another malformed value: rejected": {
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "80",
+					`must be "auto" or an integer in [1024, 65535]`),
+			},
+			oldObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), "abc"),
+			newObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), "80"),
+		},
+		"update keeps a malformed trainer-port annotation: passes so the TrainJob stays suspendable": {
+			oldObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Obj(), "abc"),
+			newObj: withTrainerPort(testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				Obj(), "abc"),
+		},
 	}
 
 	for name, tc := range cases {
@@ -599,6 +714,80 @@ func TestValidateUpdate(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.wantError.ToAggregate(), err, cmpopts.IgnoreFields(field.Error{}, "Detail")); len(diff) != 0 {
 				t.Errorf("Unexpected error from ValidateUpdate (-want, +got): %s", diff)
+			}
+		})
+	}
+}
+
+// TestValidateTrainerPortUpdate pins validateTrainerPortUpdate including the error detail text,
+// which TestValidateUpdate ignores on purpose.
+func TestValidateTrainerPortUpdate(t *testing.T) {
+	annotationPath := field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation)
+	value := func(port string) *string { return &port }
+	trainJob := func(port *string, suspend bool) *trainer.TrainJob {
+		wrapper := testingutil.MakeTrainJobWrapper("default", "test")
+		if suspend {
+			wrapper = wrapper.Suspend(true)
+		}
+		obj := wrapper.Obj()
+		if port != nil {
+			obj.Annotations = map[string]string{constants.TrainerPortAnnotation: *port}
+		}
+		return obj
+	}
+	cases := map[string]struct {
+		oldPort  *string
+		newPort  *string
+		suspend  bool
+		wantErrs field.ErrorList
+	}{
+		"unchanged valid value is accepted": {
+			oldPort: value("auto"), newPort: value("auto"), suspend: true,
+		},
+		"unchanged malformed value is accepted": {
+			oldPort: value("abc"), newPort: value("abc"), suspend: true,
+		},
+		"changing a resolved value is rejected": {
+			oldPort: value("auto"), newPort: value("29501"),
+			wantErrs: field.ErrorList{field.Invalid(annotationPath, "29501", "field is immutable")},
+		},
+		"adding the annotation is rejected": {
+			newPort:  value(constants.TrainerPortAuto),
+			wantErrs: field.ErrorList{field.Invalid(annotationPath, constants.TrainerPortAuto, "field is immutable")},
+		},
+		"removing a resolved value is rejected": {
+			oldPort:  value("29501"),
+			wantErrs: field.ErrorList{field.Invalid(annotationPath, "", "field is immutable")},
+		},
+		"repairing a malformed value is accepted": {
+			oldPort: value("abc"), newPort: value("29501"),
+		},
+		"removing a malformed value is accepted": {
+			oldPort: value("abc"),
+		},
+		"removing a blank annotation is accepted": {
+			oldPort: value("  "),
+		},
+		"adding a blank annotation is accepted": {
+			newPort: value("  "),
+		},
+		"replacing a blank annotation with a resolved value is rejected": {
+			oldPort: value("  "), newPort: value("29501"),
+			wantErrs: field.ErrorList{field.Invalid(annotationPath, "29501", "field is immutable")},
+		},
+		"replacing a resolved value with a blank annotation is rejected": {
+			oldPort: value("29501"), newPort: value("  "),
+			wantErrs: field.ErrorList{field.Invalid(annotationPath, "", "field is immutable")},
+		},
+		"replacing a malformed value with another malformed value is rejected": {
+			oldPort: value("abc"), newPort: value("80"),
+			wantErrs: field.ErrorList{field.Invalid(annotationPath, "80", `must be "auto" or an integer in [1024, 65535]`)},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if diff := cmp.Diff(tc.wantErrs, validateTrainerPortUpdate(trainJob(tc.oldPort, false), trainJob(tc.newPort, tc.suspend))); diff != "" {
+				t.Errorf("unexpected errors from validateTrainerPortUpdate (-want, +got): %s", diff)
 			}
 		})
 	}

@@ -41,11 +41,37 @@ import (
 )
 
 func TestXGBoostValidate(t *testing.T) {
+	withTrainerPort := func(obj *trainer.TrainJob, port string) *trainer.TrainJob {
+		obj.Annotations = map[string]string{constants.TrainerPortAnnotation: port}
+		return obj
+	}
 	cases := map[string]struct {
 		runtimeInfo *runtime.Info
 		trainJob    *trainer.TrainJob
 		wantErrs    field.ErrorList
 	}{
+		"trainer-port annotation colliding with a port declared by the template is rejected": {
+			runtimeInfo: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().XGBoostPolicy().Obj()).
+					Obj(),
+				),
+				runtime.WithPodSet(constants.Node, ptr.To(constants.AncestorTrainer), 1, corev1.PodSpec{}, corev1ac.PodSpec().
+					WithContainers(corev1ac.Container().WithName(constants.Node).
+						WithPorts(
+							corev1ac.ContainerPort().WithContainerPort(constants.ContainerTrainerPort),
+							corev1ac.ContainerPort().WithContainerPort(29501),
+						),
+					),
+				),
+			),
+			trainJob: withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Obj(), "29501"),
+			wantErrs: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "29501",
+					"the runtime template already declares both port 29500 and port 29501; choose a different port"),
+			},
+		},
 		"no error when runtimeInfo is nil": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
 				Trainer(

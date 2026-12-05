@@ -3972,6 +3972,86 @@ func TestBuild(t *testing.T) {
 				},
 			},
 		},
+		"PodSet ports are authoritative: a template default port dropped by a plugin does not survive": {
+			info: &runtime.Info{
+				Labels:      make(map[string]string),
+				Annotations: make(map[string]string),
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:  constants.Node,
+							Count: ptr.To[int32](1),
+							Containers: []runtime.Container{
+								{
+									Name:  constants.Node,
+									Image: "train:latest",
+									// What UpsertTrainerPort leaves once the runtime template declared
+									// both the default port and the resolved one.
+									Ports: []corev1ac.ContainerPortApplyConfiguration{{ContainerPort: ptr.To[int32](29501)}},
+								},
+							},
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithTemplate(corev1ac.PodTemplateSpec().
+											WithSpec(corev1ac.PodSpec().
+												WithContainers(
+													corev1ac.Container().WithName(constants.Node).
+														WithPorts(
+															corev1ac.ContainerPort().WithContainerPort(constants.ContainerTrainerPort),
+															corev1ac.ContainerPort().WithContainerPort(29501),
+														),
+												),
+											),
+										),
+									),
+								),
+						),
+				},
+				Scheduler: &runtime.Scheduler{PodLabels: make(map[string]string)},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Obj(),
+			wantObjs: []apiruntime.Object{
+				&jobsetv1alpha2.JobSet{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-job",
+						Namespace: metav1.NamespaceDefault,
+						OwnerReferences: []metav1.OwnerReference{
+							{APIVersion: trainer.GroupVersion.String(), Kind: trainer.TrainJobKind, Name: "test-job", Controller: ptr.To(true)},
+						},
+					},
+					Spec: jobsetv1alpha2.JobSetSpec{
+						ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{
+							{
+								Name:     constants.Node,
+								Replicas: 0,
+								Template: batchv1.JobTemplateSpec{
+									Spec: batchv1.JobSpec{
+										Template: corev1.PodTemplateSpec{
+											Spec: corev1.PodSpec{
+												Containers: []corev1.Container{
+													{
+														Name:  constants.Node,
+														Image: "train:latest",
+														Ports: []corev1.ContainerPort{{ContainerPort: 29501}},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
 		"init container with ports and volume mounts synced": {
 			info: &runtime.Info{
 				Labels:      make(map[string]string),

@@ -56,6 +56,7 @@ func (x *XGBoost) Validate(_ context.Context, runtimeInfo *runtime.Info, _, newO
 		runtimeInfo.RuntimePolicy.MLPolicySource.XGBoost == nil {
 		return nil, allErrs
 	}
+	allErrs = append(allErrs, runtime.ValidateTrainerPortTemplate(runtimeInfo, newObj)...)
 	if trainerReplicas := runtime.TrainerReplicas(runtimeInfo); trainerReplicas > 1 {
 		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "runtimeRef"), trainerReplicas,
 			"trainer replicatedJob replicas must be 1 for the XGBoost runtime"))
@@ -79,6 +80,13 @@ func (x *XGBoost) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob
 	if info == nil || info.RuntimePolicy.MLPolicySource == nil ||
 		info.RuntimePolicy.MLPolicySource.XGBoost == nil {
 		return nil
+	}
+
+	// The tracker port is shared by DMLC_TRACKER_PORT and the containerPort,
+	// so it is resolved once per TrainJob.
+	trainerPort, err := runtime.TrainerPort(trainJob)
+	if err != nil {
+		return err
 	}
 
 	// Find the trainer PodSet.
@@ -129,7 +137,7 @@ func (x *XGBoost) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob
 			// DMLC_TRACKER_PORT - Default tracker port.
 			*corev1ac.EnvVar().
 				WithName(constants.XGBoostEnvTrackerPort).
-				WithValue(fmt.Sprintf("%d", constants.ContainerTrainerPort)),
+				WithValue(fmt.Sprintf("%d", trainerPort)),
 			// DMLC_TASK_ID - Worker rank from Job completion index.
 			*corev1ac.EnvVar().
 				WithName(constants.XGBoostEnvTaskID).
@@ -142,10 +150,11 @@ func (x *XGBoost) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob
 				WithValue(fmt.Sprintf("%d", totalWorkers)),
 		)
 
-		// Add container port for tracker communication.
-		apply.UpsertPort(&trainerContainer.Ports,
-			*corev1ac.ContainerPort().
-				WithContainerPort(constants.ContainerTrainerPort))
+		// Add container port for tracker communication, migrating any port the runtime template
+		// declared for the upstream default.
+		if err := runtime.UpsertTrainerPort(&trainerContainer.Ports, trainerPort); err != nil {
+			return err
+		}
 	}
 
 	return nil
