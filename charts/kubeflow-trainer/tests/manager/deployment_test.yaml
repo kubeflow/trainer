@@ -41,6 +41,14 @@ tests:
           path: spec.template.spec.containers[?(@.name=="manager")].image
           value: test-registry/test-repository:test-tag
 
+  - it: Should drop the build metadata of the chart version from the default image tag
+    chart:
+      version: 2.4.0+0123456789ab
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].image
+          value: ghcr.io/kubeflow/trainer/trainer-controller-manager:v2.4.0
+
   - it: Should use the specified image pull policy if `image.pullPolicy` is set
     set:
       image:
