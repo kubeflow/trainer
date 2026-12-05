@@ -943,6 +943,57 @@ func TestMaxTrainJobNameLength(t *testing.T) {
 			},
 			wantMaxLen: 33,
 		},
+		"dataset-initializer with completions greater than parallelism producing 2-digit index": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					PodSets: []PodSet{
+						{
+							Name:  "dataset-initializer",
+							Count: ptr.To[int32](2),
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName("dataset-initializer").
+								WithReplicas(1).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithParallelism(2).
+										WithCompletions(16),
+									),
+								),
+						),
+				},
+			},
+			wantMaxLen: 32,
+		},
+		"trainer node completions in the template do not change the limit": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					PodSets: []PodSet{
+						{
+							Name:     constants.Node,
+							Ancestor: ptr.To(constants.AncestorTrainer),
+							Count:    ptr.To[int32](1),
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithReplicas(1).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithParallelism(1).
+										WithCompletions(16),
+									),
+								),
+						),
+				},
+			},
+			wantMaxLen: 48,
+		},
 		"MPI runtime with launcher and node and numNodes: 11": {
 			info: &Info{
 				RuntimePolicy: RuntimePolicy{
