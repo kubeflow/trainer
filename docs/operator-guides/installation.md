@@ -121,7 +121,7 @@ kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0       
 
 Kubeflow Trainer uses a mechanism similar to [Kubernetes Feature Gates](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/) to stage new features on `kubeflow-trainer-controller-manager`. All Trainer feature gates, defaults, and dependencies are defined in [`pkg/features/features.go`](https://github.com/kubeflow/trainer/blob/master/pkg/features/features.go).
 
-You can configure feature gates through the controller `Configuration` ConfigMap (via Kustomize or Helm values) or via controller command-line flags:
+You can configure feature gates through the controller `Configuration` ConfigMap (via Kustomize or Helm values):
 
 - **Edit the `kubeflow-trainer-config` `ConfigMap` (Kustomize)** and add the `featureGates` map under `controller_manager_config.yaml`:
 
@@ -145,7 +145,7 @@ You can configure feature gates through the controller `Configuration` ConfigMap
    kubectl rollout restart deployment/kubeflow-trainer-controller-manager -n kubeflow-system
    ```
 
-2. **With Helm**, set values under `manager.config.featureGates` (defined in [`charts/kubeflow-trainer/values.yaml`](https://github.com/kubeflow/trainer/blob/master/charts/kubeflow-trainer/values.yaml)). On an existing release, pass `--reuse-values` (or pass your complete values file with `-f values.yaml`) and set `VERSION` to the installed chart version so other custom Helm values are preserved:
+- **With Helm**, set values under `manager.config.featureGates` (defined in [`charts/kubeflow-trainer/values.yaml`](https://github.com/kubeflow/trainer/blob/master/charts/kubeflow-trainer/values.yaml)). On an existing release, pass `--reuse-values` (or pass your complete values file with `-f values.yaml`) and set `VERSION` to the installed chart version so other custom Helm values are preserved:
 
    ```bash
    helm upgrade kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
@@ -157,34 +157,16 @@ You can configure feature gates through the controller `Configuration` ConfigMap
 
    If `helm upgrade` only updates the ConfigMap without recreating the controller Pod, restart the Deployment with `kubectl rollout restart deployment/kubeflow-trainer-controller-manager -n kubeflow-system`.
 
-3. **Alternatively, edit the `kubeflow-trainer-controller-manager` `Deployment`** in `kubeflow-system` and add `--feature-gates=<FeatureName>=<true|false>` to the `manager` container `args`:
-
-   ```diff
-   kind: Deployment
-   ...
-   spec:
-     template:
-       spec:
-         containers:
-         - name: manager
-           args:
-           - --config=/controller_manager_config.yaml
-           - --zap-log-level=2
-   +       - --feature-gates=TrainJobDynamicResourceAllocation=true
-   ```
-
-Feature gates are read once at controller startup: `featureGates` from `controller_manager_config.yaml` is loaded and validated first, and `--feature-gates` command-line flags then override those values. Because `controller_manager_config.yaml` is validated before CLI flags are applied, the config file must satisfy gate dependency rules on its own (for example, a CLI `--feature-gates=TrainJobStatus=true` flag cannot override a ConfigMap that enables `OptimizationJob` while disabling `TrainJobStatus`). Passing an unrecognized feature gate name in either place also causes `kubeflow-trainer-controller-manager` startup to fail.
-
 ### Feature Gate Lifecycle and Compatibility
 
 | Stage | Default | Operator Can Toggle? | Stability & Upgrade Expectations |
 | --- | --- | --- | --- |
-| **Alpha** | `false` *(disabled)* | Yes (`true` / `false`) | Experimental. May contain bugs and change in backward-incompatible ways or be removed across releases without deprecation. Not recommended for production. |
+| **Alpha** | `false` *(disabled)* | Yes (`true` / `false`) | Experimental. May contain bugs, change in backward-incompatible ways, or be removed at any point without deprecation or backwards/forwards compatibility guarantees. Not recommended for production. |
 | **Beta** | `true` *(enabled)* | Yes (`true` / `false`) | Feature-complete and tested. Treated with GA-level compatibility expectations (no breaking changes); operators can still disable a Beta gate (`=false`) as an opt-out if needed. |
 | **GA** | `true` *(locked)* | **No** *(locked to `true`)* | Permanently enabled (`LockToDefault: true`). Passing `<FeatureName>=false` fails controller startup. GA features graduate without a separate enable/disable flag unless Beta feedback shows operators need an opt-out, and GA gates remain in the binary for at least two minor releases before removal (as agreed in [maintainer discussion](https://github.com/kubeflow/trainer/issues/4566#issuecomment-7384858920)). |
 
-:::{warning}
-Before upgrading past a GA gate's removal release, remove all explicit references to that gate (`=true` or `=false`) from `--feature-gates`, Helm values, and `controller_manager_config.yaml`. Because removed gates are no longer recognized by the binary, leaving them configured prevents `kubeflow-trainer-controller-manager` from starting.
+:::{note}
+Once a feature gate reaches GA (`LockToDefault: true`), remove any explicit `=false` setting from Helm values and `controller_manager_config.yaml` before upgrading. Once a GA gate is later removed from the binary after its retention window, remove any remaining `=true` references as well, because unrecognized feature gates prevent `kubeflow-trainer-controller-manager` from starting.
 :::
 
 ### Feature Gates for Alpha and Beta Features
