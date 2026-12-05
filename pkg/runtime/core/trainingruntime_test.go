@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -2568,6 +2569,101 @@ test-job-node-0-1.test-job slots=8
 				t.Errorf("Unexpected objects (-want,+got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestTrainingRuntimeNewObjectsLimitsOnlyResources(t *testing.T) {
+	limits := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("4"),
+		corev1.ResourceMemory: resource.MustParse("2Gi"),
+		"nvidia.com/gpu":      resource.MustParse("2"),
+	}
+	wantResources := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("8"),
+		corev1.ResourceMemory: resource.MustParse("4Gi"),
+		"nvidia.com/gpu":      resource.MustParse("4"),
+	}
+	for scheduler, policy := range map[string]*trainer.PodGroupPolicy{
+		"coscheduling": {PodGroupPolicySource: trainer.PodGroupPolicySource{Coscheduling: &trainer.CoschedulingPodGroupPolicySource{ScheduleTimeoutSeconds: ptr.To[int32](60)}}},
+		"volcano":      {PodGroupPolicySource: trainer.PodGroupPolicySource{Volcano: &trainer.VolcanoPodGroupPolicySource{}}},
+	} {
+		for source, fromTrainJob := range map[string]bool{"runtime": false, "resourcesPerNode": true} {
+			t.Run(scheduler+"/"+source, func(t *testing.T) {
+				_, ctx := ktesting.NewTestContext(t)
+				node := corev1.Container{Name: constants.Node, Image: "test:runtime"}
+				tj := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").UID("uid").
+					RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+					Trainer(&trainer.Trainer{NumNodes: ptr.To[int32](2)}).Obj()
+				if fromTrainJob {
+					tj.Spec.Trainer.ResourcesPerNode = &corev1.ResourceRequirements{Limits: limits.DeepCopy()}
+				} else {
+					node.Resources.Limits = limits.DeepCopy()
+				}
+				rt := &trainer.TrainingRuntime{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-runtime", Namespace: metav1.NamespaceDefault},
+					Spec: trainer.TrainingRuntimeSpec{
+						MLPolicy:       &trainer.MLPolicy{NumNodes: ptr.To[int32](1)},
+						PodGroupPolicy: policy.DeepCopy(),
+						Template: trainer.JobSetTemplateSpec{Spec: jobsetv1alpha2.JobSetSpec{ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{{
+							Name: constants.Node, Replicas: 1,
+							Template: batchv1.JobTemplateSpec{
+								ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer}},
+								Spec: batchv1.JobSpec{
+									Parallelism: ptr.To[int32](1), Completions: ptr.To[int32](1),
+									Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+										RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{node},
+									}},
+								},
+							},
+						}}}},
+					},
+				}
+				builder := testingutil.NewClientBuilder().WithObjects(rt, testingutil.MakeWebhookCertSecret("test-ca"))
+				c := builder.Build()
+				trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(builder), testingutil.DefaultTestConfiguration())
+				if err != nil {
+					t.Fatal(err)
+				}
+				objs, err := trainingRuntime.NewObjects(ctx, tj)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resultObjs, err := testingutil.ToObject(c.Scheme(), objs...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var gotResources corev1.ResourceList
+				var gotMembers int32
+				var gotJobSet *jobsetv1alpha2.JobSet
+				for _, obj := range resultObjs {
+					switch obj := obj.(type) {
+					case *schedulerpluginsv1alpha1.PodGroup:
+						gotResources, gotMembers = obj.Spec.MinResources, obj.Spec.MinMember
+					case *volcanov1beta1.PodGroup:
+						gotResources, gotMembers = ptr.Deref(obj.Spec.MinResources, nil), obj.Spec.MinMember
+					case *jobsetv1alpha2.JobSet:
+						gotJobSet = obj
+					}
+				}
+				if gotMembers != 2 {
+					t.Errorf("PodGroup minMember = %d, want 2", gotMembers)
+				}
+				if diff := cmp.Diff(wantResources, gotResources); diff != "" {
+					t.Errorf("Unexpected PodGroup minResources (-want,+got):\n%s", diff)
+				}
+				if gotJobSet == nil || len(gotJobSet.Spec.ReplicatedJobs) != 1 {
+					t.Fatalf("Expected a JobSet with one replicated job, got %v", gotJobSet)
+				}
+				containers := gotJobSet.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.Containers
+				if len(containers) != 1 {
+					t.Fatalf("Expected one trainer container, got %d", len(containers))
+				}
+				// Default requests only for accounting, not in the generated JobSet template.
+				if diff := cmp.Diff(corev1.ResourceRequirements{Limits: limits}, containers[0].Resources, cmpopts.EquateEmpty()); diff != "" {
+					t.Errorf("Unexpected JobSet container resources (-want,+got):\n%s", diff)
+				}
+			})
+		}
 	}
 }
 
