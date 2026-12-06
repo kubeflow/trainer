@@ -1,0 +1,341 @@
+# Copyright 2026 The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Default values for trainer.
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+# -- String to partially override release name.
+nameOverride: ""
+
+# -- String to fully override release name.
+fullnameOverride: ""
+
+crds:
+  # -- Whether to install the Trainer CRDs (TrainJob, TrainingRuntime, ClusterTrainingRuntime) with the chart.
+  # Set to `false` if you manage the CRDs outside of the chart (for example, applying them separately).
+  # This replaces Helm's built-in `--skip-crds` flag, which no longer applies now that the CRDs are chart templates.
+  enabled: true
+  # -- Keep the CRDs on `helm uninstall` via the `helm.sh/resource-policy: keep` annotation.
+  # Deleting a CRD deletes every TrainJob, TrainingRuntime, ClusterTrainingRuntime and OptimizationJob
+  # in the cluster, so this is on by default; set to `false` to remove the CRDs with the release.
+  keep: true
+
+jobset:
+  # -- Whether to install jobset as a dependency managed by trainer.
+  # This must be set to `false` if jobset controller/webhook has already been installed into the cluster.
+  install: true
+  # -- String to fully override jobset release name.
+  fullnameOverride: jobset
+
+# -- Common labels to add to the resources.
+commonLabels: {}
+
+image:
+  # -- Image registry.
+  registry: ghcr.io
+  # -- Image repository.
+  repository: kubeflow/trainer/trainer-controller-manager
+  # -- Image tag. Defaults to the chart version formatted for the appropriate image tag.
+  tag: ""
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+  # -- Image pull secrets for private image registry.
+  pullSecrets: []
+  # - name: <secret-name>
+
+manager:
+  # -- Number of replicas of manager.
+  replicas: 1
+
+  # -- Selector labels for the manager Deployment and pods.
+  # These labels are used for both `spec.selector.matchLabels` and `spec.template.metadata.labels`.
+  # NOTE: Deployment selectors are immutable once created.
+  selectorLabels: {}
+    # key1: value1
+    # key2: value2
+
+  # -- Pod annotations applied to manager pods.
+  podAnnotations: {}
+    # key1: value1
+    # key2: value2
+
+  # -- Extra labels for manager resources (including the Deployment and pods).
+  labels: {}
+    # key1: value1
+    # key2: value2
+
+  # -- Volumes for manager pods.
+  volumes: []
+
+  # -- Node selector for manager pods.
+  nodeSelector: {}
+
+  # -- Affinity for manager pods. See the chart README for a recommended anti-affinity when running multiple replicas.
+  affinity: {}
+
+  # -- Topology spread constraints for manager pods. Empty by default (no behavior change).
+  # See the chart README for an example.
+  topologySpreadConstraints: []
+
+  # -- List of node taints to tolerate for manager pods.
+  tolerations: []
+
+  # -- Priority class name for manager pods. Empty by default: no PriorityClass is created by
+  # this chart, so the named class must already exist in the cluster.
+  priorityClassName: ""
+
+  # -- Environment variables for manager containers.
+  env: []
+
+  # -- Environment variable sources for manager containers.
+  envFrom: []
+
+  # -- Volume mounts for manager containers.
+  volumeMounts: []
+
+  # -- Pod resource requests and limits for manager containers.
+  resources: {}
+    # limits:
+    #   cpu: 100m
+    #   memory: 300Mi
+    # requests:
+    #   cpu: 100m
+    #   memory: 300Mi
+
+  # -- Security context for manager containers.
+  securityContext:
+    allowPrivilegeEscalation: false
+    runAsNonRoot: true
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+
+  # -- Controller manager configuration.
+  # This configuration is used to generate the ConfigMap for the controller manager.
+  config:
+    health:
+      healthProbeBindAddress: ":8081"
+      readinessEndpointName: "readyz"
+      livenessEndpointName: "healthz"
+    metrics:
+      bindAddress: ":8443"
+      secureServing: true
+      auth:
+        # -- Whether to require Kubernetes RBAC authentication for /metrics.
+        enabled: false
+    webhook:
+      port: 9443
+      host: ""
+    leaderElection:
+      leaderElect: true
+      resourceName: "trainer.kubeflow.org"
+      resourceNamespace: ""
+      leaseDuration: "15s"
+      renewDeadline: "10s"
+      retryPeriod: "2s"
+    controller:
+      groupKindConcurrency:
+        trainJob: 5
+        trainingRuntime: 1
+        clusterTrainingRuntime: 1
+    certManagement:
+      # -- Enable automatic TLS certificate management.
+      enable: true
+      # -- Service name for TLS certificate DNS SAN. Defaults to controller manager service name if empty.
+      serviceName: ""
+      # -- Secret name for storing TLS certificates. Defaults to "kubeflow-trainer-webhook-cert" if empty.
+      secretName: ""
+    clientConnection:
+      # -- QPS rate limit for the manager's Kubernetes API client. Accepts fractional values (e.g. 0.5).
+      qps: 50
+      # -- Burst rate limit for the manager's Kubernetes API client
+      burst: 100
+    statusServer:
+      # -- Port that the TrainJob status server serves on.
+      port: 10443
+      # -- QPS rate limit for the TrainJob status server API client, used for both token reviews and status updates
+      qps: 5
+      # -- Burst rate limit for the TrainJob status server API client, used for both token reviews and status updates
+      burst: 10
+    featureGates: {}
+
+  # -- PodDisruptionBudget for manager pods. Disabled by default (no behavior change).
+  # Use it with `manager.replicas` of 2 or more, since a PDB on a single replica blocks node drains.
+  podDisruptionBudget:
+    # -- Whether to create a PodDisruptionBudget for manager pods.
+    enabled: false
+    # -- Minimum number of manager pods that must remain available during a voluntary disruption.
+    minAvailable: 1
+
+prometheus:
+  # -- Whether to create a Prometheus Operator ServiceMonitor.
+  enabled: false
+  # -- Additional labels for selecting this ServiceMonitor from Prometheus.
+  labels: {}
+  # -- Secret-based authorization for authenticated metrics scraping.
+  # Required when metrics authentication is enabled. The Secret must be available in the
+  # ServiceMonitor namespace and readable by Prometheus.
+  authorization:
+    credentials:
+      name: ""
+      key: token
+  # -- TLS settings for the ServiceMonitor. Empty values use the Trainer defaults.
+  tlsConfig:
+    ca:
+      secret:
+        name: ""
+        key: ca.crt
+    serverName: ""
+
+webhook:
+  # -- Specifies how unrecognized errors are handled.
+  # Available options are `Ignore` or `Fail`.
+  failurePolicy: Fail
+
+dataCache:
+  # -- Enable/disable data cache support (LWS dependency, ClusterRole).
+  # Set to `true` to install data cache components.
+  enabled: false
+  lws:
+    # Whether to install LeaderWorkerSet as a dependency. Leave it unset to install
+    # LeaderWorkerSet whenever `dataCache.enabled` is `true`; set it to `false` if
+    # LeaderWorkerSet is already installed in the cluster. It must stay unset here:
+    # Helm evaluates only the first condition path that is set, so a default value
+    # would take precedence over `dataCache.enabled`.
+    # install: false
+    # -- String to fully override LeaderWorkerSet release name.
+    fullnameOverride: lws
+  cacheImage:
+    # -- Data cache image registry
+    registry: ghcr.io
+    # -- Data cache image repository
+    repository: kubeflow/trainer/data-cache
+    # -- Data cache image tag. Defaults to chart version if empty.
+    tag: ""
+  runtimes:
+    # -- PyTorch distributed training with data cache support
+    torchDistributedWithCache:
+      # -- Enable deployment of torch-distributed-with-cache runtime
+      enabled: false
+
+# -- ClusterTrainingRuntimes configuration
+# These are optional runtime templates that can be deployed with the Helm chart.
+# Each runtime provides a blueprint for different ML frameworks and configurations.
+runtimes:
+  # -- Enable all default runtimes (torch, deepspeed, mlx, jax, torchtune) when set to true.
+  # Individual runtime settings will be ignored if this is enabled.
+  defaultEnabled: false
+
+  # -- Common labels applied to every built-in runtime.
+  # The built-in ClusterTrainingRuntime are validated ahead of time.
+  commonLabels:
+    trainer.kubeflow.org/webhook-validation: disabled
+
+  # -- Configuration for the runtimes installer.
+  # The built-in runtimes are applied by a post-install/post-upgrade Helm hook Job
+  # so that the ClusterTrainingRuntime CRD is registered before the runtimes are created.
+  # The same Job re-applies (server-side) the runtimes on `helm upgrade`.
+  installer:
+    image:
+      # -- Installer image registry. The image only needs a shell and a package
+      # manager; `kubectl` is installed by the Job at runtime.
+      registry: docker.io
+      # -- Installer image repository.
+      repository: alpine
+      # -- Installer image tag.
+      tag: "3.21"
+    # -- Image pull secrets for the installer Job.
+    imagePullSecrets: []
+    # -- Pod resource requests and limits for the installer Job.
+    resources: {}
+    # -- Node selector for the installer Job pods.
+    nodeSelector: {}
+    # -- Affinity for the installer Job pods.
+    affinity: {}
+    # -- Tolerations for the installer Job pods.
+    tolerations: []
+
+  # -- PyTorch distributed training runtime (no custom images required)
+  torchDistributed:
+    # -- Enable deployment of torch-distributed runtime
+    enabled: false
+
+  # -- DeepSpeed distributed training runtime
+  deepspeedDistributed:
+    # -- Enable deployment of deepspeed-distributed runtime
+    enabled: false
+    image:
+      # -- DeepSpeed runtime image registry
+      registry: ghcr.io
+      # -- DeepSpeed runtime image repository
+      repository: kubeflow/trainer/deepspeed-runtime
+      # -- DeepSpeed runtime image tag. Defaults to chart version if empty.
+      tag: ""
+
+  # -- MLX distributed training runtime
+  mlxDistributed:
+    # -- Enable deployment of mlx-distributed runtime
+    enabled: false
+    image:
+      # -- MLX runtime image registry
+      registry: ghcr.io
+      # -- MLX runtime image repository
+      repository: kubeflow/trainer/mlx-runtime
+      # -- MLX runtime image tag. Defaults to chart version if empty.
+      tag: ""
+
+  # -- JAX distributed training runtime (no custom images required)
+  jaxDistributed:
+    # -- Enable deployment of jax-distributed runtime
+    enabled: false
+
+  # -- XGBoost distributed training runtime
+  xgboostDistributed:
+    # -- Enable deployment of xgboost-distributed runtime
+    enabled: false
+    image:
+      # -- XGBoost runtime image registry
+      registry: ghcr.io
+      # -- XGBoost runtime image repository
+      repository: kubeflow/trainer/xgboost-runtime
+      # -- XGBoost runtime image tag. Defaults to chart version if empty.
+      tag: ""
+
+  # -- TorchTune distributed training runtime
+  torchtuneDistributed:
+    image:
+      # -- TorchTune runtime image registry
+      registry: ghcr.io
+      # -- TorchTune runtime image repository
+      repository: kubeflow/trainer/torchtune-trainer
+      # -- TorchTune runtime image tag. Defaults to chart version if empty.
+      tag: ""
+
+    # -- Llama 3.2 1B model configuration
+    llama3_2_1B:
+      # -- Enable deployment of Llama 3.2 1B runtime
+      enabled: false
+
+    # -- Llama 3.2 3B model configuration
+    llama3_2_3B:
+      # -- Enable deployment of Llama 3.2 3B runtime
+      enabled: false
+
+    # -- Qwen 2.5 1.5B model configuration
+    qwen2_5_1_5B:
+      # -- Enable deployment of Qwen 2.5 1.5B runtime
+      enabled: false

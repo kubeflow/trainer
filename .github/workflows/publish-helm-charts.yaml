@@ -1,0 +1,67 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Publish Helm Charts
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: git ref (tag) to check out and publish the chart from
+        required: false
+        type: string
+        default: ""
+
+env:
+  CHART_PATH: charts/kubeflow-trainer
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Checkout to the release tag when called from the release workflow.
+          ref: ${{ inputs.ref }}
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, package, and push Helm chart
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* || -n "${{ inputs.ref }}" ]]; then
+            VERSION=$(grep '^version:' ${{ env.CHART_PATH }}/Chart.yaml | awk '{print $2}')
+          else
+            VERSION="0.0.0-sha-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "Chart version set to: ${VERSION}"
+
+          helm dependency build ${{ env.CHART_PATH }}
+          helm package ${{ env.CHART_PATH }} --version ${VERSION}
+          helm push kubeflow-trainer-${VERSION}.tgz oci://ghcr.io/kubeflow/charts
