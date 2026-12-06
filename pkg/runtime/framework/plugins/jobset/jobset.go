@@ -676,19 +676,10 @@ func keepExistingReplicatedJobs(spec *jobsetv1alpha2ac.JobSetSpecApplyConfigurat
 		if pod.Spec == nil {
 			pod.Spec = corev1ac.PodSpec()
 		}
-		if want.ObjectMetaApplyConfiguration != nil {
-			pod.Labels = want.Labels
-			pod.Annotations = want.Annotations
-		} else {
-			pod.Labels, pod.Annotations = nil, nil
-		}
-		if want.Spec != nil {
-			pod.Spec.NodeSelector = want.Spec.NodeSelector
-			pod.Spec.Tolerations = want.Spec.Tolerations
-			pod.Spec.SchedulingGates = want.Spec.SchedulingGates
-		} else {
-			pod.Spec.NodeSelector, pod.Spec.Tolerations, pod.Spec.SchedulingGates = nil, nil, nil
-		}
+		wantMeta := ptr.Deref(want.ObjectMetaApplyConfiguration, metav1ac.ObjectMetaApplyConfiguration{})
+		wantSpec := ptr.Deref(want.Spec, corev1ac.PodSpecApplyConfiguration{})
+		pod.Labels, pod.Annotations = wantMeta.Labels, wantMeta.Annotations
+		pod.Spec.NodeSelector, pod.Spec.Tolerations, pod.Spec.SchedulingGates = wantSpec.NodeSelector, wantSpec.Tolerations, wantSpec.SchedulingGates
 	}
 	spec.ReplicatedJobs = existing
 	return nil
