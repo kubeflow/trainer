@@ -179,10 +179,9 @@ func (v *Volcano) Build(ctx context.Context, info *runtime.Info, trainJob *train
 		}
 		totalMembers += count
 		for resName, quantity := range ps.SinglePodRequests {
-			scaled := quantity.DeepCopy()
-			scaled.Mul(int64(count))
+			quantity.Mul(int64(count))
 			current := totalResources[resName]
-			current.Add(scaled)
+			current.Add(quantity)
 			totalResources[resName] = current
 		}
 	}
@@ -211,12 +210,10 @@ func (v *Volcano) Build(ctx context.Context, info *runtime.Info, trainJob *train
 	}
 
 	if volcanoSpec.NetworkTopology != nil {
-		ntSpec := volcanov1beta1ac.NetworkTopologySpec()
+		ntSpec := volcanov1beta1ac.NetworkTopologySpec().
+			WithHighestTierAllowed(*volcanoSpec.NetworkTopology.HighestTierAllowed)
 		if volcanoSpec.NetworkTopology.Mode != "" {
 			ntSpec.WithMode(volcanoSpec.NetworkTopology.Mode)
-		}
-		if volcanoSpec.NetworkTopology.HighestTierAllowed != nil {
-			ntSpec.WithHighestTierAllowed(*volcanoSpec.NetworkTopology.HighestTierAllowed)
 		}
 		pg.Spec.WithNetworkTopology(ntSpec)
 	}

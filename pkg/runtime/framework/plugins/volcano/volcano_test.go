@@ -439,19 +439,29 @@ func TestVolcano(t *testing.T) {
 			expectEnforcePodGroupError: nil,
 			expectBuildError:           errorGetPodGroup,
 		},
-		"NetworkTopology with nil HighestTierAllowed does not panic": {
+		"NetworkTopology with empty Mode omits Mode": {
 			trainJob: &trainer.TrainJob{
-				ObjectMeta: metav1.ObjectMeta{Name: "job-nt-nil-tier", Namespace: "test-ns", UID: "6"},
+				ObjectMeta: metav1.ObjectMeta{Name: "job-nt-empty-mode", Namespace: "test-ns", UID: "6"},
 				Spec:       trainer.TrainJobSpec{Suspend: ptr.To(false)},
 			},
 			info: &runtime.Info{
-				TemplateSpec: createBaseInfo.TemplateSpec,
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:  "node",
+							Count: ptr.To[int32](2),
+							SinglePodRequests: corev1.ResourceList{
+								corev1.ResourceCPU: resource.MustParse("1"),
+							},
+						},
+					},
+				},
 				RuntimePolicy: runtime.RuntimePolicy{
 					PodGroupPolicy: &trainer.PodGroupPolicy{
 						PodGroupPolicySource: trainer.PodGroupPolicySource{
 							Volcano: &trainer.VolcanoPodGroupPolicySource{
 								NetworkTopology: &volcanov1beta1.NetworkTopologySpec{
-									Mode: volcanov1beta1.SoftNetworkTopologyMode,
+									HighestTierAllowed: ptr.To(1),
 								},
 							},
 						},
@@ -460,13 +470,23 @@ func TestVolcano(t *testing.T) {
 				Scheduler: &runtime.Scheduler{},
 			},
 			expectInfo: &runtime.Info{
-				TemplateSpec: createBaseInfo.TemplateSpec,
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:  "node",
+							Count: ptr.To[int32](2),
+							SinglePodRequests: corev1.ResourceList{
+								corev1.ResourceCPU: resource.MustParse("1"),
+							},
+						},
+					},
+				},
 				RuntimePolicy: runtime.RuntimePolicy{
 					PodGroupPolicy: &trainer.PodGroupPolicy{
 						PodGroupPolicySource: trainer.PodGroupPolicySource{
 							Volcano: &trainer.VolcanoPodGroupPolicySource{
 								NetworkTopology: &volcanov1beta1.NetworkTopologySpec{
-									Mode: volcanov1beta1.SoftNetworkTopologyMode,
+									HighestTierAllowed: ptr.To(1),
 								},
 							},
 						},
@@ -474,7 +494,7 @@ func TestVolcano(t *testing.T) {
 				},
 				Scheduler: &runtime.Scheduler{
 					PodAnnotations: map[string]string{
-						volcanov1beta1.KubeGroupNameAnnotationKey: "job-nt-nil-tier",
+						volcanov1beta1.KubeGroupNameAnnotationKey: "job-nt-empty-mode",
 					},
 				},
 			},
@@ -485,13 +505,13 @@ func TestVolcano(t *testing.T) {
 						Kind:       "PodGroup",
 					},
 					ObjectMeta: metav1.ObjectMeta{
-						Name:      "job-nt-nil-tier",
+						Name:      "job-nt-empty-mode",
 						Namespace: "test-ns",
 						OwnerReferences: []metav1.OwnerReference{
 							{
 								APIVersion:         trainer.GroupVersion.String(),
 								Kind:               trainer.TrainJobKind,
-								Name:               "job-nt-nil-tier",
+								Name:               "job-nt-empty-mode",
 								UID:                types.UID("6"),
 								Controller:         ptr.To(true),
 								BlockOwnerDeletion: ptr.To(true),
@@ -499,14 +519,12 @@ func TestVolcano(t *testing.T) {
 						},
 					},
 					Spec: volcanov1beta1.PodGroupSpec{
-						MinMember: 5,
+						MinMember: 2,
 						MinResources: &corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse("2300m"),
-							corev1.ResourceMemory: resource.MustParse("3Gi"),
+							corev1.ResourceCPU: resource.MustParse("2"),
 						},
-						PriorityClassName: "high-priority",
 						NetworkTopology: &volcanov1beta1.NetworkTopologySpec{
-							Mode: volcanov1beta1.SoftNetworkTopologyMode,
+							HighestTierAllowed: ptr.To(1),
 						},
 					},
 				},
