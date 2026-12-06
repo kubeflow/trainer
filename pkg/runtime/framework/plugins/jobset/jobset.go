@@ -18,6 +18,7 @@ package jobset
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -629,7 +630,68 @@ func (j *JobSet) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 			WithController(true).
 			WithBlockOwnerDeletion(true))
 
+	if oldJobSet != nil {
+		if err := keepExistingReplicatedJobs(jobSet.Spec, oldJobSet); err != nil {
+			return nil, err
+		}
+	}
+
 	return []apiruntime.ApplyConfiguration{jobSet}, nil
+}
+
+// keepExistingReplicatedJobs replaces the desired replicatedJobs with the ones
+// the existing JobSet was created with, keeping only the pod template fields
+// that JobSet allows to change while suspended. Without this, any change in how
+// Trainer generates the pod template (for example new env vars after an
+// upgrade) is rejected as an immutable field change and the TrainJob cannot
+// resume. Sending the existing values, rather than omitting them, keeps the
+// server-side apply from deleting fields that Trainer owns.
+func keepExistingReplicatedJobs(spec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, oldJobSet *jobsetv1alpha2.JobSet) error {
+	if spec == nil {
+		return nil
+	}
+	raw, err := json.Marshal(oldJobSet.Spec.ReplicatedJobs)
+	if err != nil {
+		return err
+	}
+	var existing []jobsetv1alpha2ac.ReplicatedJobApplyConfiguration
+	if err := json.Unmarshal(raw, &existing); err != nil {
+		return err
+	}
+	desired := make(map[string]*corev1ac.PodTemplateSpecApplyConfiguration, len(spec.ReplicatedJobs))
+	for _, rJob := range spec.ReplicatedJobs {
+		if rJob.Name != nil && rJob.Template != nil && rJob.Template.Spec != nil {
+			desired[*rJob.Name] = rJob.Template.Spec.Template
+		}
+	}
+	for i := range existing {
+		want := desired[ptr.Deref(existing[i].Name, "")]
+		if want == nil || existing[i].Template == nil || existing[i].Template.Spec == nil || existing[i].Template.Spec.Template == nil {
+			continue
+		}
+		pod := existing[i].Template.Spec.Template
+		if pod.ObjectMetaApplyConfiguration == nil {
+			pod.ObjectMetaApplyConfiguration = &metav1ac.ObjectMetaApplyConfiguration{}
+		}
+		if pod.Spec == nil {
+			pod.Spec = corev1ac.PodSpec()
+		}
+		if want.ObjectMetaApplyConfiguration != nil {
+			pod.Labels = want.Labels
+			pod.Annotations = want.Annotations
+		} else {
+			pod.Labels, pod.Annotations = nil, nil
+		}
+		if want.Spec != nil {
+			pod.Spec.NodeSelector = want.Spec.NodeSelector
+			pod.Spec.Tolerations = want.Spec.Tolerations
+			pod.Spec.SchedulingGates = want.Spec.SchedulingGates
+		} else {
+			pod.Spec.NodeSelector, pod.Spec.Tolerations, pod.Spec.SchedulingGates = nil, nil, nil
+		}
+	}
+	spec.ReplicatedJobs = existing
+	return nil
 }
 
 func (j *JobSet) Status(ctx context.Context, trainJob *trainer.TrainJob) (*trainer.TrainJobStatus, error) {
