@@ -407,12 +407,94 @@ def test_download_dataset_stops_when_train_job_lookup_fails():
         mock_core_v1.create_namespaced_service.assert_not_called()
 
 
-def test_download_dataset_leaderworkerset_already_exists():
-    """LeaderWorkerSet creation should be idempotent when it already exists."""
+def _build_lws_spec(
+    train_job_name: str,
+    schema_name: str = "test_schema",
+    table_name: str = "test_table",
+    cluster_size: int = 3,
+    extra_defaults: bool = False,
+) -> dict:
+    """Build a LeaderWorkerSet spec matching CacheInitializer defaults."""
+    env = [
+        {"name": "METADATA_LOC", "value": "s3://test-bucket/metadata"},
+        {"name": "TABLE_NAME", "value": table_name},
+        {"name": "SCHEMA_NAME", "value": schema_name},
+    ]
+    ports = [
+        {"containerPort": 50051, "name": "grpc"},
+        {"containerPort": 8080, "name": "health"},
+    ]
+    probe = {
+        "httpGet": {"path": "/ready", "port": 8080},
+        "initialDelaySeconds": 5,
+        "periodSeconds": 10,
+        "timeoutSeconds": 5,
+        "failureThreshold": 3,
+    }
+    head_container = {
+        "name": "head",
+        "image": "test-image:latest",
+        "command": ["head"],
+        "args": ["0.0.0.0", "50051"],
+        "resources": {
+            "limits": {"cpu": "1", "memory": "1Gi"},
+            "requests": {"cpu": "1", "memory": "1Gi"},
+        },
+        "env": env,
+        "ports": ports,
+        "readinessProbe": probe,
+    }
+    worker_container = {
+        "name": "worker",
+        "image": "test-image:latest",
+        "command": ["worker"],
+        "args": ["0.0.0.0", "50051"],
+        "resources": {
+            "limits": {"cpu": "2", "memory": "2Gi"},
+            "requests": {"cpu": "2", "memory": "2Gi"},
+        },
+        "env": env,
+        "ports": ports,
+        "readinessProbe": probe,
+    }
+    if extra_defaults:
+        head_container["imagePullPolicy"] = "IfNotPresent"
+        worker_container["imagePullPolicy"] = "IfNotPresent"
+
+    spec = {
+        "replicas": 1,
+        "leaderWorkerTemplate": {
+            "size": cluster_size,
+            "leaderTemplate": {
+                "metadata": {"labels": {"app": f"{train_job_name}-cache-head"}},
+                "spec": {
+                    "serviceAccountName": f"{train_job_name}-cache",
+                    "containers": [head_container],
+                },
+            },
+            "workerTemplate": {
+                "spec": {
+                    "serviceAccountName": f"{train_job_name}-cache",
+                    "containers": [worker_container],
+                },
+            },
+        },
+    }
+    if extra_defaults:
+        spec["rolloutStrategy"] = {"type": "RollingUpdate"}
+    return spec
+
+
+def _run_download_with_lws_create_exception(
+    train_job_name: str,
+    create_exception: ApiException,
+    get_responses: list | dict,
+):
+    """Run CacheInitializer.download_dataset with mocked K8s clients."""
     cache_initializer_instance = CacheInitializer()
     config = {
         "storage_uri": "cache://test_schema/test_table",
-        "train_job_name": "idempotent-job",
+        "train_job_name": train_job_name,
         "cache_image": "test-image:latest",
         "iam_role": "arn:aws:iam::123456789012:role/test-role",
         "metadata_loc": "s3://test-bucket/metadata",
@@ -432,64 +514,118 @@ def test_download_dataset_leaderworkerset_already_exists():
         mock_client.ApiClient.return_value = mock_api_client
         mock_client.CoreV1Api.return_value = mock_core_v1
         mock_client.CustomObjectsApi.return_value = mock_custom_api
-        mock_custom_api.create_namespaced_custom_object.side_effect = ApiException(
-            status=409, reason="AlreadyExists"
-        )
-        mock_custom_api.get_namespaced_custom_object.side_effect = [
+        mock_custom_api.create_namespaced_custom_object.side_effect = create_exception
+        if isinstance(get_responses, list):
+            mock_custom_api.get_namespaced_custom_object.side_effect = get_responses
+        else:
+            mock_custom_api.get_namespaced_custom_object.return_value = get_responses
+
+        cache_initializer_instance.download_dataset()
+        return mock_core_v1, mock_custom_api
+
+
+def test_download_dataset_leaderworkerset_already_exists():
+    """LeaderWorkerSet 409 succeeds when owner UID and spec match (ignoring defaults)."""
+    mock_core_v1, mock_custom_api = _run_download_with_lws_create_exception(
+        train_job_name="idempotent-job",
+        create_exception=ApiException(status=409, reason="AlreadyExists"),
+        get_responses=[
             {
                 "apiVersion": "trainer.kubeflow.org/v1alpha1",
                 "kind": "TrainJob",
                 "metadata": {"name": "idempotent-job", "uid": "test-uid"},
             },
+            {
+                "metadata": {
+                    "name": "idempotent-job-cache",
+                    "ownerReferences": [{"uid": "test-uid"}],
+                },
+                "spec": _build_lws_spec("idempotent-job", extra_defaults=True),
+            },
             {"status": {"conditions": [{"type": "Available", "status": "True"}]}},
-        ]
+        ],
+    )
 
-        cache_initializer_instance.download_dataset()
+    mock_core_v1.create_namespaced_service_account.assert_called_once()
+    mock_custom_api.create_namespaced_custom_object.assert_called_once()
+    assert mock_custom_api.get_namespaced_custom_object.call_count == 3
+    mock_core_v1.create_namespaced_service.assert_called_once()
+    mock_core_v1.delete_namespaced_service_account.assert_not_called()
 
-        mock_core_v1.create_namespaced_service_account.assert_called_once()
-        mock_custom_api.create_namespaced_custom_object.assert_called_once()
-        mock_core_v1.create_namespaced_service.assert_called_once()
-        mock_core_v1.delete_namespaced_service_account.assert_not_called()
+
+def test_download_dataset_leaderworkerset_different_owner_fails():
+    """LeaderWorkerSet 409 owned by a different TrainJob UID must not complete."""
+    mock_core_v1, mock_custom_api = _run_download_with_lws_create_exception(
+        train_job_name="recreated-job",
+        create_exception=ApiException(status=409, reason="AlreadyExists"),
+        get_responses=[
+            {
+                "apiVersion": "trainer.kubeflow.org/v1alpha1",
+                "kind": "TrainJob",
+                "metadata": {"name": "recreated-job", "uid": "new-uid"},
+            },
+            {
+                "metadata": {
+                    "name": "recreated-job-cache",
+                    "ownerReferences": [{"uid": "old-uid"}],
+                },
+                "spec": _build_lws_spec("recreated-job"),
+            },
+        ],
+    )
+
+    mock_core_v1.create_namespaced_service_account.assert_called_once()
+    assert mock_custom_api.get_namespaced_custom_object.call_count == 2
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
+        name="recreated-job-cache", namespace="test-namespace"
+    )
+
+
+def test_download_dataset_leaderworkerset_mismatched_spec_fails():
+    """LeaderWorkerSet 409 with a different spec must not complete."""
+    mock_core_v1, mock_custom_api = _run_download_with_lws_create_exception(
+        train_job_name="changed-spec-job",
+        create_exception=ApiException(status=409, reason="AlreadyExists"),
+        get_responses=[
+            {
+                "apiVersion": "trainer.kubeflow.org/v1alpha1",
+                "kind": "TrainJob",
+                "metadata": {"name": "changed-spec-job", "uid": "same-uid"},
+            },
+            {
+                "metadata": {
+                    "name": "changed-spec-job-cache",
+                    "ownerReferences": [{"uid": "same-uid"}],
+                },
+                "spec": _build_lws_spec("changed-spec-job", table_name="old_table"),
+            },
+        ],
+    )
+
+    mock_core_v1.create_namespaced_service_account.assert_called_once()
+    assert mock_custom_api.get_namespaced_custom_object.call_count == 2
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
+        name="changed-spec-job-cache", namespace="test-namespace"
+    )
 
 
 def test_download_dataset_leaderworkerset_creation_error_cleans_up():
     """Non-409 LeaderWorkerSet creation errors must fail and clean up ServiceAccount."""
-    cache_initializer_instance = CacheInitializer()
-    config = {
-        "storage_uri": "cache://test_schema/test_table",
-        "train_job_name": "failing-job",
-        "cache_image": "test-image:latest",
-        "iam_role": "arn:aws:iam::123456789012:role/test-role",
-        "metadata_loc": "s3://test-bucket/metadata",
-    }
-
-    with patch.object(utils, "get_config_from_env", return_value=config):
-        cache_initializer_instance.load_config()
-
-    with patch(
-        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
-    ), patch("pkg.initializers.dataset.cache.config"), patch(
-        "pkg.initializers.dataset.cache.client"
-    ) as mock_client:
-        mock_api_client = MagicMock()
-        mock_core_v1 = MagicMock()
-        mock_custom_api = MagicMock()
-        mock_client.ApiClient.return_value = mock_api_client
-        mock_client.CoreV1Api.return_value = mock_core_v1
-        mock_client.CustomObjectsApi.return_value = mock_custom_api
-        mock_custom_api.create_namespaced_custom_object.side_effect = ApiException(
-            status=500, reason="InternalError"
-        )
-        mock_custom_api.get_namespaced_custom_object.return_value = {
+    mock_core_v1, mock_custom_api = _run_download_with_lws_create_exception(
+        train_job_name="failing-job",
+        create_exception=ApiException(status=500, reason="InternalError"),
+        get_responses={
             "apiVersion": "trainer.kubeflow.org/v1alpha1",
             "kind": "TrainJob",
             "metadata": {"name": "failing-job", "uid": "test-uid"},
-        }
+        },
+    )
 
-        cache_initializer_instance.download_dataset()
-
-        mock_core_v1.create_namespaced_service_account.assert_called_once()
-        mock_core_v1.create_namespaced_service.assert_not_called()
-        mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
-            name="failing-job-cache", namespace="test-namespace"
-        )
+    mock_core_v1.create_namespaced_service_account.assert_called_once()
+    assert mock_custom_api.get_namespaced_custom_object.call_count == 1
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
+        name="failing-job-cache", namespace="test-namespace"
+    )
