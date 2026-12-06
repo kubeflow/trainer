@@ -15,6 +15,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from huggingface_hub.utils import filter_repo_objects
 
 import pkg.initializers.utils.utils as utils
 from pkg.initializers.model.huggingface import HuggingFace
@@ -110,7 +111,50 @@ def test_download_model(test_name, test_case):
         mock_download.assert_called_once_with(
             repo_id=test_case["expected_repo_id"],
             local_dir=utils.MODEL_PATH,
-            allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.gguf"],
+            allow_patterns=[
+                "*.json",
+                "*.safetensors",
+                "*.model",
+                "tokenizer.model.*",
+                "*.txt",
+                "*.gguf",
+                "*.jinja",
+            ],
             ignore_patterns=test_case["config"]["ignore_patterns"],
         )
     print("Test execution completed")
+
+
+def test_download_model_keeps_chat_template_and_versioned_tokenizer():
+    """The allow list passed to snapshot_download keeps chat_template.jinja and
+    tokenizer.model.v3, and still drops weights excluded by default."""
+    hf = HuggingFace()
+    hf.config = MagicMock(
+        storage_uri="hf://openai/gpt-oss-20b",
+        access_token=None,
+        ignore_patterns=["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"],
+    )
+    repo_files = [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "tokenizer.model.v3",
+        "chat_template.jinja",
+        "model-00001-of-00002.safetensors",
+        "pytorch_model.bin",
+    ]
+
+    with patch("huggingface_hub.snapshot_download") as mock_download:
+        hf.download_model()
+
+    kwargs = mock_download.call_args.kwargs
+    kept = list(
+        filter_repo_objects(
+            repo_files,
+            allow_patterns=kwargs["allow_patterns"],
+            ignore_patterns=kwargs["ignore_patterns"],
+        )
+    )
+    assert "chat_template.jinja" in kept
+    assert "tokenizer.model.v3" in kept
+    assert "pytorch_model.bin" not in kept
