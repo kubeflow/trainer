@@ -268,14 +268,23 @@ class CacheInitializer(utils.DatasetProvider):
             }
 
             # Create LeaderWorkerSet
-            custom_api.create_namespaced_custom_object(
-                group="leaderworkerset.x-k8s.io",
-                version="v1",
-                namespace=namespace,
-                plural="leaderworkersets",
-                body=lws_body,
-            )
-            logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
+            lws_name = lws_body["metadata"]["name"]
+            try:
+                custom_api.create_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    body=lws_body,
+                )
+                logging.info(f"Created LeaderWorkerSet {lws_name}")
+            except ApiException as e:
+                if e.status == 409:
+                    logging.info(
+                        f"LeaderWorkerSet {lws_name} already exists, skipping creation"
+                    )
+                else:
+                    raise e
 
             # Create Service
             service = client.V1Service(
