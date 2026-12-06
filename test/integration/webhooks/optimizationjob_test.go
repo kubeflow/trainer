@@ -17,6 +17,7 @@ limitations under the License.
 package webhooks
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/onsi/ginkgo/v2"
@@ -286,6 +287,187 @@ var _ = ginkgo.Describe("OptimizationJob Webhook", ginkgo.Ordered, func() {
 					return testingutil.MakeOptimizationJobWrapper(ns.Name, "jobname-").Obj()
 				},
 				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with grid search when numTrials equals combinations",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(
+							makeCategoricalParam("optimizer", "sgd", "adam"),
+							makeCategoricalParam("lr", "0.001", "0.01", "0.1"),
+						).
+						NumTrials(6).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with grid search when numTrials is below combinations",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(
+							makeCategoricalParam("optimizer", "sgd", "adam"),
+							makeCategoricalParam("lr", "0.001", "0.01", "0.1"),
+						).
+						NumTrials(4).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail in creating optimizationJob with grid search when numTrials exceeds combinations",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(
+							makeCategoricalParam("optimizer", "sgd", "adam"),
+							makeCategoricalParam("lr", "0.001", "0.01", "0.1"),
+						).
+						NumTrials(7).
+						Obj()
+				},
+				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with grid search and single-choice parameters when numTrials is 1",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(makeCategoricalParams(2, 1)...).
+						NumTrials(1).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail in creating optimizationJob with grid search and single-choice parameters when numTrials exceeds 1",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(makeCategoricalParams(2, 1)...).
+						NumTrials(2).
+						Obj()
+				},
+				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with grid search and mixed single- and multi-choice parameters within budget",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(
+							makeCategoricalParam("seed_mode", "fixed"),
+							makeCategoricalParam("optimizer", "sgd", "adam"),
+							makeCategoricalParam("precision", "bf16"),
+							makeCategoricalParam("lr", "0.001", "0.01", "0.1"),
+						).
+						NumTrials(6).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail in creating optimizationJob with grid search and mixed single- and multi-choice parameters exceeding budget",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(
+							makeCategoricalParam("seed_mode", "fixed"),
+							makeCategoricalParam("optimizer", "sgd", "adam"),
+							makeCategoricalParam("precision", "bf16"),
+							makeCategoricalParam("lr", "0.001", "0.01", "0.1"),
+						).
+						NumTrials(7).
+						Obj()
+				},
+				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with grid search at 6 multi-choice parameter boundary",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(makeCategoricalParams(6, 2)...).
+						NumTrials(64).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail in creating optimizationJob with grid search exceeding 6 multi-choice parameter combinations",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(makeCategoricalParams(6, 2)...).
+						NumTrials(65).
+						Obj()
+				},
+				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with grid search and 7 multi-choice parameters at max numTrials",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(makeCategoricalParams(7, 2)...).
+						NumTrials(100).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with grid search over max-width 100x100 categorical space",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(makeCategoricalParams(100, 100)...).
+						NumTrials(100).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail in creating optimizationJob with grid search and float uniform parameter",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(trainer.Parameter{
+							Name: "lr",
+							SearchSpace: &trainer.SearchSpace{
+								Uniform: trainer.UniformSpace{
+									Min:  "0.01",
+									Max:  "0.1",
+									Type: trainer.ParameterTypeFloat,
+								},
+							},
+						}).
+						NumTrials(1).
+						Obj()
+				},
+				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should fail in creating optimizationJob with grid search and int uniform parameter",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(trainer.Parameter{
+							Name: "epochs",
+							SearchSpace: &trainer.SearchSpace{
+								Uniform: trainer.UniformSpace{
+									Min:  "1",
+									Max:  "10",
+									Type: trainer.ParameterTypeInt,
+								},
+							},
+						}).
+						NumTrials(1).
+						Obj()
+				},
+				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should fail in creating optimizationJob with grid search and logUniform parameter",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Grid: &trainer.GridAlgorithm{}}).
+						Parameters(trainer.Parameter{
+							Name: "lr",
+							SearchSpace: &trainer.SearchSpace{
+								LogUniform: trainer.LogUniformSpace{
+									Min:  "0.001",
+									Max:  "0.1",
+									Type: trainer.ParameterTypeFloat,
+								},
+							},
+						}).
+						NumTrials(1).
+						Obj()
+				},
+				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed in creating optimizationJob with random search and numTrials exceeding categorical combinations",
+				func() *trainer.OptimizationJob {
+					return testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).
+						SearchAlgorithm(&trainer.SearchAlgorithm{Random: &trainer.RandomAlgorithm{}}).
+						Parameters(makeCategoricalParam("optimizer", "sgd", "adam")).
+						NumTrials(100).
+						Obj()
+				},
+				gomega.Succeed()),
 		)
 	})
 
@@ -356,3 +538,24 @@ var _ = ginkgo.Describe("OptimizationJob Webhook", ginkgo.Ordered, func() {
 		})
 	})
 })
+
+func makeCategoricalParam(name string, choices ...string) trainer.Parameter {
+	return trainer.Parameter{
+		Name: name,
+		SearchSpace: &trainer.SearchSpace{
+			Categorical: trainer.CategoricalSpace{Choices: choices},
+		},
+	}
+}
+
+func makeCategoricalParams(numParams, choicesPerParam int) []trainer.Parameter {
+	params := make([]trainer.Parameter, 0, numParams)
+	for p := range numParams {
+		choices := make([]string, 0, choicesPerParam)
+		for c := range choicesPerParam {
+			choices = append(choices, fmt.Sprintf("p%d_c%d", p, c))
+		}
+		params = append(params, makeCategoricalParam(fmt.Sprintf("param_%d", p), choices...))
+	}
+	return params
+}
