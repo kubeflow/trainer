@@ -56,6 +56,11 @@ spec:
                       volumeMounts:
                         - name: workspace
                           mountPath: /workspace
+                      # The image has no user for UID 1000, so HOME defaults to the unwritable "/".
+                      # Point it at the writable workspace so `pip install --user` and caches work.
+                      env:
+                        - name: HOME
+                          value: /workspace
                   # The default image runs as root and owns /workspace, so the non-root
                   # trainer cannot write there. The emptyDir keeps the working directory
                   # writable without changing the image's configured WORKDIR.

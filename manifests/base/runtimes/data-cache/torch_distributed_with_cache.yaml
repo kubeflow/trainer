@@ -93,6 +93,10 @@ spec:
                       - name: workspace
                         mountPath: /workspace
                     env:
+                      # The image has no user for UID 1000, so HOME defaults to the unwritable "/".
+                      # Point it at the writable workspace so `pip install --user` and caches work.
+                      - name: HOME
+                        value: /workspace
                       - name: TRAIN_JOB_NAME
                         valueFrom:
                           fieldRef:
