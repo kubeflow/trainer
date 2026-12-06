@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
+from kubernetes.utils import parse_quantity
 
 import pkg.initializers.types.types as types
 import pkg.initializers.utils.utils as utils
@@ -65,19 +66,47 @@ def _is_owned_by_train_job(obj: dict, train_job_uid: str) -> bool:
     return any(ref.get("uid") == train_job_uid for ref in owner_refs)
 
 
-def _specs_match(expected, actual) -> bool:
+def _quantities_match(expected, actual) -> bool:
+    """Return True if two Kubernetes resource quantities represent equal values."""
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return False
+    try:
+        return parse_quantity(expected) == parse_quantity(actual)
+    except (ValueError, TypeError):
+        return expected == actual
+
+
+def _specs_match(
+    expected,
+    actual,
+    _in_resources: bool = False,
+    _in_quantities: bool = False,
+) -> bool:
     """Return True if actual contains every expected spec field with matching values.
 
     Extra keys injected by Kubernetes server-side defaulting (such as imagePullPolicy
     or rolloutStrategy) are ignored on dicts, while lists must match in length and
-    element order.
+    element order. Resource values under ``resources.requests`` and
+    ``resources.limits`` are compared by parsed Kubernetes quantity.
     """
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return False
-        return all(
-            k in actual and _specs_match(v, actual[k]) for k, v in expected.items()
-        )
+        for k, v in expected.items():
+            if k not in actual:
+                return False
+            child_in_quantities = _in_quantities or (
+                _in_resources and k in ("requests", "limits")
+            )
+            child_in_resources = k == "resources"
+            if not _specs_match(
+                v,
+                actual[k],
+                _in_resources=child_in_resources,
+                _in_quantities=child_in_quantities,
+            ):
+                return False
+        return True
     if isinstance(expected, list):
         if not isinstance(actual, list) or len(expected) != len(actual):
             return False
@@ -85,6 +114,8 @@ def _specs_match(expected, actual) -> bool:
             _specs_match(exp_item, act_item)
             for exp_item, act_item in zip(expected, actual)
         )
+    if _in_quantities:
+        return _quantities_match(expected, actual)
     if isinstance(expected, bool) or isinstance(actual, bool):
         return type(expected) is type(actual) and expected == actual
     return expected == actual

@@ -412,6 +412,8 @@ def _build_lws_spec(
     schema_name: str = "test_schema",
     table_name: str = "test_table",
     cluster_size: int = 3,
+    head_cpu: str = "1",
+    head_mem: str = "1Gi",
     extra_defaults: bool = False,
 ) -> dict:
     """Build a LeaderWorkerSet spec matching CacheInitializer defaults."""
@@ -437,8 +439,8 @@ def _build_lws_spec(
         "command": ["head"],
         "args": ["0.0.0.0", "50051"],
         "resources": {
-            "limits": {"cpu": "1", "memory": "1Gi"},
-            "requests": {"cpu": "1", "memory": "1Gi"},
+            "limits": {"cpu": head_cpu, "memory": head_mem},
+            "requests": {"cpu": head_cpu, "memory": head_mem},
         },
         "env": env,
         "ports": ports,
@@ -489,6 +491,7 @@ def _run_download_with_lws_create_exception(
     train_job_name: str,
     create_exception: ApiException,
     get_responses: list | dict,
+    config_overrides: dict | None = None,
 ):
     """Run CacheInitializer.download_dataset with mocked K8s clients."""
     cache_initializer_instance = CacheInitializer()
@@ -499,6 +502,8 @@ def _run_download_with_lws_create_exception(
         "iam_role": "arn:aws:iam::123456789012:role/test-role",
         "metadata_loc": "s3://test-bucket/metadata",
     }
+    if config_overrides:
+        config.update(config_overrides)
 
     with patch.object(utils, "get_config_from_env", return_value=config):
         cache_initializer_instance.load_config()
@@ -628,4 +633,91 @@ def test_download_dataset_leaderworkerset_creation_error_cleans_up():
     mock_core_v1.create_namespaced_service.assert_not_called()
     mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
         name="failing-job-cache", namespace="test-namespace"
+    )
+
+
+def test_download_dataset_leaderworkerset_canonical_resources_retry():
+    """Retry succeeds when resources are stored in canonical Kubernetes form."""
+    mock_core_v1, mock_custom_api = _run_download_with_lws_create_exception(
+        train_job_name="canonical-job",
+        create_exception=ApiException(status=409, reason="AlreadyExists"),
+        config_overrides={"head_cpu": "0.5", "head_mem": "1024Mi"},
+        get_responses=[
+            {
+                "apiVersion": "trainer.kubeflow.org/v1alpha1",
+                "kind": "TrainJob",
+                "metadata": {"name": "canonical-job", "uid": "test-uid"},
+            },
+            {
+                "metadata": {
+                    "name": "canonical-job-cache",
+                    "ownerReferences": [{"uid": "test-uid"}],
+                },
+                "spec": _build_lws_spec(
+                    "canonical-job", head_cpu="500m", head_mem="1Gi"
+                ),
+            },
+            {"status": {"conditions": [{"type": "Available", "status": "True"}]}},
+        ],
+    )
+
+    mock_core_v1.create_namespaced_service.assert_called_once()
+    mock_core_v1.delete_namespaced_service_account.assert_not_called()
+
+
+def test_download_dataset_leaderworkerset_different_resources_fails():
+    """Retry fails when resource quantities differ even if format differs."""
+    mock_core_v1, mock_custom_api = _run_download_with_lws_create_exception(
+        train_job_name="diff-res-job",
+        create_exception=ApiException(status=409, reason="AlreadyExists"),
+        config_overrides={"head_cpu": "0.5"},
+        get_responses=[
+            {
+                "apiVersion": "trainer.kubeflow.org/v1alpha1",
+                "kind": "TrainJob",
+                "metadata": {"name": "diff-res-job", "uid": "test-uid"},
+            },
+            {
+                "metadata": {
+                    "name": "diff-res-job-cache",
+                    "ownerReferences": [{"uid": "test-uid"}],
+                },
+                "spec": _build_lws_spec("diff-res-job", head_cpu="1"),
+            },
+        ],
+    )
+
+    assert mock_custom_api.get_namespaced_custom_object.call_count == 2
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
+        name="diff-res-job-cache", namespace="test-namespace"
+    )
+
+
+def test_download_dataset_leaderworkerset_non_resource_quantity_string_stays_strict():
+    """Non-resource strings (e.g. table name '0.5' vs '500m') remain strict."""
+    mock_core_v1, mock_custom_api = _run_download_with_lws_create_exception(
+        train_job_name="strict-str-job",
+        create_exception=ApiException(status=409, reason="AlreadyExists"),
+        config_overrides={"storage_uri": "cache://test_schema/0.5"},
+        get_responses=[
+            {
+                "apiVersion": "trainer.kubeflow.org/v1alpha1",
+                "kind": "TrainJob",
+                "metadata": {"name": "strict-str-job", "uid": "test-uid"},
+            },
+            {
+                "metadata": {
+                    "name": "strict-str-job-cache",
+                    "ownerReferences": [{"uid": "test-uid"}],
+                },
+                "spec": _build_lws_spec("strict-str-job", table_name="500m"),
+            },
+        ],
+    )
+
+    assert mock_custom_api.get_namespaced_custom_object.call_count == 2
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
+        name="strict-str-job-cache", namespace="test-namespace"
     )
