@@ -53,3 +53,15 @@ spec:
                         runAsUser: 1000
                         seccompProfile:
                           type: RuntimeDefault
+                      # The image sets no WORKDIR or HOME, so the non-root node would start
+                      # in "/" with HOME=/, neither writable. Use a writable emptyDir for both.
+                      workingDir: /workspace
+                      env:
+                        - name: HOME
+                          value: /workspace
+                      volumeMounts:
+                        - name: workspace
+                          mountPath: /workspace
+                  volumes:
+                    - name: workspace
+                      emptyDir: {}
