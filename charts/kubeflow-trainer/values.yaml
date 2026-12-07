@@ -129,8 +129,6 @@ manager:
   config:
     health:
       healthProbeBindAddress: ":8081"
-      readinessEndpointName: "readyz"
-      livenessEndpointName: "healthz"
     metrics:
       bindAddress: ":8443"
       secureServing: true

@@ -35,6 +35,9 @@ tests:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "healthProbeBindAddress: :8081"
+      - notMatchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "(readinessEndpointName|livenessEndpointName):"
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "bindAddress: :8443"
@@ -151,3 +154,22 @@ tests:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "FeatOn: true"
+
+  - it: should allow configuring healthProbeBindAddress without endpoint names
+    set:
+      manager.config.health.healthProbeBindAddress: ":9090"
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "healthProbeBindAddress: :9090"
+      - notMatchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "(readinessEndpointName|livenessEndpointName):"
+
+  - it: should allow disabling health probes via healthProbeBindAddress
+    set:
+      manager.config.health.healthProbeBindAddress: "0"
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "healthProbeBindAddress: \"?0\"?"

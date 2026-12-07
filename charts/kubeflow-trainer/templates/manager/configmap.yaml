@@ -32,8 +32,6 @@ data:
     # Health configuration
     health:
       healthProbeBindAddress: {{ .Values.manager.config.health.healthProbeBindAddress | default ":8081" }}
-      readinessEndpointName: {{ .Values.manager.config.health.readinessEndpointName | default "readyz" }}
-      livenessEndpointName: {{ .Values.manager.config.health.livenessEndpointName | default "healthz" }}
 
     # Metrics configuration
     metrics:
