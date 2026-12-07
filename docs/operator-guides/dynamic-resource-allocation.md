@@ -148,8 +148,9 @@ The Trainer admission webhook rejects TrainJobs with dangling references.
   on top of the patched list.
 - `spec.trainer.resourcesPerNode` still controls the requests and limits of the `node`
   container, and `spec.trainer.resourceClaimsPerNode` adds to its claims.
-- Once set, `runtimePatches[].…resourceClaims` is immutable (CEL-enforced); other
-  `runtimePatches` changes are still allowed while the TrainJob is suspended.
+- Once set, `runtimePatches[].…resourceClaims` is immutable (CEL-enforced). See
+  [Mutability Constraints](runtime-patches#mutability-constraints) for the fields that can change
+  after the TrainJob is created.
 
 ## Next steps
 

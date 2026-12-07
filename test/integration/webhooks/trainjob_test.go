@@ -1147,8 +1147,8 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 		)
 	})
 
-	ginkgo.When("Updating runtimePatches of a suspended TrainJob whose JobSet exists", func() {
-		ginkgo.It("Should reject locked JobSet fields and accept mutable Pod fields", func() {
+	ginkgo.When("Updating runtimePatches of a suspended TrainJob", func() {
+		ginkgo.It("Should reject fields JobSet locks and accept mutable Pod fields", func() {
 			nodePatch := func(manager string, podSpec trainer.PodSpecPatch) trainer.RuntimePatch {
 				return trainer.RuntimePatch{
 					Manager: manager,
@@ -1162,12 +1162,11 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 					}},
 				}
 			}
-			trainJob := testingutil.MakeTrainJobWrapper(ns.Name, "existing-jobset").
+			trainJob := testingutil.MakeTrainJobWrapper(ns.Name, "locked-runtimepatches").
 				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
 				Suspend(true).
 				Obj()
 			gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
-			gomega.Expect(k8sClient.Create(ctx, testingutil.MakeJobSetWrapper(ns.Name, trainJob.Name).Obj())).Should(gomega.Succeed())
 
 			ginkgo.By("Adding a runtimePatches entry that sets container resources")
 			gomega.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), trainJob)).Should(gomega.Succeed())

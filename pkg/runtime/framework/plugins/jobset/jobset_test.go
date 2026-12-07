@@ -1988,7 +1988,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2014,7 +2014,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -2069,7 +2069,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2095,7 +2095,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -2149,7 +2149,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2229,7 +2229,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2255,7 +2255,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -2383,47 +2383,59 @@ func TestValidate(t *testing.T) {
 			},
 			wantError: nil,
 		},
-		"forbid changing a locked runtimePatches field when trainJob is suspended and jobSet exists": {
+		"forbid changing a locked runtimePatches field on update": {
 			info:   nodeOnlyInfo(),
 			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")})),
 			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-updated")})),
-			jobSet: inactiveJobSet(),
 			wantError: field.ErrorList{
 				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
 			},
 		},
-		"forbid a new runtimePatches entry that sets container resources when jobSet exists": {
+		"forbid a new runtimePatches entry that sets container resources on update": {
 			info:   nodeOnlyInfo(),
 			oldObj: suspendedWithPatches(),
 			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{
 				Containers: []trainer.ContainerPatch{{Name: constants.Node, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}}},
 			})),
-			jobSet: inactiveJobSet(),
 			wantError: field.ErrorList{
 				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
 			},
 		},
-		"forbid changing affinity when jobSet exists": {
+		"forbid changing affinity on update": {
 			info:   nodeOnlyInfo(),
 			oldObj: suspendedWithPatches(),
 			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{Affinity: &corev1.Affinity{}})),
-			jobSet: inactiveJobSet(),
 			wantError: field.ErrorList{
 				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
 			},
 		},
-		"forbid removing a runtimePatches entry that sets volumes when jobSet exists": {
+		"forbid removing a runtimePatches entry that sets volumes on update": {
 			info: nodeOnlyInfo(),
 			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{
 				Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
 			})),
 			newObj: suspendedWithPatches(),
-			jobSet: inactiveJobSet(),
 			wantError: field.ErrorList{
 				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
 			},
 		},
-		"allow a new runtimePatches entry with only mutable Pod fields when jobSet exists": {
+		"forbid changing Job template labels on update": {
+			info:   nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(),
+			newObj: suspendedWithPatches(trainer.RuntimePatch{
+				Manager: "test.io/manager",
+				TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{Template: &trainer.JobSetTemplatePatch{
+					Spec: &trainer.JobSetSpecPatch{ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+						Name:     constants.Node,
+						Template: &trainer.JobTemplatePatch{Metadata: &metav1.ObjectMeta{Labels: map[string]string{"team": "a"}}},
+					}}},
+				}},
+			}),
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
+			},
+		},
+		"allow a new runtimePatches entry with only mutable Pod fields on update": {
 			info:   nodeOnlyInfo(),
 			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")})),
 			newObj: suspendedWithPatches(
@@ -2434,12 +2446,16 @@ func TestValidate(t *testing.T) {
 					SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/topology"}},
 				}),
 			),
-			jobSet: inactiveJobSet(),
 		},
-		"allow changing a locked runtimePatches field when jobSet does not exist": {
+		"allow changing JobSet labels and annotations on update": {
 			info:   nodeOnlyInfo(),
-			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")})),
-			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-updated")})),
+			oldObj: suspendedWithPatches(),
+			newObj: suspendedWithPatches(trainer.RuntimePatch{
+				Manager: "test.io/manager",
+				TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{Template: &trainer.JobSetTemplatePatch{
+					Metadata: &metav1.ObjectMeta{Labels: map[string]string{"team": "a"}, Annotations: map[string]string{"note": "x"}},
+				}},
+			}),
 		},
 		"forbid changes to runtimePatches when trainJob is suspended but jobSet has an active replicatedJob": {
 			info: &runtime.Info{
@@ -2496,7 +2512,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2522,7 +2538,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -2595,7 +2611,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2621,7 +2637,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -2706,7 +2722,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2732,7 +2748,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -2806,7 +2822,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2832,7 +2848,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -4686,8 +4702,9 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-const lockedRuntimePatchesMsg = "RuntimePatches cannot change fields of an existing JobSet other than its labels and annotations, " +
-	"and the Pod template labels, annotations, nodeSelector, tolerations and schedulingGates"
+const lockedRuntimePatchesMsg = "RuntimePatches can only change the JobSet labels and annotations, and the Pod template labels, annotations, " +
+	"nodeSelector, tolerations and schedulingGates after the TrainJob is created; " +
+	"delete and recreate the TrainJob to change other fields"
 
 func nodeOnlyInfo() *runtime.Info {
 	return &runtime.Info{TemplateSpec: runtime.TemplateSpec{
@@ -4715,11 +4732,4 @@ func nodePatch(manager string, podSpec trainer.PodSpecPatch) trainer.RuntimePatc
 
 func suspendedWithPatches(patches ...trainer.RuntimePatch) *trainer.TrainJob {
 	return utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(true).RuntimePatches(patches).Obj()
-}
-
-func inactiveJobSet() *jobsetv1alpha2.JobSet {
-	return &jobsetv1alpha2.JobSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: metav1.NamespaceDefault},
-		Status:     jobsetv1alpha2.JobSetStatus{ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{{Name: constants.Node}}},
-	}
 }
