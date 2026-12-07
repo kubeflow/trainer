@@ -72,3 +72,100 @@ reviews:
     - "!**/Cargo.lock"
     # Release changelogs.
     - "!CHANGELOG/**"
+
+issue_enrichment:
+  auto_enrich:
+    enabled: true
+
+  planning:
+    enabled: false
+    auto_planning:
+      enabled: false
+
+  # Labels are sorted alphabetically. Inline comments flag pending decisions.
+  # Other priority labels (backlog, important-longterm, critical-urgent) are
+  # deliberately absent: see tmp/coderabbit-labels/follow-ups.md.
+  labeling:
+    auto_apply_labels: true
+    labeling_instructions:
+
+      # Bot-assessment marker: applied to new issues, removed by a human during triage.
+      - label: needs-triage
+        instructions: Apply to every new issue, regardless of content. Do not re-apply on update unless the update substantially changes the issue.
+
+      # kind/* labels
+      # No kind/plan-kep: must be applied manually.
+      - label: kind/bug
+        instructions: "Incorrect or broken behavior: crash, wrong result, failed reconcile, upgrade breakage. Not feature requests which may be presented as a bug."
+      - label: kind/cleanup
+        instructions: Refactor, rename, or dead-code removal with no behavior change.
+      - label: kind/discussion
+        instructions: Open question or design debate needing a decision before implementation, not a defect report or feature request.
+      - label: kind/docs
+        instructions: "Documentation only: missing, outdated, or incorrect docs (README, website, examples, API reference)."
+      - label: kind/feature
+        instructions: Requests a capability that does not exist today, including support for a new framework, runtime, or platform. Also when a bug report is really a feature request.
+
+      # area/* labels
+      - label: area/api
+        instructions: "TrainJob, TrainingRuntime, ClusterTrainingRuntime, OptimizationJob types and validation (pkg/apis)."
+      - label: area/ci
+        instructions: "CI/CD, GitHub Actions, linters, build tooling, hack/, pre-commit."
+      - label: area/controller
+        instructions: "Reconcile logic and the runtime framework (pkg/controller, pkg/runtime)."
+      - label: area/data-cache
+        instructions: Distributed in-memory data cache (Rust, pkg/data_cache, cmd/data_cache).
+      - label: area/deployment
+        instructions: Helm charts, kustomize manifests, and installation.
+      - label: area/devices
+        instructions: "Accelerators and device support: GPU, TPU, DRA."
+      - label: area/examples
+        instructions: Notebooks and manifests under examples/.
+      - label: area/hpo
+        instructions: "Hyperparameter optimization: the OptimizationJob API and controller."
+      - label: area/jax
+        instructions: JAX-based training.
+      - label: area/mpi
+        instructions: MPI-based training.
+      - label: area/observability
+        instructions: Metrics, logging, tracing, and TrainJob status/progress reporting.
+      - label: area/pytorch
+        instructions: PyTorch-based training, including the torch plugin.
+      - label: area/release
+        instructions: "Release process: changelogs, image publishing, versioning."
+      - label: area/rl
+        instructions: Reinforcement-learning and post-training workloads (e.g. GRPO).
+      - label: area/runtimes
+        instructions: "Built-in runtimes and plugins: DeepSpeed, MLX, XGBoost, Flux, TorchTune."
+      - label: area/scalability
+        instructions: Behavior at large scale, e.g. many jobs or nodes.
+      - label: area/scheduling
+        instructions: "Workload-aware scheduling: Volcano, Kueue, coscheduling plugins."
+      - label: area/security
+        instructions: Auth, TLS, RBAC, supply chain, CVEs, secrets.
+      - label: area/storage
+        instructions: Dataset/model initializers and checkpointing.
+      - label: area/testing
+        instructions: "Test code and infrastructure: unit, integration, e2e, flaky tests."
+      - label: area/webhook
+        instructions: Validating and mutating webhooks (pkg/webhooks).
+      - label: area/xgboost
+        instructions: XGBoost-based training.
+
+      # priority/* labels that the bot may apply.
+      # No priority/important-longterm or priority/critical-urgent: these are only applied manually.
+      - label: priority/awaiting-more-evidence
+        instructions: |
+          Needs more evidence needed from the reporter: e.g. bug without reproduction steps or proof it impacts users;
+          performance report without evidence of actual impact (no profiling, no user-visible slowness); theoretical or
+          speculative problem that may not occur in practice; feature request without stated user benefit.
+      - label: priority/backlog
+        instructions: |
+          The default priority label. There is sufficient evidence the issue is real but limited evidence of the impact:
+          cosmetic bugs, nice-to-have improvements, edge cases. Not for under-described or unproven reports (use
+          priority/awaiting-more-evidence instead).
+      - label: priority/important-soon
+        instructions: |
+          Bug that may warrant a patch release: e.g. panic, crashloop, data loss, or jobs never starting.
+          Not for: feature requests or discussions; bugs with an easy workaround; edge cases that need a non-standard
+          configuration; cosmetic issues such as wrong log or error message text; flaky tests.
