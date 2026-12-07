@@ -27,6 +27,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -2209,7 +2210,7 @@ func TestValidate(t *testing.T) {
 			clientErr: apierrors.NewNotFound(jobsetv1alpha2.Resource("jobset"), ""),
 			wantError: nil,
 		},
-		"allow changes to runtimePatches when trainJob is suspended and jobSet exists but is inactive": {
+		"allow changes to mutable runtimePatches fields when trainJob is suspended and jobSet exists but is inactive": {
 			info: &runtime.Info{
 				TemplateSpec: runtime.TemplateSpec{
 					ObjApply: &jobsetv1alpha2ac.JobSetSpecApplyConfiguration{
@@ -2264,7 +2265,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account"),
+														NodeSelector: map[string]string{"pool": "a"},
 													},
 												},
 											},
@@ -2290,7 +2291,7 @@ func TestValidate(t *testing.T) {
 											Spec: &trainer.JobSpecPatch{
 												Template: &trainer.PodTemplatePatch{
 													Spec: &trainer.PodSpecPatch{
-														ServiceAccountName: ptr.To("service-account-updated"),
+														NodeSelector: map[string]string{"pool": "b"},
 													},
 												},
 											},
@@ -2321,6 +2322,64 @@ func TestValidate(t *testing.T) {
 				},
 			},
 			wantError: nil,
+		},
+		"forbid changing a locked runtimePatches field when trainJob is suspended and jobSet exists": {
+			info:   nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")})),
+			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-updated")})),
+			jobSet: inactiveJobSet(),
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
+			},
+		},
+		"forbid a new runtimePatches entry that sets container resources when jobSet exists": {
+			info:   nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(),
+			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{
+				Containers: []trainer.ContainerPatch{{Name: constants.Node, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}}},
+			})),
+			jobSet: inactiveJobSet(),
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
+			},
+		},
+		"forbid changing affinity when jobSet exists": {
+			info:   nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(),
+			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{Affinity: &corev1.Affinity{}})),
+			jobSet: inactiveJobSet(),
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
+			},
+		},
+		"forbid removing a runtimePatches entry that sets volumes when jobSet exists": {
+			info: nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{
+				Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+			})),
+			newObj: suspendedWithPatches(),
+			jobSet: inactiveJobSet(),
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
+			},
+		},
+		"allow a new runtimePatches entry with only mutable Pod fields when jobSet exists": {
+			info:   nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")})),
+			newObj: suspendedWithPatches(
+				nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")}),
+				nodePatch("kueue.x-k8s.io/manager", trainer.PodSpecPatch{
+					NodeSelector:    map[string]string{"pool": "a"},
+					Tolerations:     []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}},
+					SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/topology"}},
+				}),
+			),
+			jobSet: inactiveJobSet(),
+		},
+		"allow changing a locked runtimePatches field when jobSet does not exist": {
+			info:   nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")})),
+			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-updated")})),
 		},
 		"forbid changes to runtimePatches when trainJob is suspended but jobSet has an active replicatedJob": {
 			info: &runtime.Info{
@@ -4245,5 +4304,43 @@ func TestBuild(t *testing.T) {
 				t.Errorf("Unexpected objects from Build (-want, +got): %s", diff)
 			}
 		})
+	}
+}
+
+const lockedRuntimePatchesMsg = "RuntimePatches cannot change fields of an existing JobSet other than its labels and annotations, " +
+	"and the Pod template labels, annotations, nodeSelector, tolerations and schedulingGates"
+
+func nodeOnlyInfo() *runtime.Info {
+	return &runtime.Info{TemplateSpec: runtime.TemplateSpec{
+		ObjApply: jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+			jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).WithTemplate(
+				batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().WithTemplate(
+					corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithContainers(
+						corev1ac.Container().WithName(constants.Node))))))),
+	}}
+}
+
+func nodePatch(manager string, podSpec trainer.PodSpecPatch) trainer.RuntimePatch {
+	return trainer.RuntimePatch{
+		Manager: manager,
+		TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{Template: &trainer.JobSetTemplatePatch{
+			Spec: &trainer.JobSetSpecPatch{ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+				Name: constants.Node,
+				Template: &trainer.JobTemplatePatch{Spec: &trainer.JobSpecPatch{
+					Template: &trainer.PodTemplatePatch{Spec: &podSpec},
+				}},
+			}}},
+		}},
+	}
+}
+
+func suspendedWithPatches(patches ...trainer.RuntimePatch) *trainer.TrainJob {
+	return utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(true).RuntimePatches(patches).Obj()
+}
+
+func inactiveJobSet() *jobsetv1alpha2.JobSet {
+	return &jobsetv1alpha2.JobSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: metav1.NamespaceDefault},
+		Status:     jobsetv1alpha2.JobSetStatus{ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{{Name: constants.Node}}},
 	}
 }
