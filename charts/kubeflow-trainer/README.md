@@ -48,6 +48,9 @@ helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
 > Setting `dataCache.enabled=true` also installs LeaderWorkerSet as a chart dependency.
 > If LeaderWorkerSet is already installed in the cluster, add `--set dataCache.lws.install=false`.
 
+> [!NOTE]
+> **Breaking configuration change:** `manager.config.health.readinessEndpointName` and `manager.config.health.livenessEndpointName` have been removed; controller health probes are fixed at `/healthz` and `/readyz` (while `manager.config.health.healthProbeBindAddress` remains configurable). Remove those two fields from existing Helm values or `controller_manager_config.yaml` before upgrading, as strict config decoding causes `kubeflow-trainer-controller-manager` startup to fail if they remain present.
+
 ### Install with ClusterTrainingRuntimes
 
 You can enable the default ClusterTrainingRuntimes together with the control plane in a single
@@ -205,7 +208,7 @@ more than one replica:
 | manager.volumeMounts | list | `[]` | Volume mounts for manager containers. |
 | manager.resources | object | `{}` | Pod resource requests and limits for manager containers. |
 | manager.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Security context for manager containers. |
-| manager.config | object | `{"certManagement":{"enable":true,"secretName":"","serviceName":""},"clientConnection":{"burst":100,"qps":50},"controller":{"groupKindConcurrency":{"clusterTrainingRuntime":1,"trainJob":5,"trainingRuntime":1}},"featureGates":{},"health":{"healthProbeBindAddress":":8081","livenessEndpointName":"healthz","readinessEndpointName":"readyz"},"leaderElection":{"leaderElect":true,"leaseDuration":"15s","renewDeadline":"10s","resourceName":"trainer.kubeflow.org","resourceNamespace":"","retryPeriod":"2s"},"metrics":{"auth":{"enabled":false},"bindAddress":":8443","secureServing":true},"statusServer":{"burst":10,"port":10443,"qps":5},"webhook":{"host":"","port":9443}}` | Controller manager configuration. This configuration is used to generate the ConfigMap for the controller manager. |
+| manager.config | object | `{"certManagement":{"enable":true,"secretName":"","serviceName":""},"clientConnection":{"burst":100,"qps":50},"controller":{"groupKindConcurrency":{"clusterTrainingRuntime":1,"trainJob":5,"trainingRuntime":1}},"featureGates":{},"health":{"healthProbeBindAddress":":8081"},"leaderElection":{"leaderElect":true,"leaseDuration":"15s","renewDeadline":"10s","resourceName":"trainer.kubeflow.org","resourceNamespace":"","retryPeriod":"2s"},"metrics":{"auth":{"enabled":false},"bindAddress":":8443","secureServing":true},"statusServer":{"burst":10,"port":10443,"qps":5},"webhook":{"host":"","port":9443}}` | Controller manager configuration. This configuration is used to generate the ConfigMap for the controller manager. |
 | manager.config.metrics.auth.enabled | bool | `false` | Whether to require Kubernetes RBAC authentication for /metrics. |
 | manager.config.certManagement.enable | bool | `true` | Enable automatic TLS certificate management. |
 | manager.config.certManagement.serviceName | string | `""` | Service name for TLS certificate DNS SAN. Defaults to controller manager service name if empty. |
