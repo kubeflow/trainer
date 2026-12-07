@@ -155,8 +155,6 @@ You can configure feature gates through the controller `Configuration` ConfigMap
        --set manager.config.featureGates.TrainJobDynamicResourceAllocation=true
    ```
 
-   If `helm upgrade` only updates the ConfigMap without recreating the controller Pod, restart the Deployment with `kubectl rollout restart deployment/kubeflow-trainer-controller-manager -n kubeflow-system`.
-
 ### Feature Gate Lifecycle and Compatibility
 
 | Stage | Default | Operator Can Toggle? | Stability & Upgrade Expectations |
