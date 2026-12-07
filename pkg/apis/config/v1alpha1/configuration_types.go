@@ -129,6 +129,7 @@ type MetricsAuthConfig struct {
 }
 
 // ControllerHealth defines the health configs.
+// Liveness and readiness probes are served on the fixed /healthz and /readyz paths.
 // +kubebuilder:validation:MinProperties=1
 type ControllerHealth struct {
 	// healthProbeBindAddress is the TCP address that the controller should bind to
@@ -140,22 +141,6 @@ type ControllerHealth struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
 	HealthProbeBindAddress string `json:"healthProbeBindAddress,omitempty"`
-
-	// readinessEndpointName is the name for the readiness endpoint.
-	// Defaults to "readyz".
-	// +optional
-	// +kubebuilder:default="readyz"
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=63
-	ReadinessEndpointName string `json:"readinessEndpointName,omitempty"`
-
-	// livenessEndpointName is the name for the liveness endpoint.
-	// Defaults to "healthz".
-	// +optional
-	// +kubebuilder:default="healthz"
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=63
-	LivenessEndpointName string `json:"livenessEndpointName,omitempty"`
 }
 
 // ControllerConfigurationSpec defines the global configuration for
