@@ -421,11 +421,19 @@ func checkRuntimePatchesLockedFields(oldObj, newObj *trainer.TrainJob) field.Err
 			"delete and recreate the TrainJob to change other fields")}
 }
 
+// lockedPatch is the part of one ReplicatedJob patch that JobSet does not allow to change.
+type lockedPatch struct {
+	Manager  string
+	RJob     string
+	Template trainer.JobTemplatePatch
+}
+
 // jobSetLockedPatches returns the parts of the runtime patches that JobSet does not allow
-// to change after creation, keyed by manager and ReplicatedJob name. Entries that only set
-// fields JobSet allows to change are left out, so adding or removing them is not a change.
-func jobSetLockedPatches(patches []trainer.RuntimePatch) map[string]map[string]trainer.JobTemplatePatch {
-	locked := map[string]map[string]trainer.JobTemplatePatch{}
+// to change after creation, in the order they are applied. The order matters because later
+// patches override earlier ones. Entries that only set fields JobSet allows to change are
+// left out, so adding, removing or reordering them is not a change.
+func jobSetLockedPatches(patches []trainer.RuntimePatch) []lockedPatch {
+	var locked []lockedPatch
 	for _, patch := range patches {
 		if patch.TrainingRuntimeSpec == nil || patch.TrainingRuntimeSpec.Template == nil || patch.TrainingRuntimeSpec.Template.Spec == nil {
 			continue
@@ -451,10 +459,7 @@ func jobSetLockedPatches(patches []trainer.RuntimePatch) map[string]map[string]t
 			if equality.Semantic.DeepEqual(jobTemplate, trainer.JobTemplatePatch{}) {
 				continue
 			}
-			if locked[patch.Manager] == nil {
-				locked[patch.Manager] = map[string]trainer.JobTemplatePatch{}
-			}
-			locked[patch.Manager][rJob.Name] = jobTemplate
+			locked = append(locked, lockedPatch{Manager: patch.Manager, RJob: rJob.Name, Template: jobTemplate})
 		}
 	}
 	return locked
