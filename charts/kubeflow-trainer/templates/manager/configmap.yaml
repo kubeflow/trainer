@@ -31,7 +31,7 @@ data:
     kind: Configuration
     # Health configuration
     health:
-      healthProbeBindAddress: {{ .Values.manager.config.health.healthProbeBindAddress | default ":8081" }}
+      healthProbeBindAddress: {{ .Values.manager.config.health.healthProbeBindAddress | default ":8081" | quote }}
 
     # Metrics configuration
     metrics:

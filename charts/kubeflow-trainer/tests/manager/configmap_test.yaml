@@ -34,7 +34,7 @@ tests:
           pattern: "kind: Configuration"
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "healthProbeBindAddress: :8081"
+          pattern: 'healthProbeBindAddress: ":8081"'
       - notMatchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "(readinessEndpointName|livenessEndpointName):"
@@ -161,7 +161,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "healthProbeBindAddress: :9090"
+          pattern: 'healthProbeBindAddress: ":9090"'
       - notMatchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "(readinessEndpointName|livenessEndpointName):"
@@ -172,4 +172,4 @@ tests:
     asserts:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "healthProbeBindAddress: \"?0\"?"
+          pattern: 'healthProbeBindAddress: "0"'
