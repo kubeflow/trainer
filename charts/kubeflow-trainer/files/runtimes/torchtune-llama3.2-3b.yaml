@@ -47,7 +47,7 @@ spec:
                 spec:
                   containers:
                     - name: dataset-initializer
-                      image: ghcr.io/kubeflow/trainer/dataset-initializer
+                      image: {{ printf "ghcr.io/kubeflow/trainer/dataset-initializer:%s" (include "trainer.defaultImageTag" .) }}
                       env:
                         - name: STORAGE_URI
                           value: hf://tatsu-lab/alpaca
@@ -64,7 +64,7 @@ spec:
                 spec:
                   containers:
                     - name: model-initializer
-                      image: ghcr.io/kubeflow/trainer/model-initializer
+                      image: {{ printf "ghcr.io/kubeflow/trainer/model-initializer:%s" (include "trainer.defaultImageTag" .) }}
                       env:
                         - name: STORAGE_URI
                           value: hf://meta-llama/Llama-3.2-3B-Instruct
