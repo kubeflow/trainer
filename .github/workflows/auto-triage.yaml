@@ -24,10 +24,6 @@ on:
 permissions:
   issues: write
 
-concurrency:
-  group: auto-triage-${{ github.event.issue.number }}
-  cancel-in-progress: false
-
 jobs:
   comment:
     # Hard-coded list of labels that trigger a comment, and only when the
@@ -52,13 +48,13 @@ jobs:
             - **Performance**: benchmarks or profiling showing the actual impact.
             - **Features**: the user benefit the change would deliver.
 
-            A maintainer will re-triage the issue once more detail is added. If it is not added, the issue may eventually be closed.`,
+            A maintainer will re-triage the issue once more detail is added. If it is not added, the issue may eventually be closed. Please don't message maintainers directly (for example on Slack) to speed this up -- follow our [guidelines for requesting reviews](https://www.kubeflow.org/docs/about/contributing/#requesting-pull-request-reviews).`,
 
               "priority/backlog": `Thanks for raising this issue. CodeRabbit has provisionally given it a default priority, and it is in our backlog for triage alongside other issues.
 
             Two things to be aware of:
 
-            - **Bandwidth is limited.** Review of this issue, or of any PR fixing it, may take some time. If this issue is affecting you, please comment describing how -- reports from multiple users help us prioritise. You can also add it to the [agenda](https://bit.ly/kf-trainer-meeting) of one of our community calls and discuss it with the maintainers.
+            - **Bandwidth is limited.** Review of this issue, or of any PR fixing it, may take some time. If this issue is affecting you, please comment describing how -- reports from multiple users help us prioritise. You can also add it to the [agenda](https://bit.ly/kf-trainer-meeting) of one of our community calls and discuss it with the maintainers. Please don't message maintainers directly (for example on Slack) to ask for reviews -- follow our [guidelines for requesting reviews](https://www.kubeflow.org/docs/about/contributing/#requesting-pull-request-reviews) instead.
             - **We have not yet agreed to fix this.** A maintainer still needs to review the issue, agree it is worth fixing, and decide the best approach. It is fine to open a PR if that is the easiest way to propose a solution, but be aware it may need significant rework if the maintainers prefer a different approach, or it may be closed if we decide not to accept the issue.`,
             };
 
@@ -67,14 +63,16 @@ jobs:
             const marker = `<!-- auto-triage: ${label} -->`;
             const body = marker + "\n" + messages[label];
 
-            // Skip if we already posted for this label (e.g. CodeRabbit
-            // re-applies the label after an edit).
+            // Skip if this workflow already posted for this label (e.g.
+            // CodeRabbit re-applies the label after an edit). Match on the
+            // marker AND the author, so a contributor comment containing the
+            // marker cannot suppress the triage message.
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
             });
-            if (comments.some((c) => c.body && c.body.includes(marker))) {
+            if (comments.some((c) => c.user.login === "github-actions[bot]" && c.body && c.body.includes(marker))) {
               core.info(`Triage comment for ${label} already posted on issue ${context.issue.number}`);
               return;
             }
