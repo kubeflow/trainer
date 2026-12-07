@@ -2397,6 +2397,45 @@ func TestValidate(t *testing.T) {
 				}},
 			}),
 		},
+		"allow reordering runtimePatches entries that only set mutable Pod fields on update": {
+			info: nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(
+				nodePatch("a.io/manager", trainer.PodSpecPatch{NodeSelector: map[string]string{"pool": "a"}}),
+				nodePatch("b.io/manager", trainer.PodSpecPatch{NodeSelector: map[string]string{"pool": "b"}}),
+			),
+			newObj: suspendedWithPatches(
+				nodePatch("b.io/manager", trainer.PodSpecPatch{NodeSelector: map[string]string{"pool": "b"}}),
+				nodePatch("a.io/manager", trainer.PodSpecPatch{NodeSelector: map[string]string{"pool": "a"}}),
+			),
+		},
+		"forbid swapping runtimePatches entries that set the same locked field on update": {
+			info: nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(
+				nodePatch("a.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-a")}),
+				nodePatch("b.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-b")}),
+			),
+			newObj: suspendedWithPatches(
+				nodePatch("b.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-b")}),
+				nodePatch("a.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-a")}),
+			),
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
+			},
+		},
+		"forbid changing a locked runtimePatches field when trainJob is suspended and jobSet exists but is inactive": {
+			info:   nodeOnlyInfo(),
+			oldObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa")})),
+			newObj: suspendedWithPatches(nodePatch("test.io/manager", trainer.PodSpecPatch{ServiceAccountName: ptr.To("sa-updated")})),
+			jobSet: &jobsetv1alpha2.JobSet{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: metav1.NamespaceDefault},
+				Status: jobsetv1alpha2.JobSetStatus{
+					ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{{Name: constants.Node, Active: 0}},
+				},
+			},
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath, lockedRuntimePatchesMsg),
+			},
+		},
 		"forbid changes to runtimePatches when trainJob is suspended but jobSet has an active replicatedJob": {
 			info: &runtime.Info{
 				TemplateSpec: runtime.TemplateSpec{
