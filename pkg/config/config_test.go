@@ -167,18 +167,6 @@ health:
 		t.Fatal(err)
 	}
 
-	removedHealthEndpointsConfig := filepath.Join(tmpDir, "removed-health-endpoints.yaml")
-	if err := os.WriteFile(removedHealthEndpointsConfig, []byte(`
-apiVersion: config.trainer.kubeflow.org/v1alpha1
-kind: Configuration
-health:
-  healthProbeBindAddress: :8081
-  readinessEndpointName: readyz
-  livenessEndpointName: healthz
-`), os.FileMode(0600)); err != nil {
-		t.Fatal(err)
-	}
-
 	statusServerConfig := filepath.Join(tmpDir, "statusServer.yaml")
 	if err := os.WriteFile(statusServerConfig, []byte(`
 apiVersion: config.trainer.kubeflow.org/v1alpha1
@@ -773,11 +761,6 @@ this is not: valid: yaml: content
 		{
 			name:       "unknown fields",
 			configFile: unknownFieldsConfig,
-			wantErr:    true,
-		},
-		{
-			name:       "removed health endpoint fields fail strict decoding",
-			configFile: removedHealthEndpointsConfig,
 			wantErr:    true,
 		},
 		{

@@ -66,9 +66,6 @@ helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
 > Setting `dataCache.enabled=true` also installs LeaderWorkerSet as a chart dependency.
 > If LeaderWorkerSet is already installed in the cluster, add `--set dataCache.lws.install=false`.
 
-> [!NOTE]
-> **Breaking configuration change:** `manager.config.health.readinessEndpointName` and `manager.config.health.livenessEndpointName` have been removed; controller health probes are fixed at `/healthz` and `/readyz` (while `manager.config.health.healthProbeBindAddress` remains configurable). Remove those two fields from existing Helm values or `controller_manager_config.yaml` before upgrading, as strict config decoding causes `kubeflow-trainer-controller-manager` startup to fail if they remain present.
-
 ### Install with ClusterTrainingRuntimes
 
 You can enable the default ClusterTrainingRuntimes together with the control plane in a single

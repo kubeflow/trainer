@@ -105,10 +105,6 @@ For the latest changes run:
 kubectl apply --server-side -k "https://github.com/kubeflow/trainer.git/manifests/overlays/runtimes?ref=master"
 ```
 
-:::{note}
-If you maintain a custom `Configuration` (`controller_manager_config.yaml`) or Helm values file from an earlier release, remove `health.readinessEndpointName` and `health.livenessEndpointName` before upgrading. Controller health probes now always use `/healthz` and `/readyz` (with `health.healthProbeBindAddress` still configurable), and because the controller decodes its config strictly, leaving the removed fields present causes `kubeflow-trainer-controller-manager` startup to fail.
-:::
-
 ## Verify the Control Plane
 
 Ensure that the JobSet and Trainer controller manager pods are running:

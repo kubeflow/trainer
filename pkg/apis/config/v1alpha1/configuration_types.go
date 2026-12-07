@@ -129,7 +129,6 @@ type MetricsAuthConfig struct {
 }
 
 // ControllerHealth defines the health configs.
-// Liveness and readiness probes are served on the fixed /healthz and /readyz paths.
 // +kubebuilder:validation:MinProperties=1
 type ControllerHealth struct {
 	// healthProbeBindAddress is the TCP address that the controller should bind to
