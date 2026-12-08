@@ -2103,15 +2103,42 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestMPIImplementation(t *testing.T) {
+	cases := map[string]struct {
+		impl *trainer.MPIImplementation
+		want trainer.MPIImplementation
+	}{
+		"nil defaults to OpenMPI": {want: trainer.MPIImplementationOpenMPI},
+		"empty string defaults to OpenMPI": {
+			impl: ptr.To(trainer.MPIImplementation("")),
+			want: trainer.MPIImplementationOpenMPI,
+		},
+		"OpenMPI": {impl: ptr.To(trainer.MPIImplementationOpenMPI), want: trainer.MPIImplementationOpenMPI},
+		"Intel":   {impl: ptr.To(trainer.MPIImplementationIntel), want: trainer.MPIImplementationIntel},
+		"MPICH":   {impl: ptr.To(trainer.MPIImplementationMPICH), want: trainer.MPIImplementationMPICH},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := mpiImplementation(tc.impl); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReservedEnvNamesForImplementation(t *testing.T) {
 	cases := map[string]struct {
 		impl *trainer.MPIImplementation
 		want sets.Set[string]
 	}{
 		"nil defaults to OpenMPI": {want: constants.OpenMPIReservedEnvNames},
-		"OpenMPI":                 {impl: ptr.To(trainer.MPIImplementationOpenMPI), want: constants.OpenMPIReservedEnvNames},
-		"Intel":                   {impl: ptr.To(trainer.MPIImplementationIntel), want: constants.IntelMPIReservedEnvNames},
-		"MPICH":                   {impl: ptr.To(trainer.MPIImplementationMPICH), want: constants.MPICHReservedEnvNames},
+		"empty string defaults to OpenMPI": {
+			impl: ptr.To(trainer.MPIImplementation("")),
+			want: constants.OpenMPIReservedEnvNames,
+		},
+		"OpenMPI": {impl: ptr.To(trainer.MPIImplementationOpenMPI), want: constants.OpenMPIReservedEnvNames},
+		"Intel":   {impl: ptr.To(trainer.MPIImplementationIntel), want: constants.IntelMPIReservedEnvNames},
+		"MPICH":   {impl: ptr.To(trainer.MPIImplementationMPICH), want: constants.MPICHReservedEnvNames},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

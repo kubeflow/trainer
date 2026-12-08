@@ -218,7 +218,7 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 						WithName(constants.MPIHostfileVolumeName).
 						WithMountPath(constants.MPIHostfileDir),
 				)
-				switch ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation, trainer.MPIImplementationOpenMPI) {
+				switch mpiImplementation(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation) {
 				case trainer.MPIImplementationOpenMPI:
 					apply.UpsertEnvVars(
 						&info.TemplateSpec.PodSets[psIdx].Containers[cIdx].Env,
@@ -283,7 +283,7 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 							WithValue(constants.MPIEnvDefaultValueSSHArgs),
 					)
 				default:
-					return fmt.Errorf("unsupported MPI implementation %q", *info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation)
+					return fmt.Errorf("unsupported MPI implementation %q", mpiImplementation(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation))
 				}
 			}
 		}
@@ -379,7 +379,7 @@ func (m *MPI) buildHostFileConfigMap(info *runtime.Info, trainJob *trainer.Train
 		if !isNode(runLauncherAsNode, ps) {
 			continue
 		}
-		switch ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation, trainer.MPIImplementationOpenMPI) {
+		switch mpiImplementation(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation) {
 		case trainer.MPIImplementationOpenMPI:
 			for e := range ps.Endpoints {
 				fmt.Fprintf(&hostFile, "%s slots=%d\n", e, slots)
@@ -407,11 +407,17 @@ func isNode(runLauncherAsNode bool, ps runtime.PodSet) bool {
 	return (runLauncherAsNode && ps.Name == constants.Launcher) || ps.Name == constants.Node
 }
 
-func reservedEnvNamesForImplementation(impl *trainer.MPIImplementation) sets.Set[string] {
-	if impl == nil {
-		return constants.OpenMPIReservedEnvNames
+// mpiImplementation treats a nil or empty value as OpenMPI. The CRD enum allows "",
+// and admission and reconcile both use OpenMPI for that value.
+func mpiImplementation(impl *trainer.MPIImplementation) trainer.MPIImplementation {
+	if impl == nil || *impl == "" {
+		return trainer.MPIImplementationOpenMPI
 	}
-	switch *impl {
+	return *impl
+}
+
+func reservedEnvNamesForImplementation(impl *trainer.MPIImplementation) sets.Set[string] {
+	switch mpiImplementation(impl) {
 	case trainer.MPIImplementationIntel:
 		return constants.IntelMPIReservedEnvNames
 	case trainer.MPIImplementationMPICH:

@@ -2027,6 +2027,7 @@ alpha-node-0-1.alpha slots=8
 									Value: constants.MPIEnvDefaultValueSSHArgs,
 								},
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Env(constants.Node, constants.Node,
 								corev1.EnvVar{
 									Name:  "TRAIN_JOB",
@@ -2225,6 +2226,7 @@ alpha-node-0-1.alpha:4
 									Value: constants.MPIEnvDefaultValueSSHArgs,
 								},
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Env(constants.Node, constants.Node,
 								corev1.EnvVar{
 									Name:  "TRAIN_JOB",
