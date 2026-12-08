@@ -24,6 +24,24 @@ import opendal
 from opendal.exceptions import NotFound
 
 
+def _is_ignored(
+    key: str, relative_path: str, ignore_patterns: Optional[list[str]]
+) -> bool:
+    """Return whether an object should be skipped.
+
+    Patterns are matched against the path under the download prefix, so
+    ``config.json`` and ``onnx/*`` apply no matter which prefix was used.
+    They are also matched against the full object key, so a pattern that
+    already includes the prefix keeps working.
+    """
+    if not ignore_patterns:
+        return False
+    return any(
+        fnmatch.fnmatch(relative_path, pattern) or fnmatch.fnmatch(key, pattern)
+        for pattern in ignore_patterns
+    )
+
+
 class OpenDALStorage(ABC):
     @abstractmethod
     def download(
@@ -97,16 +115,15 @@ class S3Storage(OpenDALStorage):
 
             downloaded = 0
             for key in keys:
-                if ignore_patterns:
-                    if any(fnmatch.fnmatch(key, p) for p in ignore_patterns):
-                        logging.info(f"Skipping ignored file: {key}")
-                        continue
-
                 # Create relative path from the prefix
                 relative_path = key[len(base) :].lstrip("/")
                 if not relative_path:
                     # If prefix matches exactly, use the filename
                     relative_path = Path(key).name
+
+                if _is_ignored(key, relative_path, ignore_patterns):
+                    logging.info(f"Skipping ignored file: {key}")
+                    continue
 
                 file_destination_path = destination / relative_path
 
