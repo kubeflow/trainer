@@ -1,12 +1,51 @@
 # KEP-3120: Network policies for training runtimes
 
-**Working draft.** The API and behavior below are proposed, not supported Trainer APIs.
+**Deferred working draft.** The runtime API below is reserved for a future phase,
+not part of the current implementation.
 
 Author: Dan Ehrlich (@danvau7)
 
 Tracking issue: [kubeflow/trainer#3120](https://github.com/kubeflow/trainer/issues/3120)
 
-## Summary
+## Current direction: ingress-only isolation
+
+Following [Robert Bell's December 4 review](https://github.com/kubeflow/trainer/pull/4308#discussion_r4802933520),
+[PR #4308](https://github.com/kubeflow/trainer/pull/4308) starts with ingress-only
+isolation. No current runtime has been identified that needs different egress
+rules per role, so the runtime API and feature gate proposed below are deferred.
+This first phase does not require a KEP or changes to `TrainingRuntimeSpec`.
+
+Platform owners opt in with one controller setting:
+
+```yaml
+networkPolicy:
+  enabled: true
+```
+
+Trainer creates `policyTypes: [Ingress]` policies for each TrainJob's workload
+pods and private cache, allowing ingress only from pods belonging to that job.
+Policies are owned by the TrainJob, applied before workload creation and repaired
+when modified or deleted. Disabling the setting removes Trainer-owned policies.
+An enforcing CNI is required; creating a policy does not guarantee immediate
+network enforcement.
+
+Trainer does not restrict egress in this phase. DNS, status, API and storage
+connections remain subject to existing platform policies, without Trainer-specific
+egress allowances, Service watches or EndpointSlice discovery. Additional ingress
+access, such as monitoring, can be granted through administrator-managed
+NetworkPolicies. Kubernetes policies are additive, so other ingress policies may
+broaden access. This provides inbound job/cache isolation, not outbound containment.
+
+Tests cover same-job and private-cache access, denial across jobs and namespaces,
+unrestricted egress to an unprotected destination, policy repair and cleanup.
+Egress restrictions from issue #3120 remain deferred. Revisit the candidate design
+below when a concrete runtime or role-specific egress requirement is established.
+
+## Deferred proposal
+
+The remaining sections describe a possible later phase, not the behavior of PR #4308.
+
+### Summary
 
 Add optional network policy rules to `TrainingRuntimeSpec`, shared by
 `TrainingRuntime` and `ClusterTrainingRuntime`. Trainer creates separate
