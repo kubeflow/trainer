@@ -168,9 +168,93 @@ class IgnorePatternsWithDefault:
                 "role_arn": None,
             },
         ),
+        (
+            types.CacheDatasetInitializer,
+            {
+                "STORAGE_URI": "cache://schema/table",
+                "TRAIN_JOB_NAME": "job",
+                "CACHE_IMAGE": "image",
+                "IAM_ROLE": "role",
+                "METADATA_LOC": "s3://bucket/meta",
+                "CLUSTER_SIZE": None,
+                "HEAD_CPU": None,
+                "HEAD_MEM": None,
+                "WORKER_CPU": None,
+                "WORKER_MEM": None,
+                "READINESS_INITIAL_DELAY_SECONDS": None,
+                "READINESS_PERIOD_SECONDS": None,
+                "READINESS_TIMEOUT_SECONDS": None,
+                "READINESS_FAILURE_THRESHOLD": None,
+            },
+            {
+                "storage_uri": "cache://schema/table",
+                "train_job_name": "job",
+                "cache_image": "image",
+                "iam_role": "role",
+                "metadata_loc": "s3://bucket/meta",
+            },
+        ),
+        (
+            types.CacheDatasetInitializer,
+            {
+                "STORAGE_URI": "cache://schema/table",
+                "TRAIN_JOB_NAME": "job",
+                "CACHE_IMAGE": "image",
+                "IAM_ROLE": "role",
+                "METADATA_LOC": "s3://bucket/meta",
+                "CLUSTER_SIZE": "8",
+                "HEAD_CPU": None,
+                "HEAD_MEM": None,
+                "WORKER_CPU": None,
+                "WORKER_MEM": None,
+                "READINESS_INITIAL_DELAY_SECONDS": None,
+                "READINESS_PERIOD_SECONDS": None,
+                "READINESS_TIMEOUT_SECONDS": None,
+                "READINESS_FAILURE_THRESHOLD": None,
+            },
+            {
+                "storage_uri": "cache://schema/table",
+                "train_job_name": "job",
+                "cache_image": "image",
+                "iam_role": "role",
+                "metadata_loc": "s3://bucket/meta",
+                "cluster_size": "8",
+            },
+        ),
     ],
 )
 def test_get_config_from_env(mock_env_vars, config_class, env_vars, expected):
     mock_env_vars(**env_vars)
     result = utils.get_config_from_env(config_class)
     assert result == expected
+
+
+def test_cache_dataset_defaults_when_env_unset(mock_env_vars):
+    mock_env_vars(
+        STORAGE_URI="cache://schema/table",
+        TRAIN_JOB_NAME="job",
+        CACHE_IMAGE="image",
+        IAM_ROLE="role",
+        METADATA_LOC="s3://bucket/meta",
+        CLUSTER_SIZE=None,
+        HEAD_CPU=None,
+        HEAD_MEM=None,
+        WORKER_CPU=None,
+        WORKER_MEM=None,
+        READINESS_INITIAL_DELAY_SECONDS=None,
+        READINESS_PERIOD_SECONDS=None,
+        READINESS_TIMEOUT_SECONDS=None,
+        READINESS_FAILURE_THRESHOLD=None,
+    )
+    config = types.CacheDatasetInitializer(
+        **utils.get_config_from_env(types.CacheDatasetInitializer)
+    )
+    assert config.cluster_size == "3"
+    assert config.head_cpu == "1"
+    assert config.head_mem == "1Gi"
+    assert config.worker_cpu == "2"
+    assert config.worker_mem == "2Gi"
+    assert config.readiness_initial_delay_seconds == "5"
+    assert config.readiness_period_seconds == "10"
+    assert config.readiness_timeout_seconds == "5"
+    assert config.readiness_failure_threshold == "3"

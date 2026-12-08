@@ -61,13 +61,16 @@ def get_config_from_env(config) -> Dict:
 
     for field in fields(config):
         env_value = os.getenv(field.name.upper())
+        has_default = field.default_factory is not MISSING or (
+            field.default is not MISSING and field.default is not None
+        )
+
+        # An unset variable must not override a dataclass default.
+        # An empty string is present, and is handled as "no value" below.
+        if env_value is None and has_default:
+            continue
 
         if field.name == "ignore_patterns":
-            if env_value is None and (
-                field.default_factory is not MISSING
-                or (field.default is not MISSING and field.default is not None)
-            ):
-                continue
             if env_value:
                 config_from_env[field.name] = [
                     item.strip() for item in env_value.split(",") if item.strip()
