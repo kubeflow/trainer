@@ -15,8 +15,7 @@
 name: Check PR Title
 
 # The check only reads the pull request title, so the read-only token that
-# pull requests from forks get is enough. GitHub blocks pull_request_target in
-# public repositories by default since 2026-12-02.
+# pull requests from forks get is enough.
 on:
   pull_request:
     branches:
