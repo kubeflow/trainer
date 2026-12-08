@@ -153,11 +153,12 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 
 	// TODO (andreyvelich): Add more test cases.
 	cases := map[string]struct {
-		trainingRuntime *trainer.TrainingRuntime
-		trainJob        *trainer.TrainJob
-		ObjCmpOpts      []cmp.Option
-		wantObjs        []runtime.Object
-		wantError       error
+		trainingRuntime     *trainer.TrainingRuntime
+		trainJob            *trainer.TrainJob
+		ObjCmpOpts          []cmp.Option
+		wantObjs            []runtime.Object
+		wantError           error
+		wantValidationError bool
 	}{
 		// Test cases for the PlainML MLPolicy.
 		"succeeded to build PodGroup and JobSet with NumNodes from the TrainJob and container from the Runtime.": {
@@ -404,7 +405,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 				).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
-						Manager: "manager-1",
+						Manager: "acme.io/manager-1",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -506,7 +507,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 						},
 					},
 					{
-						Manager: "manager-2",
+						Manager: "acme.io/manager-2",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -821,7 +822,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 				).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
-						Manager: "manager-1",
+						Manager: "acme.io/manager-1",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -844,7 +845,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 						},
 					},
 					{
-						Manager: "manager-2",
+						Manager: "acme.io/manager-2",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -904,7 +905,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 				).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
-						Manager: "security-manager",
+						Manager: "acme.io/security-manager",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -988,7 +989,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 				).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
-						Manager: "manager-1",
+						Manager: "acme.io/manager-1",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -1015,7 +1016,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 						},
 					},
 					{
-						Manager: "manager-2",
+						Manager: "acme.io/manager-2",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -1074,7 +1075,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
 				RuntimePatches([]trainer.RuntimePatch{
 					{
-						Manager: "manager-1",
+						Manager: "acme.io/manager-1",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -1099,7 +1100,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 						},
 					},
 					{
-						Manager: "manager-1-dup",
+						Manager: "acme.io/manager-1-dup",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -1149,7 +1150,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
 				RuntimePatches([]trainer.RuntimePatch{
 					{
-						Manager: "manager-1",
+						Manager: "acme.io/manager-1",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -1174,7 +1175,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 						},
 					},
 					{
-						Manager: "manager-2",
+						Manager: "acme.io/manager-2",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -2464,7 +2465,7 @@ test-job-node-0-1.test-job slots=8
 				).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
-						Manager: "manager-1",
+						Manager: "acme.io/manager-1",
 						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
 							Template: &trainer.JobSetTemplatePatch{
 								Spec: &trainer.JobSetSpecPatch{
@@ -2516,6 +2517,33 @@ test-job-node-0-1.test-job slots=8
 				Obj(),
 			wantError: errorNotFoundSpecifiedTrainingRuntime,
 		},
+		"TrainJob that is not valid for the runtime returns a ValidationError": {
+			trainingRuntime: testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").
+				RuntimeSpec(
+					testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+						JobSetSpec(
+							testingutil.MakeJobSetWrapper("", "").
+								// The dataset-initializer job has no container named dataset-initializer.
+								ReplaceContainer(constants.DatasetInitializer, constants.DatasetInitializer, "renamed", "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+								Obj().Spec,
+						).
+						Obj(),
+				).Obj(),
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job-4").
+				UID("uid").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				Initializer(
+					testingutil.MakeTrainJobInitializerWrapper().
+						DatasetInitializer(
+							testingutil.MakeTrainJobDatasetInitializerWrapper().
+								StorageUri("hf://test/dataset").
+								Obj(),
+						).
+						Obj(),
+				).
+				Obj(),
+			wantValidationError: true,
+		},
 	}
 	cmpOpts := []cmp.Option{
 		cmpopts.SortSlices(testingutil.CompareObjectsByGVKAndName),
@@ -2551,7 +2579,12 @@ test-job-node-0-1.test-job slots=8
 			}
 
 			objs, err := trainingRuntime.NewObjects(ctx, tc.trainJob)
-			if diff := cmp.Diff(tc.wantError, err, cmpopts.EquateErrors()); len(diff) != 0 {
+			if tc.wantValidationError {
+				var validationErr *jobruntimes.ValidationError
+				if !errors.As(err, &validationErr) {
+					t.Errorf("Expected a ValidationError, got: %v", err)
+				}
+			} else if diff := cmp.Diff(tc.wantError, err, cmpopts.EquateErrors()); len(diff) != 0 {
 				t.Errorf("Unexpected error (-want,+got):\n%s", diff)
 			}
 
