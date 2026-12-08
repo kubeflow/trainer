@@ -63,7 +63,7 @@ tests:
           pattern: |-
             (?s)- name: node.*securityContext:\s+runAsNonRoot: true\s+runAsUser: 1000\s+seccompProfile:\s+type: RuntimeDefault\s+containers:\s+- name: node\s+image: \S+\s+securityContext:\s+allowPrivilegeEscalation: false\s+capabilities:\s+drop:\s+- ALL\s+runAsNonRoot: true\s+runAsUser: 1000\s+seccompProfile:\s+type: RuntimeDefault
 
-  - it: Should give the non-root node a writable working directory and HOME
+  - it: Should give the non-root node a dedicated writable HOME
     set:
       runtimes:
         jaxDistributed:
@@ -72,4 +72,4 @@ tests:
       - matchRegex:
           path: data["runtimes.yaml"]
           pattern: |-
-            (?s)- name: node.*workingDir: /workspace\s+env:\s+- name: HOME\s+value: /workspace\s+volumeMounts:\s+- name: workspace\s+mountPath: /workspace\s+volumes:\s+- name: workspace\s+emptyDir: \{\}
+            (?s)- name: node.*env:\s+- name: HOME\s+value: /home/trainer\s+volumeMounts:\s+- name: home\s+mountPath: /home/trainer\s+volumes:\s+- name: home\s+emptyDir: \{\}
