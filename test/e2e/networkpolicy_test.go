@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ import (
 )
 
 var _ = ginkgo.Describe("TrainJob network isolation", func() {
-	ginkgo.It("enforces peer, cache, DNS and administrator rules and repairs active policies", func() {
+	ginkgo.It("isolates job and cache ingress without restricting egress and repairs active policies", func() {
 		if os.Getenv("TRAINER_NETWORK_POLICY_E2E") != "true" {
 			ginkgo.Skip("requires network policies enabled with testdata/network-policy-values.yaml")
 		}
@@ -93,8 +94,7 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 		cache := networkTestPod(namespaces[0].Name, "cache-alpha", map[string]string{"leaderworkerset.sigs.k8s.io/name": "alpha-cache"})
 		otherCache := networkTestPod(namespaces[0].Name, "cache-beta", map[string]string{"leaderworkerset.sigs.k8s.io/name": "beta-cache"})
 		outsider := networkTestPod(namespaces[0].Name, "outsider", nil)
-		approved := networkTestPod(namespaces[0].Name, "approved", map[string]string{"network-policy-test-allowed": "true"})
-		for _, pod := range []*corev1.Pod{cache, otherCache, outsider, approved} {
+		for _, pod := range []*corev1.Pod{cache, otherCache, outsider} {
 			gomega.Expect(k8sClient.Create(ctx, pod)).To(gomega.Succeed())
 			gomega.Eventually(func(g gomega.Gomega) {
 				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(gomega.Succeed())
@@ -103,7 +103,7 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 			}, time.Minute, time.Second).Should(gomega.Succeed())
 		}
 		a, b, c := workers[0], workers[1], workers[2]
-		for _, pair := range [][2]*corev1.Pod{{&a[0], &a[1]}, {&b[0], &b[1]}, {&c[0], &c[1]}, {&a[0], cache}, {cache, &a[0]}, {&b[0], otherCache}, {&a[0], approved}, {approved, &a[0]}} {
+		for _, pair := range [][2]*corev1.Pod{{&a[0], &a[1]}, {&b[0], &b[1]}, {&c[0], &c[1]}, {&a[0], cache}, {cache, &a[0]}, {&b[0], otherCache}, {&a[0], outsider}, {cache, outsider}} {
 			source, target := pair[0], pair[1]
 			ginkgo.By(fmt.Sprintf("allow %s/%s -> %s/%s", source.Namespace, source.Name, target.Namespace, target.Name))
 			gomega.Eventually(func() error { return networkTestRequest(source, target, true) }, 30*time.Second, time.Second).Should(gomega.Succeed())
@@ -111,7 +111,7 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 		ginkgo.By("allow DNS egress")
 		output, err := networkTestExec(&a[0], "nslookup", "kubernetes.default.svc.cluster.local")
 		gomega.Expect(err).NotTo(gomega.HaveOccurred(), output)
-		for _, pair := range [][2]*corev1.Pod{{&a[0], &b[0]}, {&b[0], &a[0]}, {&a[0], &c[0]}, {&c[0], &a[0]}, {outsider, &a[0]}, {&a[0], outsider}, {&a[0], otherCache}, {otherCache, &a[0]}, {cache, otherCache}} {
+		for _, pair := range [][2]*corev1.Pod{{&a[0], &b[0]}, {&b[0], &a[0]}, {&a[0], &c[0]}, {&c[0], &a[0]}, {outsider, &a[0]}, {outsider, cache}, {&a[0], otherCache}, {otherCache, &a[0]}, {cache, otherCache}} {
 			source, target := pair[0], pair[1]
 			ginkgo.By(fmt.Sprintf("deny %s/%s -> %s/%s", source.Namespace, source.Name, target.Namespace, target.Name))
 			gomega.Eventually(func() error { return networkTestRequest(source, target, false) }, 30*time.Second, time.Second).Should(gomega.Succeed())
@@ -119,12 +119,14 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 		policy := &networkingv1.NetworkPolicy{}
 		key := client.ObjectKey{Namespace: jobs[0].Namespace, Name: "trainjob-" + string(jobs[0].UID)}
 		gomega.Expect(k8sClient.Get(ctx, key, policy)).To(gomega.Succeed())
-		ginkgo.By("repair an administrator rule edit on an active policy")
+		gomega.Expect(policy.Spec.PolicyTypes).To(gomega.Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeIngress}))
+		gomega.Expect(policy.Spec.Egress).To(gomega.BeEmpty())
+		ginkgo.By("repair an ingress rule edit on an active policy")
 		policy.Spec.Ingress = append(policy.Spec.Ingress, networkingv1.NetworkPolicyIngressRule{})
 		gomega.Expect(k8sClient.Update(ctx, policy)).To(gomega.Succeed())
 		gomega.Eventually(func(g gomega.Gomega) {
 			g.Expect(k8sClient.Get(ctx, key, policy)).To(gomega.Succeed())
-			g.Expect(policy.Spec.Ingress).To(gomega.HaveLen(2))
+			g.Expect(policy.Spec.Ingress).To(gomega.HaveLen(1))
 		}, 30*time.Second, time.Second).Should(gomega.Succeed())
 		ginkgo.By("recreate a deleted policy")
 		oldUID := policy.UID
@@ -155,7 +157,7 @@ func networkTestPod(namespace, name string, labels map[string]string) *corev1.Po
 }
 
 func networkTestRequest(source, target *corev1.Pod, allowed bool) error {
-	output, err := networkTestExec(source, "wget", "-T", "2", "-qO-", "http://"+target.Status.PodIP+":8080")
+	output, err := networkTestExec(source, "wget", "-T", "2", "-qO-", "http://"+net.JoinHostPort(target.Status.PodIP, "8080"))
 	if allowed {
 		if err != nil {
 			return fmt.Errorf("request failed: %w: %s", err, output)

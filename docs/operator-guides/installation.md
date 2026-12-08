@@ -119,7 +119,7 @@ kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0       
 
 ## TrainJob network isolation
 
-Isolation is disabled by default. To enable it, set the following controller
+Ingress isolation is disabled by default. To enable it, set the following controller
 Configuration (under `manager.config` in Helm values). For Kustomize, patch
 `manifests/base/manager/controller_manager_config.yaml` through your overlay.
 Restart the controller after configuration changes.
@@ -127,65 +127,38 @@ Restart the controller after configuration changes.
 ```yaml
 networkPolicy:
   enabled: true
-  ingress: []
-  egress: []
 ```
 
-The controller automatically allows DNS to `kube-dns`/`node-local-dns` pods in
-`kube-system` and the Trainer status service when enabled. Status access uses its
-Service pod selector and target port; changes to that Service refresh active-job
-policies. No ML engineer API or SDK changes are needed.
+Trainer restricts ingress to each job's workload pods and private cache to pods
+belonging to that same TrainJob in the same namespace. Jobs using the same runtime
+remain isolated from each other. No feature gate, TrainingRuntime fields,
+TrainJob API/SDK changes or tenant opt-out are introduced.
 
-API-server access is not automatically allowed or discovered. If a workload needs
-it, add standard selector-based or static IP/CIDR egress rules and the required
-ports for your cluster. Service address translation and NetworkPolicy evaluation
-order vary by CNI; validate the rules on your platform rather than assuming that
-a Service IP or backend IP allowance is portable.
-
-Before enabling, platform owners should add administrator rules for:
-
-- Approved storage/download destinations, shared caches and required API-server access.
-- Custom DNS paths, service meshes and monitoring used by their runtimes.
-- Matching ingress on independently isolated shared caches or infrastructure.
-
-For example, these Helm values allow HTTPS to an approved storage network:
-
-```yaml
-manager:
-  config:
-    networkPolicy:
-      enabled: true
-      egress:
-        - to:
-            - ipBlock:
-                cidr: 192.0.2.0/24 # Replace with your approved storage network.
-          ports:
-            - protocol: TCP
-              port: 443
-```
-
-Rules apply to every job and cache, with at most 128 rules per direction.
-Invalid administrator rules are rejected at controller startup.
-External destinations remain denied unless approved by the platform owner.
-NetworkPolicy cannot allow DNS names; an empty rule allows all traffic in its direction.
-Custom NodeLocal DNS and Service NAT behavior can require additional rules; verify
-connectivity with your CNI before enabling isolation for existing workloads.
+Trainer does not restrict egress. DNS, Trainer status, Kubernetes APIs and storage
+remain reachable when permitted by existing platform policies. Jobs can also reach
+unprotected services and external destinations. This setting provides inbound
+job/cache isolation, not outbound containment. Trainer does not discover network
+infrastructure or watch Services or EndpointSlices for policy construction.
 
 Each job gets `trainjob-<UID>` for JobSet pods and `trainjob-cache-<UID>` for
-private LWS cache pods, allowing same-namespace communication within that job
-and its cache plus administrator exceptions. Cache names exceeding the 63-character
-label limit omit the cache policy. Policies precede workloads; apply failures block
-new workloads with errors and Events. Active jobs have edited/deleted policies
-repaired. Finished jobs retain existing policies until deletion, but do not gain
-policies when enabling. Disabling and restarting removes owned policies, including
-for finished jobs; foreign policies are never adopted or deleted. No TrainJob
-API/SDK changes or tenant opt-out are introduced.
+private LWS cache pods. Cache names exceeding the 63-character label limit omit
+the cache policy. Policies precede workloads; apply failures block new workloads
+with errors and Events. Active jobs have edited/deleted policies repaired.
+Finished jobs retain existing policies until deletion, but do not gain policies
+when enabling. Disabling and restarting removes owned policies, including for
+finished jobs; foreign policies are never adopted or deleted.
+
+Platform owners can allow additional ingress, such as monitoring or approved
+shared-cache clients, through separate Kubernetes NetworkPolicies. Policies are
+additive: another policy can broaden ingress access. Existing egress restrictions
+and ingress restrictions on shared services still apply.
 
 Use a NetworkPolicy-capable CNI and verify allowed and denied connections.
-Policies are additive and propagation is not atomic; existing connections are
-CNI-specific. Prevent tenants from spoofing controller pod labels, modifying
-operator configuration, or creating bypass policies. This is network isolation,
-not authentication, encryption, or a boundary against namespace administrators.
+Policy propagation is not atomic; existing connections are CNI-specific.
+Prevent tenants from spoofing controller pod labels, modifying operator
+configuration, or creating bypass policies. This is not authentication,
+encryption, or a boundary against namespace administrators. Validate custom
+networking and service meshes before enabling isolation for existing workloads.
 
 Run the real-network regression on a disposable cluster configured with
 `test/e2e/testdata/network-policy-values.yaml` (HTTP workloads and cache-label
@@ -196,6 +169,9 @@ webhook requires metadata that only LWS-managed pods receive:
 TRAINER_NETWORK_POLICY_E2E=true go test ./test/e2e \
   -ginkgo.focus='TrainJob network isolation' -ginkgo.v
 ```
+
+The suite checks same-job and cache communication, cross-job and cross-namespace
+ingress denial, egress to an unprotected service, DNS, policy repair and cleanup.
 
 ## Change the Feature Gates Configuration
 

@@ -17,13 +17,3 @@ manager:
   config:
     networkPolicy:
       enabled: true
-      ingress:
-        - from:
-            - podSelector:
-                matchLabels:
-                  network-policy-test-allowed: "true"
-      egress:
-        - to:
-            - podSelector:
-                matchLabels:
-                  network-policy-test-allowed: "true"
