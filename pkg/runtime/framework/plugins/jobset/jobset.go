@@ -473,8 +473,7 @@ func (j *JobSet) syncPodNetwork(info *runtime.Info, trainJob *trainer.TrainJob) 
 // PodSets.Count is the total number of Pods across all replicas, so each replicated Job
 // gets PodSets.Count / replicas Pods.
 // Completions follows the count too, except for a Job that is not the trainer and whose
-// count was not changed by the TrainJob: that Job keeps the Completions of its template, so
-// an Indexed initializer processing 8 shards 2 at a time still runs all 8.
+// count was not changed by the TrainJob (see runtime.EffectiveCompletions).
 func (j *JobSet) syncParallelCount(info *runtime.Info) error {
 	if info == nil {
 		return nil
@@ -495,12 +494,9 @@ func (j *JobSet) syncParallelCount(info *runtime.Info) error {
 					return err
 				}
 				jobSpec := rJob.Template.Spec
-				isTrainer := ptr.Deref(ps.Ancestor, "") == constants.AncestorTrainer
-				keepCompletions := !isTrainer && jobSpec.Completions != nil && ptr.Deref(jobSpec.Parallelism, 1) == count
+				completions := runtime.EffectiveCompletions(runtime.IsTrainerPodSet(ps), count, jobSpec.Parallelism, jobSpec.Completions)
 				jobSpec.Parallelism = &count
-				if !keepCompletions {
-					jobSpec.Completions = &count
-				}
+				jobSpec.Completions = &completions
 				break
 			}
 		}
