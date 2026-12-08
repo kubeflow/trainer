@@ -53,15 +53,14 @@ spec:
                         runAsUser: 1000
                         seccompProfile:
                           type: RuntimeDefault
-                      # The image sets no WORKDIR or HOME, so the non-root node would start
-                      # in "/" with HOME=/, neither writable. Use a writable emptyDir for both.
-                      workingDir: /workspace
+                      # The image sets no HOME, so as UID 1000 it would be the unwritable "/".
+                      # Use a dedicated emptyDir so no path from a custom image is hidden.
                       env:
                         - name: HOME
-                          value: /workspace
+                          value: /home/trainer
                       volumeMounts:
-                        - name: workspace
-                          mountPath: /workspace
+                        - name: home
+                          mountPath: /home/trainer
                   volumes:
-                    - name: workspace
+                    - name: home
                       emptyDir: {}
