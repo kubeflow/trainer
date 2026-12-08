@@ -63,7 +63,7 @@ spec:
             persistentVolumeClaim:
               claimName: ml-team-training-pvc
         containers:
-          - name: trainer
+          - name: node
             volumeMounts:
               - name: training-data
                 mountPath: /workspace/data
@@ -92,7 +92,7 @@ spec:
                             persistentVolumeClaim:
                               claimName: ml-team-training-pvc
                         containers:
-                          - name: trainer
+                          - name: node
                             volumeMounts:
                               - name: training-data
                                 mountPath: /workspace/data
@@ -129,7 +129,7 @@ runtimePatches:
                       nodeSelector:
                         accelerator: nvidia-tesla-v100
                       containers:
-                        - name: trainer          # matches container name in the Runtime
+                        - name: node             # matches container name in the Runtime
                           volumeMounts:
                             - name: workspace
                               mountPath: /workspace
@@ -246,7 +246,7 @@ runtimePatches:
                           persistentVolumeClaim:
                             claimName: ml-team-training-pvc
                       containers:
-                        - name: trainer
+                        - name: node
                           volumeMounts:
                             - name: training-data
                               mountPath: /workspace/data
@@ -294,7 +294,7 @@ way to pass environment variables.
 
 ### Trainer Container Fields
 
-You cannot override `command`, `args`, or `image` for the `trainer` container in the
+You cannot override `command`, `args`, or `image` for the `node` container in the
 `node` replicatedJob using `RuntimePatches`. Use the `Trainer` API fields in the TrainJob spec for
 those.
 

@@ -13,7 +13,7 @@ You have to [install Volcano](https://volcano.sh/en/docs/installation/) in your 
 
 ## Enable Volcano Plugin
 
-Volcano scheduling can be enabled through the `podGroupPolicy` field in your `TrainJob` specification.
+Volcano scheduling can be enabled through the `podGroupPolicy` field in a `TrainingRuntime` or `ClusterTrainingRuntime` specification.
 
 ### Gang Scheduling
 
@@ -59,12 +59,17 @@ and scheduled based on their priority and available capacity.
 
 First, you have to [create a custom queue](https://volcano.sh/en/docs/tutorials/#step-1-create-a-custom-queue).
 
-Then, reference this queue in the annotations of `TrainJob`:
+Then, reference this queue in a `TrainJob` via `runtimePatches`:
 
 ```yaml
 spec:
-  annotations:
-    scheduling.volcano.sh/queue-name: "high-priority-queue"
+  runtimePatches:
+    - manager: trainer.kubeflow.org/kubeflow-sdk
+      trainingRuntimeSpec:
+        template:
+          metadata:
+            annotations:
+              scheduling.volcano.sh/queue-name: "high-priority-queue"
 ```
 
 Alternatively, you can specify the queue in the annotations of **runtime** for multiple `TrainJobs`:

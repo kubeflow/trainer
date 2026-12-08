@@ -47,6 +47,7 @@ import (
 )
 
 func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
+	const testCACert = "test-ca-cert-data"
 
 	resRequests := corev1.ResourceList{
 		corev1.ResourceCPU: resource.MustParse("1"),
@@ -147,9 +148,7 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 		},
 	}
 	cmpOpts := []cmp.Option{
-		cmpopts.SortSlices(func(a, b runtime.Object) bool {
-			return a.GetObjectKind().GroupVersionKind().String() < b.GetObjectKind().GroupVersionKind().String()
-		}),
+		cmpopts.SortSlices(testingutil.CompareObjectsByGVKAndName),
 		cmpopts.EquateEmpty(),
 		cmpopts.SortMaps(func(a, b string) bool { return a < b }),
 	}
@@ -157,13 +156,15 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			clientBuilder := testingutil.NewClientBuilder()
+			clientBuilder := testingutil.NewClientBuilder().
+				WithObjects(testingutil.MakeWebhookCertSecret(testCACert))
 			if tc.clusterTrainingRuntime != nil {
 				clientBuilder.WithObjects(tc.clusterTrainingRuntime)
 			}
 			c := clientBuilder.Build()
 
-			trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), nil)
+			cfg := testingutil.DefaultTestConfiguration()
+			trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +174,7 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 				t.Fatal("Failed type assertion from Runtime interface to TrainingRuntime")
 			}
 
-			clTrainingRuntime, err := NewClusterTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), nil)
+			clTrainingRuntime, err := NewClusterTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +189,11 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 				t.Errorf("Pipeline built unrecognizable objects: %v", err)
 			}
 
-			if diff := cmp.Diff(tc.wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
+			wantObjs := tc.wantObjs
+			if tc.wantError == nil {
+				wantObjs = testingutil.WithExpectedTrainJobStatus(wantObjs, tc.trainJob, constants.Node, testCACert)
+			}
+			if diff := cmp.Diff(wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
 				t.Errorf("Unexpected objects (-want,+got):\n%s", diff)
 			}
 		})
@@ -296,6 +301,20 @@ func TestClusterTrainingRuntimeValidateObjects(t *testing.T) {
 	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobWorkloadAwareScheduling, true)
 	validRuntime := testingutil.MakeClusterTrainingRuntimeWrapper("test-runtime").Obj()
+	staleSnapshot := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-job-runtime-snapshot",
+			Namespace: metav1.NamespaceDefault,
+			OwnerReferences: []metav1.OwnerReference{{
+				UID:        "uid-deleted-test-job",
+				Controller: ptr.To(true),
+			}},
+		},
+	}
+	recreatedTrainJob := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+		UID("uid-test-job").
+		RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+		Obj()
 
 	deprecatedRuntime := testingutil.MakeClusterTrainingRuntimeWrapper("deprecated-runtime").Obj()
 	deprecatedRuntime.Labels = map[string]string{
@@ -304,7 +323,9 @@ func TestClusterTrainingRuntimeValidateObjects(t *testing.T) {
 
 	cases := map[string]struct {
 		trainJob        *trainer.TrainJob
+		oldTrainJob     *trainer.TrainJob
 		existingRuntime *trainer.ClusterTrainingRuntime
+		existingObjects []client.Object
 		wantErrs        field.ErrorList
 		wantWarnings    admission.Warnings
 	}{
@@ -369,6 +390,21 @@ func TestClusterTrainingRuntimeValidateObjects(t *testing.T) {
 				field.Forbidden(field.NewPath("spec", "trainer", "resourceClaimsPerNode"), ""),
 			},
 		},
+		"succeeds on create when the snapshot of a deleted TrainJob still exists": {
+			trainJob:        recreatedTrainJob,
+			existingRuntime: validRuntime,
+			existingObjects: []client.Object{staleSnapshot},
+			wantErrs:        nil,
+		},
+		"returns internal error on update when the snapshot belongs to another TrainJob": {
+			trainJob:        recreatedTrainJob,
+			oldTrainJob:     recreatedTrainJob,
+			existingRuntime: validRuntime,
+			existingObjects: []client.Object{staleSnapshot},
+			wantErrs: field.ErrorList{
+				field.InternalError(field.NewPath("spec", "runtimeRef"), errors.New("unable to get runtime snapshot: invalid runtime snapshot: a snapshot configmap exists but is owned by another object")),
+			},
+		},
 	}
 
 	for name, tc := range cases {
@@ -380,6 +416,7 @@ func TestClusterTrainingRuntimeValidateObjects(t *testing.T) {
 			if tc.existingRuntime != nil {
 				clientBuilder = clientBuilder.WithObjects(tc.existingRuntime)
 			}
+			clientBuilder = clientBuilder.WithObjects(tc.existingObjects...)
 			c := clientBuilder.Build()
 
 			// Initialize the runtime factory (ClusterTrainingRuntime requires TrainingRuntime to be initialized first)
@@ -393,9 +430,19 @@ func TestClusterTrainingRuntimeValidateObjects(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			warnings, fieldErrors := clTrainingRuntime.ValidateObjects(ctx, nil, tc.trainJob)
+			warnings, fieldErrors := clTrainingRuntime.ValidateObjects(ctx, tc.oldTrainJob, tc.trainJob)
 
-			if diff := cmp.Diff(tc.wantErrs, fieldErrors, cmpopts.IgnoreFields(field.Error{}, "Detail")); diff != "" {
+			if diff := cmp.Diff(tc.wantErrs, fieldErrors,
+				cmpopts.IgnoreFields(field.Error{}, "Detail"),
+				cmp.FilterPath(func(p cmp.Path) bool {
+					sf, ok := p.Last().(cmp.StructField)
+					return ok && sf.Name() == "BadValue"
+				}, cmp.Transformer("ErrorString", func(v any) any {
+					if err, ok := v.(error); ok {
+						return err.Error()
+					}
+					return v
+				}))); diff != "" {
 				t.Errorf("Unexpected field errors (-want,+got):\n%s", diff)
 			}
 

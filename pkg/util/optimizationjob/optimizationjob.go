@@ -21,7 +21,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,6 +51,36 @@ func GetAlgorithmServiceName(optJob *trainer.OptimizationJob) string {
 		prefix = strings.TrimRight(prefix[:maxPrefix-len(shortHash)-1], "-") + "-" + shortHash
 	}
 	return fmt.Sprintf("%s%s", prefix, suffix)
+}
+
+// ParameterEnvName returns the trainer environment variable that carries the value of a
+// hyperparameter. The parameter name is uppercased to follow environment variable conventions.
+func ParameterEnvName(paramName string) string {
+	return constants.EnvVarPrefix + strings.ToUpper(paramName)
+}
+
+// parameterValues returns the hyperparameter values injected into a trial TrainJob, keyed by
+// the parameter names from the OptimizationJob spec.
+func parameterValues(optJob *trainer.OptimizationJob, tj *trainer.TrainJob) map[string]string {
+	values := make(map[string]string)
+	if tj.Spec.Trainer == nil {
+		return values
+	}
+	envValues := make(map[string]string, len(tj.Spec.Trainer.Env))
+	for _, env := range tj.Spec.Trainer.Env {
+		envValues[env.Name] = env.Value
+	}
+	for _, param := range optJob.Spec.Parameters {
+		// Trials created by earlier releases keep the original case in the env var name.
+		value, ok := envValues[constants.EnvVarPrefix+param.Name]
+		if !ok {
+			value, ok = envValues[ParameterEnvName(param.Name)]
+		}
+		if ok {
+			values[param.Name] = value
+		}
+	}
+	return values
 }
 
 func getAlgorithmName(optJob *trainer.OptimizationJob) string {
@@ -164,18 +196,8 @@ func ExtractBestResult(optJob *trainer.OptimizationJob, trainJobs []trainer.Trai
 	}
 
 	// Sort parameters alphabetically to avoid non-deterministic status updates
-	paramMap := make(map[string]string)
-	var paramNames []string
-
-	if bestJob.Spec.Trainer != nil {
-		for _, env := range bestJob.Spec.Trainer.Env {
-			if strings.HasPrefix(env.Name, constants.EnvVarPrefix) {
-				paramName := strings.TrimPrefix(env.Name, constants.EnvVarPrefix)
-				paramNames = append(paramNames, paramName)
-				paramMap[paramName] = env.Value
-			}
-		}
-	}
+	paramMap := parameterValues(optJob, bestJob)
+	paramNames := slices.Collect(maps.Keys(paramMap))
 
 	sort.Strings(paramNames)
 	for _, name := range paramNames {
@@ -286,18 +308,16 @@ func BuildSuggestionRequest(optJob *trainer.OptimizationJob, trainJobs []trainer
 		}
 
 		// Reconstruct ParameterAssignments from TrainJob EnvVars
-		if tj.Spec.Trainer != nil {
-			for _, env := range tj.Spec.Trainer.Env {
-				if strings.HasPrefix(env.Name, constants.EnvVarPrefix) {
-					paramName := strings.TrimPrefix(env.Name, constants.EnvVarPrefix)
-					trial.Spec.ParameterAssignments.Assignments = append(
-						trial.Spec.ParameterAssignments.Assignments,
-						&katibapi.ParameterAssignment{
-							Name:  paramName,
-							Value: env.Value,
-						},
-					)
-				}
+		values := parameterValues(optJob, &tj)
+		for _, param := range optJob.Spec.Parameters {
+			if value, ok := values[param.Name]; ok {
+				trial.Spec.ParameterAssignments.Assignments = append(
+					trial.Spec.ParameterAssignments.Assignments,
+					&katibapi.ParameterAssignment{
+						Name:  param.Name,
+						Value: value,
+					},
+				)
 			}
 		}
 

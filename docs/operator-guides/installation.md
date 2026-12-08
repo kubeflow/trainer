@@ -26,7 +26,7 @@ kind create cluster # or minikube start
 Run the following command to deploy a released version of Kubeflow Trainer control plane:
 
 ```bash
-export VERSION=v2.3.0
+export VERSION=v2.4.0
 helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
     --namespace kubeflow-system \
     --create-namespace \
@@ -44,7 +44,7 @@ helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
 ```
 
 :::{note}
-The Trainer CRDs (`TrainJob`, `TrainingRuntime`, `ClusterTrainingRuntime`) are installed by the chart by default.
+The Trainer CRDs (`TrainJob`, `TrainingRuntime`, `ClusterTrainingRuntime`, `OptimizationJob`) are installed by the chart by default.
 If you manage the CRDs out-of-band (previously via Helm's `--skip-crds` flag), set `--set crds.enabled=false` to skip
 installing them with the chart.
 :::
@@ -116,6 +116,81 @@ NAME                                                  READY   STATUS    RESTARTS
 jobset-controller-manager-54968bd57b-88dk4            2/2     Running   0          65s
 kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0          65s
 ```
+
+## Change the Feature Gates Configuration
+
+Kubeflow Trainer uses a mechanism similar to [Kubernetes Feature Gates](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/) to stage new features on `kubeflow-trainer-controller-manager`. All Trainer feature gates, defaults, and dependencies are defined in [`pkg/features/features.go`](https://github.com/kubeflow/trainer/blob/master/pkg/features/features.go).
+
+You can configure feature gates through the controller `Configuration` ConfigMap (via Kustomize or Helm values):
+
+- **Edit the `kubeflow-trainer-config` `ConfigMap` (Kustomize)** and add the `featureGates` map under `controller_manager_config.yaml`:
+
+   ```yaml
+   apiVersion: v1
+   kind: ConfigMap
+   metadata:
+     name: kubeflow-trainer-config
+     namespace: kubeflow-system
+   data:
+     controller_manager_config.yaml: |
+       apiVersion: config.trainer.kubeflow.org/v1alpha1
+       kind: Configuration
+       featureGates:
+         TrainJobDynamicResourceAllocation: true
+   ```
+
+   After changing the `ConfigMap`, restart the `kubeflow-trainer-controller-manager` Deployment so the controller picks up the updated configuration at startup:
+
+   ```bash
+   kubectl rollout restart deployment/kubeflow-trainer-controller-manager -n kubeflow-system
+   ```
+
+- **With Helm**, set values under `manager.config.featureGates` (defined in [`charts/kubeflow-trainer/values.yaml`](https://github.com/kubeflow/trainer/blob/master/charts/kubeflow-trainer/values.yaml)). On an existing release, pass `--reuse-values` (or pass your complete values file with `-f values.yaml`) and set `VERSION` to the installed chart version so other custom Helm values are preserved:
+
+   ```bash
+   helm upgrade kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
+       --namespace kubeflow-system \
+       --version ${VERSION#v} \
+       --reuse-values \
+       --set manager.config.featureGates.TrainJobDynamicResourceAllocation=true
+   ```
+
+### Feature Gate Lifecycle and Compatibility
+
+| Stage | Default | Operator Can Toggle? | Stability & Upgrade Expectations |
+| --- | --- | --- | --- |
+| **Alpha** | `false` *(disabled)* | Yes (`true` / `false`) | Experimental. May contain bugs, change in backward-incompatible ways, or be removed at any point without deprecation or backwards/forwards compatibility guarantees. Not recommended for production. |
+| **Beta** | `true` *(enabled)* | Yes (`true` / `false`) | Feature-complete and tested. Treated with GA-level compatibility expectations (no breaking changes); operators can still disable a Beta gate (`=false`) as an opt-out if needed. |
+| **GA** | `true` *(locked)* | **No** *(locked to `true`)* | Permanently enabled (`LockToDefault: true`). Passing `<FeatureName>=false` fails controller startup. GA features graduate without a separate enable/disable flag unless Beta feedback shows operators need an opt-out, and GA gates remain in the binary for at least two minor releases before removal (as agreed in [maintainer discussion](https://github.com/kubeflow/trainer/issues/4566#issuecomment-7384858920)). |
+
+:::{note}
+Once a feature gate reaches GA (`LockToDefault: true`), remove any explicit `=false` setting from Helm values and `controller_manager_config.yaml` before upgrading. Once a GA gate is later removed from the binary after its retention window, remove any remaining `=true` references as well, because unrecognized feature gates prevent `kubeflow-trainer-controller-manager` from starting.
+:::
+
+### Feature Gates for Alpha and Beta Features
+
+Each row below records when a feature gate entered a maturity stage (`Since`), when it transitioned to the next stage (`Until`), and any required gates (`Dependencies`):
+
+| Feature | Default | Stage | Since | Until | Dependencies |
+| --- | --- | --- | --- | --- | --- |
+| `OptimizationJob` | `false` | Alpha | `v2.4` | — | `TrainJobStatus` |
+| `TrainJobDynamicResourceAllocation` | `false` | Alpha | `v2.4` | — | — |
+| `TrainJobStatus` | `false` | Alpha | `v2.2` | `v2.5` | — |
+| `TrainJobStatus` | `true` | Beta | `v2.5` | — | — |
+| `TrainJobWorkloadAwareScheduling` | `false` | Alpha | `v2.4` | — | — |
+
+Enabling a gate while any entry in its **Dependencies** column is disabled fails controller startup (for example, setting `OptimizationJob=true` with `TrainJobStatus=false` fails with `OptimizationJob is enabled, but depends on features that are disabled: [TrainJobStatus]`).
+
+Feature details and prerequisites:
+
+- **`OptimizationJob`**: Enables the `OptimizationJob` controller and webhooks (requires `TrainJobStatus`). See [OptimizationJob](../user-guides/optimizationjob).
+- **`TrainJobDynamicResourceAllocation`**: Enables Kubernetes DRA support (`spec.trainer.resourceClaimsPerNode` and DRA `runtimePatches`). See [Dynamic Resource Allocation (DRA)](dynamic-resource-allocation).
+- **`TrainJobStatus`**: Enables the TrainJob status server and `trainjobstatus` plugin for real-time progress and metrics reporting. See [TrainJob Progress and Training Metrics](../user-guides/trainjob-progress).
+- **`TrainJobWorkloadAwareScheduling`**: Enables `spec.scheduling` and `Workload`/`PodGroup` creation (`scheduling.k8s.io/v1beta1`). See [Workload-Aware Scheduling](workload-aware-scheduling).
+
+### Feature Gates for Graduated or Deprecated Features
+
+No Kubeflow Trainer feature gates have reached GA, been deprecated, or been removed yet. As feature gates graduate to GA (locked to `true` for at least two minor releases before removal, per [maintainer consensus](https://github.com/kubeflow/trainer/issues/4566#issuecomment-7384858920)) or are deprecated, their `GA` and `Deprecated` stage history will be tracked here.
 
 ## Next Steps
 
