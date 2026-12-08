@@ -3439,9 +3439,10 @@ func TestMPIRuntimePodCounts(t *testing.T) {
 					Trainer(trainJobTrainer.Obj()).
 					Obj()
 
-				clientBuilder := testingutil.NewClientBuilder().WithObjects(trainingRuntime)
+				clientBuilder := testingutil.NewClientBuilder().
+					WithObjects(trainingRuntime, testingutil.MakeWebhookCertSecret("test-ca-cert-data"))
 				c := clientBuilder.Build()
-				r, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), nil)
+				r, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), testingutil.DefaultTestConfiguration())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -3463,7 +3464,9 @@ func TestMPIRuntimePodCounts(t *testing.T) {
 							got[rJob.Name] = ptr.Deref(rJob.Template.Spec.Parallelism, 1)
 						}
 					case *corev1.ConfigMap:
-						hostfile = o.Data[constants.MPIHostfileName]
+						if h, ok := o.Data[constants.MPIHostfileName]; ok {
+							hostfile = h
+						}
 					}
 				}
 				want := map[string]int32{constants.Node: tc.wantNode, constants.Launcher: tc.wantLauncher}
