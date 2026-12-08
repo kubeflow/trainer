@@ -138,7 +138,7 @@ type MetricsAuthConfig struct {
 type ControllerHealth struct {
 	// healthProbeBindAddress is the TCP address that the controller should bind to
 	// for serving health probes
-	// It can be set to "0" or "" to disable serving the health probe.
+	// It can be set to "0" to disable serving the health probe.
 	// Defaults to ":8081".
 	// +optional
 	// +kubebuilder:default=":8081"

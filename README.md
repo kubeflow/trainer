@@ -152,12 +152,18 @@ Please refer to the [CHANGELOG](CHANGELOG/) directory.
 ## Kubeflow Training Operator V1
 
 Kubeflow Trainer project is currently in <strong>alpha</strong> status, and APIs may change.
-If you are using Kubeflow Training Operator V1, please refer [to this migration document](https://trainer.kubeflow.org/en/latest/operator-guides/migration.html).
 
-Kubeflow Community will maintain the Training Operator V1 source code at
+**Training Operator V1 will reach end of life on June 4 2027.** After that date, the Training
+Operator V1 receives no further releases, bug fixes, security patches, or support from
+the maintainers. If you are still using Kubeflow Training Operator V1, please refer
+[to this migration document](https://trainer.kubeflow.org/en/latest/operator-guides/migration.html)
+to migrate your workloads to the `TrainJob` API.
+
+After that date, the Training Operator V1 source code will remain available, but unsupported, at
 [the `release-1.9` branch](https://github.com/kubeflow/trainer/tree/release-1.9).
 
 You can find the documentation for Kubeflow Training Operator V1 in [these guides](https://trainer.kubeflow.org/en/latest/legacy-v1/index.html).
+These guides will be removed from the documentation after that date.
 
 ## Acknowledgement
 

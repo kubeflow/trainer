@@ -142,6 +142,10 @@ Examples:
 - chore(ci): Remove unused scripts
 - feat(docs): Create guide for LLM Fine-Tuning
 
+### Requesting Pull Request Reviews
+
+Please check [these guidelines to request PR reviews](https://www.kubeflow.org/docs/about/contributing/#requesting-pull-request-reviews).
+
 ### Kubeflow Enhancement Proposal (KEP)
 
 For any significant features or enhancement for Kubeflow Trainer project we follow the
