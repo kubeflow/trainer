@@ -2535,3 +2535,95 @@ func TestConstructAlgorithmService(t *testing.T) {
 		t.Errorf("expected controller reference to test-optjob, got %v", controllerRef)
 	}
 }
+
+func TestCleanupActiveTrials(t *testing.T) {
+	ownerRefs := []metav1.OwnerReference{{
+		APIVersion: trainer.GroupVersion.String(),
+		Kind:       trainer.OptimizationJobKind,
+		Name:       "test-optjob",
+		UID:        "test-uid-123",
+		Controller: ptr.To(true),
+	}}
+	trial := func(name string, conditions []metav1.Condition) *trainer.TrainJob {
+		return &trainer.TrainJob{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            name,
+				Namespace:       metav1.NamespaceDefault,
+				OwnerReferences: ownerRefs,
+			},
+			Status: trainer.TrainJobStatus{Conditions: conditions},
+		}
+	}
+	activeTrial := func(name string) *trainer.TrainJob { return trial(name, nil) }
+	finishedTrial := func(name string) *trainer.TrainJob {
+		return trial(name, []metav1.Condition{{Type: trainer.TrainJobComplete, Status: metav1.ConditionTrue}})
+	}
+
+	cases := map[string]struct {
+		trials       []*trainer.TrainJob
+		wantDeleted  sets.Set[string]
+		wantRetained sets.Set[string]
+	}{
+		"deletes running trials and keeps finished ones": {
+			trials:       []*trainer.TrainJob{activeTrial("tj-active"), finishedTrial("tj-done")},
+			wantDeleted:  sets.New("tj-active"),
+			wantRetained: sets.New("tj-done"),
+		},
+		"no running trials is a no-op": {
+			trials:       []*trainer.TrainJob{finishedTrial("tj-done")},
+			wantDeleted:  sets.New[string](),
+			wantRetained: sets.New("tj-done"),
+		},
+		"empty trial list is a no-op": {
+			trials:       nil,
+			wantDeleted:  sets.New[string](),
+			wantRetained: sets.New[string](),
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+
+			testScheme := runtime.NewScheme()
+			_ = trainer.AddToScheme(testScheme)
+
+			var initObjs []client.Object
+			var trials []trainer.TrainJob
+			for _, tj := range tc.trials {
+				initObjs = append(initObjs, tj)
+				trials = append(trials, *tj)
+			}
+
+			cli := utiltesting.NewClientBuilder().
+				WithScheme(testScheme).
+				WithStatusSubresource(&trainer.TrainJob{}).
+				WithObjects(initObjs...).
+				Build()
+
+			r := &OptimizationJobReconciler{
+				Client: cli,
+				Scheme: testScheme,
+				Log:    ctrl.Log.WithName("optimizationjob-controller"),
+			}
+
+			if err := r.cleanupActiveTrials(ctx, trials); err != nil {
+				t.Fatalf("cleanupActiveTrials() returned error: %v", err)
+			}
+
+			for trialName := range tc.wantDeleted {
+				var got trainer.TrainJob
+				err := cli.Get(ctx, types.NamespacedName{Name: trialName, Namespace: metav1.NamespaceDefault}, &got)
+				if !apierrors.IsNotFound(err) {
+					t.Errorf("expected TrainJob %q to be deleted, got err: %v", trialName, err)
+				}
+			}
+			for trialName := range tc.wantRetained {
+				var got trainer.TrainJob
+				if err := cli.Get(ctx, types.NamespacedName{Name: trialName, Namespace: metav1.NamespaceDefault}, &got); err != nil {
+					t.Errorf("expected TrainJob %q to be retained, got err: %v", trialName, err)
+				}
+			}
+		})
+	}
+}

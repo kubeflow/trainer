@@ -317,6 +317,9 @@ func (r *OptimizationJobReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// 3. Ignore completed jobs and trigger cleanup
 	if isJobCompleted(optJob) {
 		r.clearTrialExpectations(req.NamespacedName)
+		if cleanupErr := r.cleanupActiveTrials(ctx, trainJobs); cleanupErr != nil {
+			return ctrl.Result{}, cleanupErr
+		}
 		return ctrl.Result{}, r.cleanupAlgorithmService(ctx, optJob)
 	}
 
@@ -480,6 +483,26 @@ func (r *OptimizationJobReconciler) cleanupAlgorithmService(ctx context.Context,
 	if err := client.IgnoreNotFound(r.Delete(ctx, svc)); err != nil {
 		log.Error(err, "Failed to cleanup Algorithm Service")
 		return err
+	}
+	return nil
+}
+
+// cleanupActiveTrials deletes the trial TrainJobs that are still running once the
+// OptimizationJob has reached a terminal state. Without this, a job that stops on a
+// failed trial leaves its sibling trials running and holding pods and accelerators
+// until the OptimizationJob itself is garbage collected.
+func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, trainJobs []trainer.TrainJob) error {
+	log := ctrl.LoggerFrom(ctx)
+	for i := range trainJobs {
+		tj := &trainJobs[i]
+		if trainjob.IsTrainJobFinished(tj) {
+			continue
+		}
+		if err := client.IgnoreNotFound(r.Delete(ctx, tj, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+			log.Error(err, "Failed to delete active trial TrainJob during cleanup", "trainJob", tj.Name)
+			return err
+		}
+		log.Info("Deleted active trial TrainJob during OptimizationJob cleanup", "trainJob", tj.Name)
 	}
 	return nil
 }
