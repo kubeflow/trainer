@@ -104,7 +104,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// nothing to clean up here. If one is ever added, its cleanup must run before this early
 	// return, otherwise the finalizer is never removed and the TrainJob is never deleted.
 	if !trainJob.DeletionTimestamp.IsZero() {
-		log.V(2).Info("Skipping TrainJob being deleted")
+	log.V(2).Info("Skipping TrainJob being deleted", "deletionTimestamp", trainJob.DeletionTimestamp)
 		return ctrl.Result{}, nil
 	}
 
