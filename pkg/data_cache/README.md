@@ -27,14 +27,19 @@ cargo build --release
 docker build -f cmd/data_cache/Dockerfile -t kubeflow_data_cache .
 ```
 
+Both binaries take the host and port to listen on as arguments, and read the table to cache
+from the `METADATA_LOC`, `SCHEMA_NAME` and `TABLE_NAME` environment variables. The head also
+needs `RUNTIME_ENV` or the LWS variables described in
+[Environment Configuration](#environment-configuration) to find its workers.
+
 ### Run the head service
 ```bash
-docker run -p 50051:50051 kubeflow_data_cache head
+docker run -p 50051:50051 kubeflow_data_cache head 0.0.0.0 50051
 ```
 
 ### Run the worker service
 ```bash
-docker run -p 50052:50052 kubeflow_data_cache worker
+docker run -p 50052:50052 kubeflow_data_cache worker 0.0.0.0 50052
 ```
 
 ## Running the System
