@@ -18,6 +18,8 @@ package core
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -63,5 +65,42 @@ func TestRuntimes(t *testing.T) {
 				t.Error("Deleting a key from Runtimes() return value should not affect the persisted runtimes")
 			}
 		})
+	}
+}
+
+func TestNewAndRuntimesConcurrent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	const goroutines = 8
+	var wg sync.WaitGroup
+	errCh := make(chan error, goroutines)
+	for range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			clientBuilder := testingutil.NewClientBuilder()
+			c := clientBuilder.Build()
+			got, err := New(ctx, c, testingutil.AsIndex(clientBuilder), nil)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			clTrainingRuntime, ok := got[ClusterTrainingRuntimeGroupKind].(*ClusterTrainingRuntime)
+			if !ok {
+				errCh <- fmt.Errorf("unexpected ClusterTrainingRuntime type %T", got[ClusterTrainingRuntimeGroupKind])
+				return
+			}
+			if clTrainingRuntime.TrainingRuntime != got[TrainingRuntimeGroupKind] {
+				errCh <- fmt.Errorf("ClusterTrainingRuntime must reuse the TrainingRuntime created by the same New call")
+				return
+			}
+			_ = Runtimes()
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
 	}
 }
