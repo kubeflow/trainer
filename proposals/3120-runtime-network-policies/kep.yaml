@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-title: Network policies for training runtimes
+title: Phase 1 per-TrainJob ingress isolation
 kep-number: 3120
 authors:
   - danvau7
@@ -23,5 +23,6 @@ approvers: []
 stage: alpha
 see-also:
   - https://github.com/kubeflow/trainer/issues/3120
+  - https://github.com/kubeflow/trainer/pull/4308
 feature-gates:
   - name: TrainJobNetworkPolicy

@@ -1,253 +1,161 @@
-# KEP-3120: Network policies for training runtimes
-
-**Deferred working draft.** The runtime API below is reserved for a future phase,
-not part of the current implementation.
+# KEP-3120: Phase 1 per-TrainJob ingress isolation
 
 Author: Dan Ehrlich (@danvau7)
 
-Tracking issue: [kubeflow/trainer#3120](https://github.com/kubeflow/trainer/issues/3120)
+Status: provisional. This proposal records the Phase 1 design for review.
 
-## Current direction: ingress-only isolation
+Tracking issue: [#3120](https://github.com/kubeflow/trainer/issues/3120)
+Implementation: [#4308](https://github.com/kubeflow/trainer/pull/4308)
 
-Following [Robert Bell's December 4 review](https://github.com/kubeflow/trainer/pull/4308#discussion_r4802933520),
-[PR #4308](https://github.com/kubeflow/trainer/pull/4308) starts with ingress-only
-isolation. No current runtime has been identified that needs different egress
-rules per role, so the runtime API and feature gate proposed below are deferred.
-This first phase does not require a KEP or changes to `TrainingRuntimeSpec`.
+## Summary
 
-Platform owners opt in with one controller setting:
-
-```yaml
-networkPolicy:
-  enabled: true
-```
-
-Trainer creates `policyTypes: [Ingress]` policies for each TrainJob's workload
-pods and private cache, allowing ingress only from pods belonging to that job.
-Policies are owned by the TrainJob, applied before workload creation and repaired
-when modified or deleted. Disabling the setting removes Trainer-owned policies.
-An enforcing CNI is required; creating a policy does not guarantee immediate
-network enforcement.
-
-Trainer does not restrict egress in this phase. DNS, status, API and storage
-connections remain subject to existing platform policies, without Trainer-specific
-egress allowances, Service watches or EndpointSlice discovery. Additional ingress
-access, such as monitoring, can be granted through administrator-managed
-NetworkPolicies. Kubernetes policies are additive, so other ingress policies may
-broaden access. This provides inbound job/cache isolation, not outbound containment.
-
-Tests cover same-job and private-cache access, denial across jobs and namespaces,
-unrestricted egress to an unprotected destination, policy repair and cleanup.
-Egress restrictions from issue #3120 remain deferred. Revisit the candidate design
-below when a concrete runtime or role-specific egress requirement is established.
-
-## Deferred proposal
-
-The remaining sections describe a possible later phase, not the behavior of PR #4308.
-
-### Summary
-
-Add optional network policy rules to `TrainingRuntimeSpec`, shared by
-`TrainingRuntime` and `ClusterTrainingRuntime`. Trainer creates separate
-NetworkPolicies for each TrainJob and its private cache, isolating jobs that
-use the same runtime.
-
-The proposed `TrainJobNetworkPolicy` feature gate starts disabled at alpha.
-Job submitters continue selecting an approved runtime through TrainJob or the SDK.
+Add opt-in ingress isolation for each TrainJob and its private cache behind the
+`TrainJobNetworkPolicy` feature gate. The gate starts at alpha, disabled by default.
+Trainer creates and repairs namespaced NetworkPolicies allowing ingress only from
+pods belonging to that job. It does not restrict egress. Phase 1 adds no TrainJob,
+TrainingRuntime or SDK fields.
 
 ## Motivation
 
-Initializers may need model or dataset access that trainer pods do not need.
-Different runtimes may require different storage destinations. Runtime authors
-should describe those requirements without granting every training job the
-same exceptions.
+Training jobs sharing a namespace can otherwise connect to each other's workers
+and private caches unless platform owners maintain policies themselves. Trainer
+already knows the workload identity and lifecycle, so it can automate this inbound
+protection without requiring changes to ML engineer workflows.
+
+The working-group discussion on December 9 selected a simple first phase with a
+feature gate. Runtime and role-specific rules are outside this proposal.
 
 ### Goals
 
-- Define approved access per runtime, with optional initializer-specific rules.
-- Maintain per-job isolation across pod replacement, retries and cleanup.
-- Provide selector-based DNS/status access behind an opt-in feature gate.
+- Restrict ingress to a job's workload and private cache to same-job pods.
+- Preserve communication among that job's workers, initializers and private cache.
+- Reconcile policies before creating workload objects, and repair modified or deleted policies.
+- Use Trainer's existing feature-gate lifecycle to track experimental rollout.
 
 ### Non-Goals
 
-Automatic API-server destination discovery, generic resource templates, PVC
-provisioning, Gateway management, authentication and encryption are outside scope. TrainJob and `runtimePatches` will not expose
-arbitrary policy overrides.
+- Egress restrictions, runtime-specific rules or role-specific networking.
+- New TrainingRuntime fields, tenant overrides or SDK configuration.
+- Service/EndpointSlice discovery or special DNS, status, API or storage allowances.
+- New workload labels, authentication, encryption or isolation from namespace administrators.
 
 ## Proposal
 
-A runtime opts in with `spec.networkPolicy` when the feature gate is enabled.
-An empty object requests baseline isolation; omitting the field preserves existing
-behavior. Common rules apply to the job and its private cache. Optional rules
-target named ReplicatedJobs, such as a dataset initializer.
+A platform owner enables the alpha gate in the controller Configuration:
 
-Trainer renders policies from the TrainJob's runtime snapshot, applies them before
-creating workloads, and repairs modified or deleted policies. Policy errors block
-new workloads. Policy-object creation does not guarantee immediate CNI enforcement.
-
-```mermaid
-flowchart TD
-    R["TrainingRuntime or ClusterTrainingRuntime<br/>networkPolicy rules"] -->|runtime snapshot| C["Trainer controller<br/>feature gate enabled"]
-    J["TrainJob"] -->|reconcile| C
-    A["Platform author"] -->|explicit selectors and static IP rules| R
-    C -->|1. Apply| N["NetworkPolicies owned by this TrainJob"]
-    C -->|2. Create workloads| P["Initializer, trainer and private-cache pods"]
-    N -.->|select job and role| P
+```yaml
+featureGates:
+  TrainJobNetworkPolicy: true
 ```
 
-Each TrainJob receives its own policies and selectors, even when jobs reference
-the same runtime. The diagram shows controller ordering, not a guarantee that
-traffic is isolated before every pod starts.
+With Helm, use `manager.config.featureGates.TrainJobNetworkPolicy=true`.
+The existing `--feature-gates=TrainJobNetworkPolicy=true` option is also supported;
+command-line settings override Configuration values. Restart the controller after
+changing its Configuration. There is no separate `networkPolicy.enabled` switch.
+
+Jobs using the same runtime remain isolated from each other. Additional ingress,
+such as monitoring, can be granted through separate administrator-managed
+NetworkPolicies. Egress remains subject to existing platform policies, including
+access to DNS, Trainer status, Kubernetes APIs, storage and unprotected services.
 
 ### Risks and Mitigations
 
-NetworkPolicies combine allowances: a narrower runtime rule cannot cancel another
-policy's broad access. Runtime authors must be trusted, identity labels protected,
-and tenant permissions constrained. Access to unprotected runtimes remains part
-of that trust boundary. Namespace administrators and tenants allowed to spoof
-labels or install bypass policies can defeat this isolation.
+Require a CNI that enforces Kubernetes NetworkPolicies. Creating a policy object
+does not guarantee immediate dataplane enforcement; propagation and existing
+connections are CNI-dependent. Test the desired connectivity on each platform.
 
-Require an enforcing CNI. Shared services may also need ingress policies from
-their owner. Reject unsupported cases rather than silently leaving pods unprotected.
+Policies are additive: another applicable policy can broaden ingress. Prevent
+tenants from spoofing controller-provided labels or installing bypass policies.
+This feature does not provide a security boundary against namespace administrators,
+privileged/host-networked workloads, or traffic outside the CNI's enforcement scope.
+
+The manager needs NetworkPolicy create, get, list, watch and update permissions.
+Static RBAC is installed independently of the feature gate; gate disablement is
+not a permission revocation mechanism. Foreign policies must never be adopted or
+modified, including when another writer creates or replaces one concurrently.
 
 ## Design Details
 
-### Candidate API
+### Policy scope
 
-Reuse native Kubernetes ingress and egress rule types. Trainer supplies policy
-names, namespace, selectors, policy types and TrainJob ownership.
+Create `trainjob-<TrainJob UID>` selecting JobSet pods by
+`jobset.sigs.k8s.io/jobset-name`, and `trainjob-cache-<TrainJob UID>` selecting
+private-cache pods by `leaderworkerset.sigs.k8s.io/name: <job-name>-cache`.
+Both policies use `policyTypes: [Ingress]` and allow the same two namespace-local
+pod selectors as sources. No egress rules are generated.
 
-This proposed `TrainingRuntime.spec` fragment grants storage access only to a
-separate initializer ReplicatedJob already defined in the runtime's JobSet template:
+The cache selector is only valid when the generated LWS cache name fits a
+Kubernetes label value. Shared caches remain independently managed. Phase 1 uses
+existing controller labels and does not depend on a new stable-label API.
 
-```yaml
-spec:
-  networkPolicy:
-    ingress: []
-    egress: []
-    replicatedJobs:
-      - name: dataset-initializer
-        egress:
-          - to:
-              - namespaceSelector:
-                  matchLabels:
-                    kubernetes.io/metadata.name: storage
-                podSelector:
-                  matchLabels:
-                    app: minio
-            ports:
-              - protocol: TCP
-                port: 9000
-```
+### Reconciliation and ownership
 
-The namespace and pod selectors must both match. Targeted rules add to common
-allowances; they do not replace them. Kubernetes cannot assign different
-NetworkPolicy access to containers sharing one pod.
+Use the existing ComponentBuilder plugin. Reconcile policies inside its Build
+call, before the controller applies any returned workload objects. A policy error
+aborts object building, preventing new workload creation. No generic plugin-ordering
+interface is needed.
 
-Validate unique, existing ReplicatedJob names, rule semantics, CIDRs, ports,
-protocols and list limits, using CEL where appropriate. Field names and whether
-alpha includes role targeting remain open.
+Use an atomic create for a missing policy. If a concurrent writer creates that
+name first, return the conflict rather than applying over it. For an existing
+policy, verify the TrainJob controller reference and use its UID and resource
+version for updates. Concurrent replacement or modification must fail the write
+and be retried through normal reconciliation. Preserve unrelated metadata and
+skip writes when the policy already matches.
 
-### Baseline and Infrastructure
+Watch NetworkPolicy changes to repair active-job policies. Each policy is owned
+by its namespaced TrainJob, including when the job uses a ClusterTrainingRuntime.
+Retain protection for completed jobs while their pods or cache remain; Kubernetes
+garbage-collects owned policies when the TrainJob is deleted. Finished jobs do not
+receive new policies solely because the gate is enabled later.
 
-Baseline allows same-job and private-cache communication, plus selector-based DNS
-and Trainer status access when applicable.
+### Disablement and rollback
 
-- **DNS:** scoped pod/namespace selectors, with documented configuration for custom
-  DNS and NodeLocal paths.
-- **Status service:** use its pod selector and named or numeric target port. Watch
-  that Service for changes; EndpointSlice discovery is unnecessary.
-- **Kubernetes API:** no automatic allowance, destination discovery or control-plane
-  special cases. Runtime authors add standard pod/namespace selectors or static
-  IP/CIDR rules and ports when their workloads need API access.
-
-For selectorless managed control planes, administrators must identify suitable
-API destinations for their platform. Kubernetes does not specify whether Service
-address translation precedes NetworkPolicy evaluation. Discovering backend IPs
-from EndpointSlices therefore cannot guarantee portable enforcement. Explicit IP
-rules have the same CNI caveat and must be validated on the target cluster.
-
-Without an applicable allowance, API access may be blocked by egress isolation.
-Do not replace discovery with unrestricted outbound HTTPS. Platform owners maintain
-any static destinations as infrastructure changes. Status Service lookup errors
-block new workloads with incomplete policies; existing policies remain in place.
-
-### Ownership and Lifecycle
-
-- Require both the gate and runtime field. Reject new policy configuration while
-  disabled rather than silently accepting unenforced settings. Preserve cleanup and
-  status updates for existing objects.
-- Create namespaced policies owned by the TrainJob, including for cluster-scoped
-  runtimes. Never adopt foreign objects; use conditional writes and deletion
-  preconditions to handle concurrent replacement.
-- Snapshot runtime intent so later edits do not change running jobs. Do not retrofit
-  snapshots lacking policy configuration. Status Service updates remain separate.
-- Retain policies while completed or suspended jobs retain pods or private caches.
-  Garbage-collect with the TrainJob; PVCs and shared caches keep separate ownership.
-- Disabling the gate or downgrading must retain existing policies. Document explicit
-  administrator cleanup, permissions and rollback behavior.
-- Protect reserved labels, including through runtime patches. Operator-wide settings
-  should cover infrastructure and feature enablement; runtime rules describe workload
-  exceptions.
+When the gate is disabled, the policy plugin is not registered: no policies are
+created, updated or watched by it. Existing policies remain in place, including
+on controller downgrade. This avoids silently removing protection. Administrators
+who need to restore unrestricted ingress must explicitly remove the appropriate
+Trainer-owned policies after reviewing affected jobs. TrainJob deletion still
+triggers normal owner-reference garbage collection.
 
 ### Test Plan
 
-Planned implementation checks:
-
-Cross-job denial must be checked even for jobs using the same runtime, so shared
-templates never imply shared workload network identity.
-
-- **Unit:** omitted/empty fields, gate and rule validation, role targeting, cache
-  selection, identity protection, explicit API exceptions and status lookup errors.
-- **Integration:** policy-before-workload ordering, status Service watches, ownership races,
-  repair, snapshots, retries, suspension, completion, cleanup and rollback.
-- **E2E:** enforcing-CNI checks across nodes and namespaces for same-job access,
-  cross-job denial, initializer-only storage, DNS/status, recreated pods, native
-  LWS caches and garbage collection. Test explicit API exceptions on supported
-  platforms, including selectorless destinations and IP families. Verify no API
-  destination discovery occurs. Existing-connection behavior depends on the CNI.
+- **Unit:** gate defaults and registration, worker/cache selectors, exact ingress-only
+  specs, ownership rejection, concurrent creation/replacement, update conflicts,
+  metadata preservation, no-op reconciliation and API error propagation.
+- **Integration:** use a real API server to prove create/update race safeguards,
+  and verify policies exist before workload application; policy errors block workloads.
+- **E2E:** enforcing-CNI checks for same-job and private-cache communication,
+  cross-job and cross-namespace denial, outsider denial, DNS and outbound access to
+  an unprotected service, repair, recreation and garbage collection. Compare repaired
+  rule contents and verify denied traffic before testing policy recreation separately.
+- Verify disabled-gate behavior and retained policies, plus Helm/config rendering,
+  generation, lint and existing controller tests.
 
 ### Graduation Criteria
 
-Alpha requires an agreed API, disabled-by-default gate, schema/webhook and controller
-coverage, enforcing-CNI tests, and documented trust, RBAC and rollback requirements.
-Beta requires runtime-author feedback, a supported platform/CNI matrix, measured
-overhead and validated standard-rule behavior. No release target is assigned.
+Alpha requires maintainer agreement on this design, a disabled-by-default gate,
+ownership/concurrency regression tests, enforcing-CNI coverage and documented
+operator limitations. Beta requires operational feedback and validation of the
+supported CNI, workload and cache configurations. Graduation follows Trainer's
+[feature-gate lifecycle](https://trainer.kubeflow.org/en/latest/operator-guides/installation.html#feature-gate-lifecycle-and-compatibility).
+No release or graduation date is committed by this proposal.
+
+## Implementation History
+
+- 2026-12-09: Reworked the fork draft into the working group's ingress-only Phase 1
+  proposal with the `TrainJobNetworkPolicy` alpha gate; submitted for upstream review.
 
 ## Drawbacks
 
-Trainer gains policy-management responsibilities and status-service dependencies.
-Platform owners must maintain and validate explicit API-access rules. Role targeting expands the API and requires reliable workload labels.
+Trainer gains policy-management responsibilities and cluster-wide NetworkPolicy
+RBAC. Strict ingress can interrupt monitoring, shared services or mesh traffic
+without additional administrator policies. Disablement and downgrade require an
+explicit cleanup decision for surviving policies.
 
-## Alternatives and Prior Art
+## Alternatives
 
-- **Global exceptions:** simple, but grant every job the same additional access.
-- **Manual policies or an external controller:** keep Trainer smaller but require
-  coordination of per-job identity, ordering and cleanup.
-- **Argo Workflows:** resource templates declaratively create Kubernetes resources
-  with optional ownership for cleanup; PVC templates provide another precedent.
-  This proposal adopts that pattern, not an Argo-standard NetworkPolicy API.
-- **Kueue:** component policies protect Kueue itself, rather than isolating individual
-  training jobs. AdmissionChecks could coordinate prerequisites, but Trainer should
-  not require Kueue for basic isolation.
-- **Automatic API discovery:** rejected because backend IP discovery cannot remove
-  CNI-dependent Service translation behavior. Platform-specific CNI identities may
-  be managed externally.
-
-## Open Questions
-
-1. Should alpha include ReplicatedJob targeting or start with common runtime rules?
-2. Which DNS/status configurations need documented administrator exceptions?
-3. Which stable labels cover initializers, private caches, long names and recreation?
-   What are the support boundaries for stateful workloads, host networking, meshes
-   and secondary interfaces?
-
-## References
-
-- [Kubeflow KEP process](https://github.com/kubeflow/community/blob/master/proposals/README.md)
-- [Trainer runtime guide](https://trainer.kubeflow.org/en/latest/operator-guides/runtime.html)
-- [Kubernetes NetworkPolicy semantics](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
-- [Argo resource templates](https://argo-workflows.readthedocs.io/en/latest/walk-through/kubernetes-resources/)
-- [Argo PVC templates](https://argo-workflows.readthedocs.io/en/latest/walk-through/volumes/)
-- [Kueue AdmissionChecks](https://kueue.sigs.k8s.io/docs/concepts/admission_check/)
-- [Kueue component policies](https://github.com/kubernetes-sigs/kueue/blob/e1c47e65421b2688c808dfdb9e10c625c7df4571/site/content/en/docs/tasks/manage/productization/network_policies.md)
+- **Manual policies:** avoid controller changes but leave workload identity and
+  lifecycle coordination to platform owners.
+- **Standalone config boolean:** provides an opt-in but does not track maturity
+  through Trainer's standard alpha/beta/GA gate lifecycle.
+- **Egress and runtime APIs:** outside Phase 1, as agreed in the working-group discussion.
