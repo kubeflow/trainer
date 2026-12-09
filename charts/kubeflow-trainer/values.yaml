@@ -127,9 +127,6 @@ manager:
   # -- Controller manager configuration.
   # This configuration is used to generate the ConfigMap for the controller manager.
   config:
-    networkPolicy:
-      # -- Restrict ingress to each TrainJob and its private cache to same-job pods. Egress is unaffected.
-      enabled: false
     health:
       healthProbeBindAddress: ":8081"
       readinessEndpointName: "readyz"

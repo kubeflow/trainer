@@ -44,24 +44,30 @@ func TestNewRegistry(t *testing.T) {
 		featureGates featuregatetesting.FeatureOverrides
 		wantRegistry sets.Set[string]
 	}{
-		"TrainJobStatus plugin is registered by default": {
+		"NetworkPolicy plugin is registered only when TrainJobNetworkPolicy is enabled": {
+			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobNetworkPolicy: true},
 			wantRegistry: sets.New(
 				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
 				networkpolicy.Name, trainjobstatus.Name,
+			),
+		},
+		"TrainJobStatus plugin is registered by default": {
+			wantRegistry: sets.New(
+				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
+				trainjobstatus.Name,
 			),
 		},
 		"TrainJobStatus plugin is not registered when the TrainJobStatus feature gate is disabled": {
 			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobStatus: false},
 			wantRegistry: sets.New(
 				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
-				networkpolicy.Name,
 			),
 		},
 		"WorkloadAwareScheduling plugin is registered alongside default TrainJobStatus when TrainJobWorkloadAwareScheduling is enabled": {
 			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobWorkloadAwareScheduling: true},
 			wantRegistry: sets.New(
 				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
-				networkpolicy.Name, trainjobstatus.Name, workloadawarescheduling.Name,
+				trainjobstatus.Name, workloadawarescheduling.Name,
 			),
 		},
 		"WorkloadAwareScheduling plugin is registered without TrainJobStatus when TrainJobStatus is disabled": {
@@ -71,7 +77,7 @@ func TestNewRegistry(t *testing.T) {
 			},
 			wantRegistry: sets.New(
 				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
-				networkpolicy.Name, workloadawarescheduling.Name,
+				workloadawarescheduling.Name,
 			),
 		},
 	}

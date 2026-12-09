@@ -70,8 +70,6 @@ webhook:
 clientConnection:
   qps: 100
   burst: 200
-networkPolicy:
-  enabled: true
 `), os.FileMode(0600)); err != nil {
 		t.Fatal(err)
 	}
@@ -405,9 +403,6 @@ this is not: valid: yaml: content
 				ClientConnection: &configapi.ClientConnection{
 					QPS:   ptr.To[float32](100),
 					Burst: ptr.To[int32](200),
-				},
-				NetworkPolicy: &configapi.NetworkPolicyConfig{
-					Enabled: ptr.To(true),
 				},
 				StatusServer: defaultStatusServer,
 			},
@@ -1085,25 +1080,6 @@ tls:
 			}
 			if diff := cmp.Diff(tc.wantCurvePrefs, got.CurvePreferences, cmpopts.EquateEmpty()); len(diff) != 0 {
 				t.Errorf("Unexpected CurvePreferences (-want,+got):\n%s", diff)
-			}
-		})
-	}
-}
-
-func TestLoadNetworkPolicyRejectsRules(t *testing.T) {
-	for _, direction := range []string{"ingress", "egress"} {
-		t.Run(direction, func(t *testing.T) {
-			scheme := runtime.NewScheme()
-			if err := configapi.AddToScheme(scheme); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			content := "apiVersion: config.trainer.kubeflow.org/v1alpha1\nkind: Configuration\nnetworkPolicy:\n  enabled: true\n  " + direction + ": []\n"
-			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := Load(scheme, path); err == nil || !strings.Contains(err.Error(), "unknown field") {
-				t.Fatalf("expected unsupported rule configuration to fail, got %v", err)
 			}
 		})
 	}

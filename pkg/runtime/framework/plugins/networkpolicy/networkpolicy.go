@@ -21,11 +21,10 @@ import (
 	"fmt"
 
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
-	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,7 +33,6 @@ import (
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
-	"github.com/kubeflow/trainer/v2/pkg/apply"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
 )
@@ -46,42 +44,29 @@ const cacheNameLabel = "leaderworkerset.sigs.k8s.io/name"
 
 type NetworkPolicy struct {
 	client client.Client
-	config configapi.NetworkPolicyConfig
 }
 
-var _ framework.OrderedComponentBuilderPlugin = (*NetworkPolicy)(nil)
-var _ framework.ComponentDeleterPlugin = (*NetworkPolicy)(nil)
+var _ framework.ComponentBuilderPlugin = (*NetworkPolicy)(nil)
 var _ framework.WatchExtensionPlugin = (*NetworkPolicy)(nil)
 
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=create;get;list;watch;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=create;get;list;watch;update
 
-func New(_ context.Context, c client.Client, _ client.FieldIndexer, cfg *configapi.Configuration) (framework.Plugin, error) {
-	p := &NetworkPolicy{client: c}
-	if cfg != nil && cfg.NetworkPolicy != nil {
-		p.config = *cfg.NetworkPolicy.DeepCopy()
-	}
-	return p, nil
+func New(_ context.Context, c client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+	return &NetworkPolicy{client: c}, nil
 }
 
 func (p *NetworkPolicy) Name() string { return Name }
 
-// Apply isolation before any workload-producing builder.
-func (p *NetworkPolicy) BuildOrder() int { return -1 }
-
 func (p *NetworkPolicy) ReconcilerBuilders() []runtime.ReconcilerBuilder {
 	return []runtime.ReconcilerBuilder{
 		func(b *builder.Builder, _ client.Client, _ cache.Cache) *builder.Builder {
-			// Keep opt-out cleanup cached without retaining full policy specs.
 			return b.Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestForOwner(
-				p.client.Scheme(), p.client.RESTMapper(), &trainer.TrainJob{}, handler.OnlyControllerOwner()), builder.OnlyMetadata)
+				p.client.Scheme(), p.client.RESTMapper(), &trainer.TrainJob{}, handler.OnlyControllerOwner()))
 		},
 	}
 }
 
 func (p *NetworkPolicy) Build(ctx context.Context, _ *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
-	if !ptr.Deref(p.config.Enabled, false) {
-		return nil, nil
-	}
 	// Reuse controller-provided labels so policies also cover already-running jobs and caches.
 	peers := []networkingv1.NetworkPolicyPeer{
 		{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{jobset.JobSetNameKey: trainJob.Name}}},
@@ -90,10 +75,8 @@ func (p *NetworkPolicy) Build(ctx context.Context, _ *runtime.Info, trainJob *tr
 	if len(trainJob.Name+"-cache") <= 63 {
 		peers = append(peers, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{cacheNameLabel: trainJob.Name + "-cache"}}})
 	}
-	var objects []apiruntime.ApplyConfiguration
 	for i, name := range policyNames(trainJob)[:len(peers)] {
-		existing := &metav1.PartialObjectMetadata{}
-		existing.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"))
+		existing := &networkingv1.NetworkPolicy{}
 		err := p.client.Get(ctx, client.ObjectKey{Namespace: trainJob.Namespace, Name: name}, existing)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, err
@@ -113,35 +96,18 @@ func (p *NetworkPolicy) Build(ctx context.Context, _ *runtime.Info, trainJob *tr
 				Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: peers}},
 			},
 		}
-		obj, err := apply.FromTypedObjWithFields[networkingv1ac.NetworkPolicyApplyConfiguration](policy)
-		if err != nil {
-			return nil, err
-		}
-		objects = append(objects, obj)
-	}
-	return objects, nil
-}
-
-func (p *NetworkPolicy) Delete(ctx context.Context, trainJob *trainer.TrainJob) ([]client.Object, error) {
-	if ptr.Deref(p.config.Enabled, false) {
-		return nil, nil
-	}
-	var objects []client.Object
-	for _, name := range policyNames(trainJob) {
-		policy := &metav1.PartialObjectMetadata{}
-		policy.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"))
-		err := p.client.Get(ctx, client.ObjectKey{Namespace: trainJob.Namespace, Name: name}, policy)
+		// Create cannot adopt a policy that appeared after the read; Update checks UID and resourceVersion.
 		if apierrors.IsNotFound(err) {
-			continue
+			err = p.client.Create(ctx, policy)
+		} else if !equality.Semantic.DeepEqual(existing.Spec, policy.Spec) {
+			existing.Spec = policy.Spec
+			err = p.client.Update(ctx, existing)
 		}
 		if err != nil {
 			return nil, err
 		}
-		if metav1.IsControlledBy(policy, trainJob) {
-			objects = append(objects, policy)
-		}
 	}
-	return objects, nil
+	return nil, nil
 }
 
 func policyNames(job *trainer.TrainJob) []string {

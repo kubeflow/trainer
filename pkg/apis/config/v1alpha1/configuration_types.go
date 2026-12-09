@@ -70,10 +70,6 @@ type Configuration struct {
 	// +optional
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// networkPolicy configures per-TrainJob ingress isolation. Disabled when omitted.
-	// +optional
-	NetworkPolicy *NetworkPolicyConfig `json:"networkPolicy,omitempty"`
-
 	// tls contains TLS configuration for the controller manager servers.
 	// +optional
 	TLS *TLSOptions `json:"tls,omitempty"`
@@ -299,12 +295,4 @@ type TLSOptions struct {
 	// +kubebuilder:validation:MaxItems=10
 	// +kubebuilder:validation:items:MaxLength=32
 	NextProtos []string `json:"nextProtos,omitempty"`
-}
-
-// NetworkPolicyConfig controls ingress isolation between TrainJobs.
-type NetworkPolicyConfig struct {
-	// enabled restricts ingress to each TrainJob and its private cache to same-job pods.
-	// Defaults to false. Egress is unaffected.
-	// +optional
-	Enabled *bool `json:"enabled,omitempty"`
 }

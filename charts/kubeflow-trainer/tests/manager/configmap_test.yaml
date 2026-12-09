@@ -163,14 +163,3 @@ tests:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "FeatOn: true"
-
-  - it: should render ingress isolation with a single opt-in
-    set:
-      manager.config.networkPolicy.enabled: true
-    asserts:
-      - matchRegex:
-          path: data["controller_manager_config.yaml"]
-          pattern: 'networkPolicy:\s+enabled: true'
-      - notMatchRegex:
-          path: data["controller_manager_config.yaml"]
-          pattern: '(ingress|egress):'

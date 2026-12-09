@@ -15,5 +15,5 @@
 # For the opt-in TrainJob network isolation E2E suite on a disposable cluster.
 manager:
   config:
-    networkPolicy:
-      enabled: true
+    featureGates:
+      TrainJobNetworkPolicy: true

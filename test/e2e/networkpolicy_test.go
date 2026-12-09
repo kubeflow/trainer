@@ -48,7 +48,7 @@ import (
 var _ = ginkgo.Describe("TrainJob network isolation", func() {
 	ginkgo.It("isolates job and cache ingress without restricting egress and repairs active policies", func() {
 		if os.Getenv("TRAINER_NETWORK_POLICY_E2E") != "true" {
-			ginkgo.Skip("requires network policies enabled with testdata/network-policy-values.yaml")
+			ginkgo.Skip("requires TrainJobNetworkPolicy enabled with testdata/network-policy-values.yaml")
 		}
 		var namespaces []*corev1.Namespace
 		for range 2 {
@@ -122,12 +122,14 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 		gomega.Expect(policy.Spec.PolicyTypes).To(gomega.Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeIngress}))
 		gomega.Expect(policy.Spec.Egress).To(gomega.BeEmpty())
 		ginkgo.By("repair an ingress rule edit on an active policy")
+		originalIngress := policy.DeepCopy().Spec.Ingress
 		policy.Spec.Ingress = append(policy.Spec.Ingress, networkingv1.NetworkPolicyIngressRule{})
 		gomega.Expect(k8sClient.Update(ctx, policy)).To(gomega.Succeed())
 		gomega.Eventually(func(g gomega.Gomega) {
 			g.Expect(k8sClient.Get(ctx, key, policy)).To(gomega.Succeed())
-			g.Expect(policy.Spec.Ingress).To(gomega.HaveLen(1))
+			g.Expect(policy.Spec.Ingress).To(gomega.Equal(originalIngress))
 		}, 30*time.Second, time.Second).Should(gomega.Succeed())
+		gomega.Eventually(func() error { return networkTestRequest(&b[0], &a[0], false) }, 30*time.Second, time.Second).Should(gomega.Succeed())
 		ginkgo.By("recreate a deleted policy")
 		oldUID := policy.UID
 		gomega.Expect(k8sClient.Delete(ctx, policy)).To(gomega.Succeed())

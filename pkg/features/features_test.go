@@ -64,3 +64,18 @@ func TestOptimizationJobDependencies(t *testing.T) {
 		})
 	}
 }
+
+func TestTrainJobNetworkPolicy(t *testing.T) {
+	gate := utilfeature.DefaultMutableFeatureGate.DeepCopy()
+	if gate.Enabled(TrainJobNetworkPolicy) {
+		t.Fatal("alpha network policies must be disabled by default")
+	}
+	for _, enabled := range []bool{true, false} {
+		if err := gate.SetFromMap(map[string]bool{string(TrainJobNetworkPolicy): enabled}); err != nil {
+			t.Fatal(err)
+		}
+		if got := gate.Enabled(TrainJobNetworkPolicy); got != enabled {
+			t.Fatalf("enabled = %t, want %t", got, enabled)
+		}
+	}
+}
