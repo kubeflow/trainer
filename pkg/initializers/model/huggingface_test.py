@@ -15,6 +15,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from huggingface_hub.utils import filter_repo_objects
 
 import pkg.initializers.utils.utils as utils
 from pkg.initializers.model.huggingface import HuggingFace
@@ -83,6 +84,29 @@ def test_load_config(test_name, test_config, expected):
                 "expected_repo_id": "org/model-v1",
             },
         ),
+        (
+            "Keeps chat_template.jinja and versioned tokenizer.model files",
+            {
+                "config": {
+                    "storage_uri": "hf://openai/gpt-oss-20b",
+                    "ignore_patterns": ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"],
+                    "access_token": None,
+                },
+                "should_login": False,
+                "expected_repo_id": "openai/gpt-oss-20b",
+                "repo_files": [
+                    "config.json",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                    "tokenizer.model.v3",
+                    "chat_template.jinja",
+                    "model-00001-of-00002.safetensors",
+                    "pytorch_model.bin",
+                ],
+                "expected_kept": ["chat_template.jinja", "tokenizer.model.v3"],
+                "expected_dropped": ["pytorch_model.bin"],
+            },
+        ),
     ],
 )
 def test_download_model(test_name, test_case):
@@ -110,7 +134,30 @@ def test_download_model(test_name, test_case):
         mock_download.assert_called_once_with(
             repo_id=test_case["expected_repo_id"],
             local_dir=utils.MODEL_PATH,
-            allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.gguf"],
+            allow_patterns=[
+                "*.json",
+                "*.safetensors",
+                "*.model",
+                "tokenizer.model.*",
+                "*.txt",
+                "*.gguf",
+                "*.jinja",
+            ],
             ignore_patterns=test_case["config"]["ignore_patterns"],
         )
+
+        # Verify which repo files the real allow and ignore lists keep
+        if "repo_files" in test_case:
+            kwargs = mock_download.call_args.kwargs
+            kept = list(
+                filter_repo_objects(
+                    test_case["repo_files"],
+                    allow_patterns=kwargs["allow_patterns"],
+                    ignore_patterns=kwargs["ignore_patterns"],
+                )
+            )
+            for name in test_case["expected_kept"]:
+                assert name in kept
+            for name in test_case["expected_dropped"]:
+                assert name not in kept
     print("Test execution completed")
