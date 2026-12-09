@@ -184,6 +184,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 								}...,
 							).
 							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 					pg := &schedulerpluginsv1alpha1.PodGroup{}
@@ -318,6 +319,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 							).
 							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							NodeSelector(constants.Node, updatedSelector).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 					pg := &schedulerpluginsv1alpha1.PodGroup{}
@@ -411,6 +413,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 							Container(constants.ModelInitializer, constants.ModelInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
 							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							TerminationGracePeriodSeconds(constants.Node, gracePeriod).
+							TrainJobStatus(constants.Node, ns.Name, graceJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -497,6 +500,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 									},
 								}...,
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -1066,6 +1070,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 									},
 								}...,
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -1168,7 +1173,8 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 								Value: fmt.Sprintf("%d", constants.ContainerTrainerPort),
 							},
 						}...,
-					)
+					).
+					TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name)
 			}
 			gpuTemplateA := corev1.PodResourceClaim{Name: "gpu", ResourceClaimTemplateName: ptr.To("template-a")}
 			gpuTemplateB := corev1.PodResourceClaim{Name: "gpu", ResourceClaimTemplateName: ptr.To("template-b")}
@@ -1548,6 +1554,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 									Value: constants.OpenMPIEnvDefaultValueRSHArgs,
 								},
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Env(constants.Node, constants.Node,
 								corev1.EnvVar{
 									Name:  "TRAIN_JOB",
@@ -2058,6 +2065,7 @@ alpha-node-0-1.alpha slots=8
 								},
 							).
 							ContainerTrainerPorts([]corev1.ContainerPort{{Protocol: corev1.ProtocolTCP, ContainerPort: constants.ContainerTrainerPort}}).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -2385,6 +2393,7 @@ alpha-node-0-1.alpha slots=8
 								},
 							).
 							ContainerTrainerPorts([]corev1.ContainerPort{{Protocol: corev1.ProtocolTCP, ContainerPort: constants.ContainerTrainerPort}}).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())

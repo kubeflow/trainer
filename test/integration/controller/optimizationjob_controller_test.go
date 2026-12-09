@@ -310,8 +310,8 @@ var _ = ginkgo.Describe("OptimizationJob Controller", ginkgo.Ordered, func() {
 			for _, env := range childJob.Spec.Trainer.Env {
 				envMap[env.Name] = env.Value
 			}
-			gomega.Expect(envMap[fmt.Sprintf("%slr", constants.EnvVarPrefix)]).Should(gomega.Equal("0.01"))
-			gomega.Expect(envMap[fmt.Sprintf("%sbatch_size", constants.EnvVarPrefix)]).Should(gomega.Equal("32"))
+			gomega.Expect(envMap[constants.EnvVarPrefix+"LR"]).Should(gomega.Equal("0.01"))
+			gomega.Expect(envMap[constants.EnvVarPrefix+"BATCH_SIZE"]).Should(gomega.Equal("32"))
 		})
 	})
 

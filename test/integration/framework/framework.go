@@ -27,6 +27,8 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"go.uber.org/zap/zapcore"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -47,6 +49,8 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/controller"
 	"github.com/kubeflow/trainer/v2/pkg/features"
 	runtimecore "github.com/kubeflow/trainer/v2/pkg/runtime/core"
+	"github.com/kubeflow/trainer/v2/pkg/util/cert"
+	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 	kubeflowwebhooks "github.com/kubeflow/trainer/v2/pkg/webhooks"
 )
 
@@ -108,25 +112,28 @@ func (f *Framework) RunManager(cfg *rest.Config, startControllers bool) (context
 	})
 	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred(), "failed to create manager")
 
-	// Alpha feature gates exercised by the integration suites. TrainJobStatus is disabled while
-	// the runtimes are built, so the trainjobstatus plugin, which requires the status server
-	// configuration, is not registered.
+	// Feature gates exercised by the integration suites. TrainJobStatus is Beta (enabled by default).
 	gomega.ExpectWithOffset(1, utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{
 		string(features.TrainJobDynamicResourceAllocation): true,
-		string(features.TrainJobStatus):                    false,
-		string(features.OptimizationJob):                   false,
+		string(features.OptimizationJob):                   true,
 		string(features.TrainJobWorkloadAwareScheduling):   true,
 	})).To(gomega.Succeed())
 
-	runtimes, err := runtimecore.New(ctx, mgr.GetClient(), mgr.GetFieldIndexer(), nil)
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: cert.GetOperatorNamespace(),
+		},
+	}
+	err = client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))
+	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
+
+	webhookSecret := testingutil.MakeWebhookCertSecret("test-ca-cert")
+	err = client.IgnoreAlreadyExists(k8sClient.Create(ctx, webhookSecret))
+	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
+
+	runtimes, err := runtimecore.New(ctx, mgr.GetClient(), mgr.GetFieldIndexer(), testingutil.DefaultTestConfiguration())
 	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
 	gomega.ExpectWithOffset(1, runtimes).NotTo(gomega.BeNil())
-
-	// OptimizationJob depends on TrainJobStatus.
-	gomega.ExpectWithOffset(1, utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{
-		string(features.TrainJobStatus):  true,
-		string(features.OptimizationJob): true,
-	})).To(gomega.Succeed())
 
 	if startControllers {
 		failedCtrlName, err := controller.SetupControllers(mgr, runtimes, ctrlpkg.Options{

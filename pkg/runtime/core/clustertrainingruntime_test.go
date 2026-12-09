@@ -47,6 +47,7 @@ import (
 )
 
 func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
+	const testCACert = "test-ca-cert-data"
 
 	resRequests := corev1.ResourceList{
 		corev1.ResourceCPU: resource.MustParse("1"),
@@ -157,9 +158,7 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 		},
 	}
 	cmpOpts := []cmp.Option{
-		cmpopts.SortSlices(func(a, b runtime.Object) bool {
-			return a.GetObjectKind().GroupVersionKind().String() < b.GetObjectKind().GroupVersionKind().String()
-		}),
+		cmpopts.SortSlices(testingutil.CompareObjectsByGVKAndName),
 		cmpopts.EquateEmpty(),
 		cmpopts.SortMaps(func(a, b string) bool { return a < b }),
 	}
@@ -167,13 +166,15 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			clientBuilder := testingutil.NewClientBuilder()
+			clientBuilder := testingutil.NewClientBuilder().
+				WithObjects(testingutil.MakeWebhookCertSecret(testCACert))
 			if tc.clusterTrainingRuntime != nil {
 				clientBuilder.WithObjects(tc.clusterTrainingRuntime)
 			}
 			c := clientBuilder.Build()
 
-			trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), nil)
+			cfg := testingutil.DefaultTestConfiguration()
+			trainingRuntime, err := NewTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +184,7 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 				t.Fatal("Failed type assertion from Runtime interface to TrainingRuntime")
 			}
 
-			clTrainingRuntime, err := NewClusterTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), nil)
+			clTrainingRuntime, err := NewClusterTrainingRuntime(ctx, c, testingutil.AsIndex(clientBuilder), cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +199,11 @@ func TestClusterTrainingRuntimeNewObjects(t *testing.T) {
 				t.Errorf("Pipeline built unrecognizable objects: %v", err)
 			}
 
-			if diff := cmp.Diff(tc.wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
+			wantObjs := tc.wantObjs
+			if tc.wantError == nil {
+				wantObjs = testingutil.WithExpectedTrainJobStatus(wantObjs, tc.trainJob, constants.Node, testCACert)
+			}
+			if diff := cmp.Diff(wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
 				t.Errorf("Unexpected objects (-want,+got):\n%s", diff)
 			}
 		})

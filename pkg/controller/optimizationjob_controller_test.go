@@ -114,6 +114,7 @@ func getBaseOptJob() *trainer.OptimizationJob {
 			Objectives: []trainer.Objective{
 				{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 			},
+			Parameters: []trainer.Parameter{{Name: "lr", SearchSpace: &trainer.SearchSpace{Uniform: trainer.UniformSpace{Min: "0.001", Max: "0.1"}}}},
 			TrainJobTemplate: trainer.TrainJobTemplateSpec{
 				Spec: trainer.TrainJobSpec{
 					Trainer: &trainer.Trainer{},
@@ -315,7 +316,7 @@ func TestBuildSuggestionRequest_ReconstructsTrialHistory(t *testing.T) {
 				Trainer: &trainer.Trainer{
 					Env: []corev1.EnvVar{
 						{
-							Name:  constants.EnvVarPrefix + "lr",
+							Name:  optimizationjob.ParameterEnvName("lr"),
 							Value: "0.03",
 						},
 					},
@@ -648,7 +649,7 @@ func TestReconcileOptimizationJob(t *testing.T) {
 						Spec: trainer.TrainJobSpec{
 							Trainer: &trainer.Trainer{
 								Env: []corev1.EnvVar{
-									{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+									{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.01"},
 								},
 							},
 						},
@@ -675,7 +676,7 @@ func TestReconcileOptimizationJob(t *testing.T) {
 						Spec: trainer.TrainJobSpec{
 							Trainer: &trainer.Trainer{
 								Env: []corev1.EnvVar{
-									{Name: constants.EnvVarPrefix + "lr", Value: "0.05"},
+									{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.05"},
 								},
 							},
 						},
@@ -859,7 +860,7 @@ func TestReconcileOptimizationJob(t *testing.T) {
 						Spec: trainer.TrainJobSpec{
 							Trainer: &trainer.Trainer{
 								Env: []corev1.EnvVar{
-									{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+									{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.01"},
 								},
 							},
 						},
@@ -886,7 +887,7 @@ func TestReconcileOptimizationJob(t *testing.T) {
 						Spec: trainer.TrainJobSpec{
 							Trainer: &trainer.Trainer{
 								Env: []corev1.EnvVar{
-									{Name: constants.EnvVarPrefix + "lr", Value: "0.05"},
+									{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.05"},
 								},
 							},
 						},
@@ -2099,6 +2100,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -2107,7 +2109,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.001"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.001"},
 							},
 						},
 					},
@@ -2125,8 +2127,8 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
-								{Name: constants.EnvVarPrefix + "epochs", Value: "10"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.01"},
+								{Name: optimizationjob.ParameterEnvName("epochs"), Value: "10"},
 							},
 						},
 					},
@@ -2155,6 +2157,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "loss", Direction: trainer.ObjectiveDirectionMinimize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -2163,7 +2166,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.1"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.1"},
 							},
 						},
 					},
@@ -2181,7 +2184,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -2209,6 +2212,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -2217,7 +2221,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.1"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.1"},
 							},
 						},
 					},
@@ -2235,7 +2239,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -2263,6 +2267,7 @@ func TestExtractBestResult(t *testing.T) {
 					Objectives: []trainer.Objective{
 						{Metric: "accuracy", Direction: trainer.ObjectiveDirectionMaximize},
 					},
+					Parameters: []trainer.Parameter{{Name: "lr"}, {Name: "epochs"}},
 				},
 			},
 			trainJobs: []trainer.TrainJob{
@@ -2271,7 +2276,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.01"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.01"},
 							},
 						},
 					},
@@ -2292,7 +2297,7 @@ func TestExtractBestResult(t *testing.T) {
 					Spec: trainer.TrainJobSpec{
 						Trainer: &trainer.Trainer{
 							Env: []corev1.EnvVar{
-								{Name: constants.EnvVarPrefix + "lr", Value: "0.02"},
+								{Name: optimizationjob.ParameterEnvName("lr"), Value: "0.02"},
 							},
 						},
 					},
@@ -2361,7 +2366,7 @@ func TestConstructTrainJob(t *testing.T) {
 	}
 
 	params := []trainer.ParameterAssignment{
-		{Name: "lr", Value: "0.01"},
+		{Name: "learningRate", Value: "0.01"},
 	}
 
 	tj, err := r.constructTrainJob(optJob, params)
@@ -2382,6 +2387,13 @@ func TestConstructTrainJob(t *testing.T) {
 	}
 	if diff := cmp.Diff(expectedAnnotations, tj.Annotations); diff != "" {
 		t.Errorf("Annotations mismatch (-want +got):\n%s", diff)
+	}
+
+	expectedEnv := []corev1.EnvVar{
+		{Name: "KUBEFLOW_TRAINER_OPT_LEARNINGRATE", Value: "0.01"},
+	}
+	if diff := cmp.Diff(expectedEnv, tj.Spec.Trainer.Env); diff != "" {
+		t.Errorf("Env mismatch (-want +got):\n%s", diff)
 	}
 
 	// Test when TrainJobTemplate has nil Labels and Annotations

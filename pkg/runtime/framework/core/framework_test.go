@@ -64,6 +64,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/pdb"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/plainml"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/torch"
+	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/trainjobstatus"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/volcano"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/xgboost"
 	index "github.com/kubeflow/trainer/v2/pkg/runtime/indexer"
@@ -87,16 +88,17 @@ func TestNew(t *testing.T) {
 			wantFramework: &Framework{
 				registry: fwkplugins.NewRegistry(),
 				plugins: map[string]framework.Plugin{
-					coscheduling.Name: &coscheduling.CoScheduling{},
-					flux.Name:         &flux.Flux{},
-					volcano.Name:      &volcano.Volcano{},
-					mpi.Name:          &mpi.MPI{},
-					pdb.Name:          &pdb.PodDisruptionBudget{},
-					plainml.Name:      &plainml.PlainML{},
-					torch.Name:        &torch.Torch{},
-					jobset.Name:       &jobset.JobSet{},
-					jax.Name:          &jax.Jax{},
-					xgboost.Name:      &xgboost.XGBoost{},
+					coscheduling.Name:   &coscheduling.CoScheduling{},
+					flux.Name:           &flux.Flux{},
+					volcano.Name:        &volcano.Volcano{},
+					mpi.Name:            &mpi.MPI{},
+					pdb.Name:            &pdb.PodDisruptionBudget{},
+					plainml.Name:        &plainml.PlainML{},
+					torch.Name:          &torch.Torch{},
+					jobset.Name:         &jobset.JobSet{},
+					jax.Name:            &jax.Jax{},
+					trainjobstatus.Name: &trainjobstatus.Status{},
+					xgboost.Name:        &xgboost.XGBoost{},
 				},
 				enforceMLPlugins: []framework.EnforceMLPolicyPlugin{
 					&flux.Flux{},
@@ -109,6 +111,9 @@ func TestNew(t *testing.T) {
 				enforcePodGroupPolicyPlugins: []framework.EnforcePodGroupPolicyPlugin{
 					&coscheduling.CoScheduling{},
 					&volcano.Volcano{},
+				},
+				enforcePodSpecPlugins: []framework.EnforcePodSpecPlugin{
+					&trainjobstatus.Status{},
 				},
 				customValidationPlugins: []framework.CustomValidationPlugin{
 					&flux.Flux{},
@@ -137,6 +142,7 @@ func TestNew(t *testing.T) {
 					&jobset.JobSet{},
 					&mpi.MPI{},
 					&pdb.PodDisruptionBudget{},
+					&trainjobstatus.Status{},
 				},
 				componentDeleterPlugins: []framework.ComponentDeleterPlugin{
 					&volcano.Volcano{},
@@ -161,7 +167,7 @@ func TestNew(t *testing.T) {
 	}
 	cmpOpts := []cmp.Option{
 		cmp.AllowUnexported(Framework{}),
-		cmpopts.IgnoreUnexported(coscheduling.CoScheduling{}, flux.Flux{}, volcano.Volcano{}, mpi.MPI{}, plainml.PlainML{}, torch.Torch{}, jobset.JobSet{}, xgboost.XGBoost{}, pdb.PodDisruptionBudget{}),
+		cmpopts.IgnoreUnexported(coscheduling.CoScheduling{}, flux.Flux{}, volcano.Volcano{}, mpi.MPI{}, plainml.PlainML{}, torch.Torch{}, trainjobstatus.Status{}, jobset.JobSet{}, xgboost.XGBoost{}, pdb.PodDisruptionBudget{}),
 		cmpopts.IgnoreFields(flux.Flux{}, "client", "scheme"),
 		cmpopts.IgnoreFields(coscheduling.CoScheduling{}, "client"),
 		cmpopts.IgnoreFields(volcano.Volcano{}, "client"),
@@ -555,6 +561,8 @@ func nodeContainerRequests(cpu, memory string) *corev1ac.ResourceRequirementsApp
 }
 
 func TestRunComponentBuilderPlugins(t *testing.T) {
+	const testCACert = "test-ca-cert-data"
+
 	cases := map[string]struct {
 		registry        fwkplugins.Registry
 		runtimeInfo     *runtime.Info
@@ -2332,9 +2340,7 @@ test-job-node-0-1.test-job slots=1
 		"an empty registry": {},
 	}
 	cmpOpts := []cmp.Option{
-		cmpopts.SortSlices(func(a, b apiruntime.Object) bool {
-			return a.GetObjectKind().GroupVersionKind().String() < b.GetObjectKind().GroupVersionKind().String()
-		}),
+		cmpopts.SortSlices(testingutil.CompareObjectsByGVKAndName),
 		cmp.Comparer(testingutil.MPISecretDataComparer),
 	}
 	for name, tc := range cases {
@@ -2342,10 +2348,11 @@ test-job-node-0-1.test-job slots=1
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 
-			clientBuilder := testingutil.NewClientBuilder()
+			clientBuilder := testingutil.NewClientBuilder().
+				WithObjects(testingutil.MakeWebhookCertSecret(testCACert))
 			c := clientBuilder.Build()
 
-			fwk, err := New(ctx, c, tc.registry, testingutil.AsIndex(clientBuilder), nil)
+			fwk, err := New(ctx, c, tc.registry, testingutil.AsIndex(clientBuilder), testingutil.DefaultTestConfiguration())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2397,7 +2404,14 @@ test-job-node-0-1.test-job slots=1
 				t.Errorf("Pipeline built unrecognizable objects: %v", err)
 			}
 
-			if diff := cmp.Diff(tc.wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
+			wantObjs := tc.wantObjs
+			if tc.wantError == nil && len(tc.registry) > 0 && tc.runtimeInfo != nil && tc.trainJob != nil {
+				wantObjs = append(
+					append([]apiruntime.Object(nil), wantObjs...),
+					testingutil.MakeTrainJobStatusConfigMap(tc.trainJob.Namespace, tc.trainJob.Name, string(tc.trainJob.UID), testCACert),
+				)
+			}
+			if diff := cmp.Diff(wantObjs, resultObjs, cmpOpts...); len(diff) != 0 {
 				t.Errorf("Unexpected objects (-want,+got):\n%s", diff)
 			}
 		})

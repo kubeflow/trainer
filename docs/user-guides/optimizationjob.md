@@ -33,14 +33,16 @@ runtimes. For the example below, you need:
 
 - Kubeflow Trainer 2.4 or later to enable the OptimizationJob CRD and controller.
 - The default `torch-distributed` ClusterTrainingRuntime.
-- The `OptimizationJob` and `TrainJobStatus` alpha feature gates enabled on the Trainer controller:
+- The following feature gates enabled:
+  - `OptimizationJob` (alpha, disabled by default)
+  - `TrainJobStatus` (beta, enabled by default in Kubeflow Trainer 2.5)
 
   ```text
-  --feature-gates=OptimizationJob=true,TrainJobStatus=true
+  --feature-gates=OptimizationJob=true
   ```
 
-  With Helm, set `manager.config.featureGates.OptimizationJob=true` and
-  `manager.config.featureGates.TrainJobStatus=true`. See
+  With Helm, set `manager.config.featureGates.OptimizationJob=true` (and
+  `manager.config.featureGates.TrainJobStatus=true` on Trainer 2.4). See
   [TrainJob progress and training metrics](trainjob-progress.md) for status server prerequisites
   and configuration.
 - Capacity for two concurrent trials requesting one CPU and 256 MiB of memory each, with a
@@ -65,9 +67,11 @@ algorithm resources are created in the same namespace as the OptimizationJob.
 2. It supplies trial history to a Katib-compatible gRPC suggestion service and requests the
    next parameter assignments.
 3. It creates TrainJobs from `spec.trainJobTemplate`, injecting each selected parameter as
-   `KUBEFLOW_TRAINER_OPT_<parameter-name>` into the trainer's environment. Parameter names may
-   contain only letters, digits, and underscores. Do not set your own `KUBEFLOW_TRAINER_OPT_*`
-   env vars in the template; the controller treats them as search parameters.
+   `KUBEFLOW_TRAINER_OPT_<PARAMETER_NAME>` into the trainer's environment, with the parameter
+   name uppercased. For example, `learning_rate` is injected as
+   `KUBEFLOW_TRAINER_OPT_LEARNING_RATE`. Parameter names may contain only letters, digits, and
+   underscores, and must stay unique when uppercased, so `lr` and `LR` cannot be used together.
+   Do not set your own `KUBEFLOW_TRAINER_OPT_*` env vars in the template.
 4. Trials report objective metrics through the TrainJob status server. The controller compares
    successful completed trials and updates `.status.result` as the search progresses.
 
