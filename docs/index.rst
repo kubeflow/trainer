@@ -131,7 +131,7 @@
    <a href="https://app.slack.com/client/T08PSQ7BQ/C0742LDFZ4K" class="community-card"><span class="comm-icon comm-slack"></span><strong>Slack</strong><span>#kubeflow-trainer on CNCF Slack</span></a>
    <a href="https://slack.cncf.io/" class="community-card"><span class="comm-icon comm-cncf"></span><strong>CNCF Slack</strong><span>Join the CNCF Slack workspace</span></a>
    <a href="https://groups.google.com/g/kubeflow-discuss" class="community-card"><span class="comm-icon comm-mail"></span><strong>Mailing List</strong><span>kubeflow-discuss</span></a>
-   <a href="https://bit.ly/2PWVCkV" class="community-card"><span class="comm-icon comm-cal"></span><strong>Meeting Notes</strong><span>Trainer &amp; Katib community calls</span></a>
+   <a href="https://bit.ly/kf-trainer-meeting" class="community-card"><span class="comm-icon comm-cal"></span><strong>Meeting Notes</strong><span>Trainer &amp; Katib community calls</span></a>
    <a href="https://www.youtube.com/playlist?list=PLmzRWLV1CK_xAiAY-3Vw94lrUs4xeNZ3j" class="community-card"><span class="comm-icon comm-youtube"></span><strong>Recordings</strong><span>Watch past community meetings</span></a>
    <a href="https://zoom-lfx.platform.linuxfoundation.org/meetings/kubeflow" class="community-card"><span class="comm-icon comm-calendar"></span><strong>Community Calendar</strong><span>View all Kubeflow meetings</span></a>
    <a href="https://webcal.prod.itx.linuxfoundation.org/lfx/a092M00001LkNgVQAV" class="community-card"><span class="comm-icon comm-ical"></span><strong>Add to Calendar</strong><span>Subscribe via iCal</span></a>
