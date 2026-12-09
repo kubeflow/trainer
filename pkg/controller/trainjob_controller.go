@@ -96,15 +96,9 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
-	// A TrainJob being deleted must not be reconciled. With foreground deletion, the TrainJob
-	// remains visible until the garbage collector has removed its dependents, and each removal
-	// of the owned JobSet triggers a new reconciliation. Proceeding would re-create the JobSet
-	// (and its Jobs and Pods) and loop until the garbage collector wins the race.
-	// TODO: The TrainJob controller currently owns no finalizer on TrainJobs, so there is
-	// nothing to clean up here. If one is ever added, its cleanup must run before this early
-	// return, otherwise the finalizer is never removed and the TrainJob is never deleted.
+	// Stop reconciliation early if TrainJob is foreground deleted to avoid child objects being recreated causing a deadlock.
 	if !trainJob.DeletionTimestamp.IsZero() {
-	log.V(2).Info("Skipping TrainJob being deleted", "deletionTimestamp", trainJob.DeletionTimestamp)
+		log.V(2).Info("Skipping TrainJob being deleted", "deletionTimestamp", trainJob.DeletionTimestamp)
 		return ctrl.Result{}, nil
 	}
 
