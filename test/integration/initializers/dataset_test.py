@@ -62,6 +62,49 @@ class TestDatasetIntegration:
                     "expected_error": Exception,
                 },
             ),
+            # Kaggle dataset tests
+            pytest.param(
+                "Kaggle - Public dataset",
+                "kaggle",
+                {
+                    "storage_uri": "kaggle://datasets/lakshmi25npathi/images",
+                    "access_token": os.getenv("KAGGLE_API_TOKEN"),
+                    "expected_files": ["Cat", "Dog"],
+                    "expected_error": None,
+                },
+                marks=pytest.mark.skipif(
+                    not os.getenv("KAGGLE_API_TOKEN"),
+                    reason="KAGGLE_API_TOKEN not set",
+                ),
+            ),
+            pytest.param(
+                "Kaggle - Public competition",
+                "kaggle",
+                {
+                    "storage_uri": "kaggle://competitions/titanic",
+                    "access_token": os.getenv("KAGGLE_API_TOKEN"),
+                    "expected_files": ["train.csv", "test.csv"],
+                    "expected_error": None,
+                },
+                marks=pytest.mark.skipif(
+                    not os.getenv("KAGGLE_API_TOKEN"),
+                    reason="KAGGLE_API_TOKEN not set",
+                ),
+            ),
+            pytest.param(
+                "Kaggle - Invalid dataset",
+                "kaggle",
+                {
+                    "storage_uri": "kaggle://datasets/invalid/nonexistent-dataset",
+                    "access_token": os.getenv("KAGGLE_API_TOKEN"),
+                    "expected_files": None,
+                    "expected_error": Exception,
+                },
+                marks=pytest.mark.skipif(
+                    not os.getenv("KAGGLE_API_TOKEN"),
+                    reason="KAGGLE_API_TOKEN not set",
+                ),
+            ),
         ],
     )
     def test_dataset_download(self, test_name, provider, test_case):
