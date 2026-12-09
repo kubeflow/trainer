@@ -774,6 +774,43 @@ func TestReconcileTTLUpdatedDuringStatusPatch(t *testing.T) {
 	}
 }
 
+func TestReconcileTTLSkipsRecreatedTrainJob(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	finished := metav1.NewTime(time.Now().Truncate(time.Second))
+	job := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "recreated-job").UID("original-uid").Obj()
+	job.Spec.TTLSecondsAfterFinished = ptr.To[int32](0)
+	status := job.Status.DeepCopy()
+	status.Conditions = []metav1.Condition{{Type: trainer.TrainJobComplete, Status: metav1.ConditionTrue, LastTransitionTime: finished}}
+	cli := utiltesting.NewClientBuilder().WithObjects(job).WithStatusSubresource(job).WithInterceptorFuncs(interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cli client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := cli.Delete(ctx, job.DeepCopy()); err != nil {
+				return err
+			}
+			replacement := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "recreated-job").UID("replacement-uid").Obj()
+			replacement.Spec.TTLSecondsAfterFinished = ptr.To[int32](0)
+			if err := cli.Create(ctx, replacement); err != nil {
+				return err
+			}
+			return cli.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	r := &TrainJobReconciler{
+		client: cli, clock: clocktesting.NewFakePassiveClock(finished.Time), recorder: events.NewFakeRecorder(1),
+		runtimes: map[string]jobruntimes.Runtime{jobruntimes.RuntimeRefToRuntimeRegistryKey(job.Spec.RuntimeRef): &lifecycleRuntime{status: status}},
+	}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)})
+	if err != nil || !result.IsZero() {
+		t.Fatalf("Expected no error or requeue, got %v, %+v", err, result)
+	}
+	got := &trainer.TrainJob{}
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(job), got); err != nil {
+		t.Fatalf("TTL deleted the recreated TrainJob: %v", err)
+	}
+	if got.UID != "replacement-uid" {
+		t.Errorf("UID=%s, want replacement-uid", got.UID)
+	}
+}
+
 // TestReconcileUnsupportedRuntime covers the branch where spec.runtimeRef resolves to no
 // registered runtime. The reconciler reports that with a failed condition, so it must not
 // also derive the status from the runtime it did not find.

@@ -143,6 +143,10 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if trainJob.UID != prevTrainJob.UID {
+		// The status patch reached a TrainJob recreated under the same name; TTL must not delete it.
+		return ctrl.Result{}, nil
+	}
 	// Status().Patch, when it ran, reloaded trainJob; re-resolve so the TTL matches the resourceVersion used by the delete precondition.
 	policy = resolveRunPolicy(&trainJob, defaults)
 	ttlResult, ttlErr := r.reconcileTTL(ctx, &trainJob, policy.TTLSecondsAfterFinished)
