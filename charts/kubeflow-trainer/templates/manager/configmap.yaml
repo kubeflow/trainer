@@ -34,13 +34,13 @@ data:
     {{- end }}
     # Health configuration
     health:
-      healthProbeBindAddress: {{ .Values.manager.config.health.healthProbeBindAddress | default ":8081" }}
+      healthProbeBindAddress: {{ .Values.manager.config.health.healthProbeBindAddress | default ":8081" | quote }}
       readinessEndpointName: {{ .Values.manager.config.health.readinessEndpointName | default "readyz" }}
       livenessEndpointName: {{ .Values.manager.config.health.livenessEndpointName | default "healthz" }}
 
     # Metrics configuration
     metrics:
-      bindAddress: {{ .Values.manager.config.metrics.bindAddress | default ":8443" }}
+      bindAddress: {{ .Values.manager.config.metrics.bindAddress | default ":8443" | quote }}
       secureServing: {{ .Values.manager.config.metrics.secureServing }}
       auth:
         enabled: {{ .Values.manager.config.metrics.auth.enabled }}
