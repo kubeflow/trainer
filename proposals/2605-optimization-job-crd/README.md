@@ -85,7 +85,7 @@ spec:
 ## 3. Goals
 
 - **Tighter TrainJob Integration:** Introduce the `OptimizationJob` CRD focused exclusively on `TrainJobs`, using a structured `TrainJobTemplateSpec`.
-- **Native Parameter Injection:** Replace legacy brittle regex YAML substitution with standard Kubernetes mechanisms: prefixed environment variables (e.g., `KUBEFLOW_TRAINER_OPT_lr` for a parameter named `lr`).
+- **Native Parameter Injection:** Replace legacy brittle regex YAML substitution with standard Kubernetes mechanisms: prefixed environment variables (e.g., `KUBEFLOW_TRAINER_OPT_LR` for a parameter named `lr`).
 - **Dependency Reduction (No Katib DB or Trial CRD):** Rely strictly on the `TrainJob` spec (`spec.trainer.env`) for historical parameters and the Progress API for evaluating metrics.
 - **Comprehensive Search Space API**: Define a robust API capable of supporting various parameter distributions to accurately model hyperparameter search spaces.
 - **Single Canonical Provider (Optuna MVP):** Hard-scope the backend suggestion engine to Optuna to stabilize the orchestration loop before multi-tenant provider support is added in future interations.
@@ -338,7 +338,7 @@ type Result struct {
 
 ## 6. Sample YAML (Phase 1)
 
-The `TrainJobTemplate` utilizes a structured approach. Hyperparameters are dynamically injected by the controller directly into the Pod as prefixed environment variables (e.g., `KUBEFLOW_TRAINER_OPT_<PARAM_NAME>`, where `<PARAM_NAME>` is the parameter name verbatim).
+The `TrainJobTemplate` utilizes a structured approach. Hyperparameters are dynamically injected by the controller directly into the Pod as prefixed environment variables (e.g., `KUBEFLOW_TRAINER_OPT_<PARAM_NAME>`, where `<PARAM_NAME>` is the parameter name uppercased).
 
 ```yaml
 apiVersion: trainer.kubeflow.org/v1alpha1
@@ -378,7 +378,7 @@ spec:
         command:
           - "python"
           - "train.py"
-        # The ML script reads KUBEFLOW_TRAINER_OPT_learning_rate and KUBEFLOW_TRAINER_OPT_batch_size
+        # The ML script reads KUBEFLOW_TRAINER_OPT_LEARNING_RATE and KUBEFLOW_TRAINER_OPT_BATCH_SIZE
         # either manually or via the Kubeflow Python SDK helper functions.
 
 status:
@@ -469,7 +469,7 @@ Initially, we considered creating a new, provider-agnostic gRPC protobuf schema 
 **Status: Resolved in v1alpha1**
 We have deprecated string templating (`{{.param}}`). To pass parameters to the training container reliably, `OptimizationJob` leverages native Kubernetes downward API mechanisms:
 
-- **The Design:** The controller injects `KUBEFLOW_TRAINER_OPT_<PARAM_NAME>` as environment variables directly into the `trainJob.spec.trainer.env` array, where `<PARAM_NAME>` is the parameter name verbatim (names are restricted to `^[A-Za-z_][A-Za-z0-9_]*$` at admission, so every name is a valid environment variable name). No annotations are written; the environment variables are the single source of truth for a trial's assignment.
+- **The Design:** The controller injects `KUBEFLOW_TRAINER_OPT_<PARAM_NAME>` as environment variables directly into the `trainJob.spec.trainer.env` array, where `<PARAM_NAME>` is the parameter name uppercased (`learning_rate` becomes `KUBEFLOW_TRAINER_OPT_LEARNING_RATE`; names are restricted to `^[A-Za-z_][A-Za-z0-9_]*$` and names that differ only by case are rejected at admission, so the mapping is unambiguous — see [#4545](https://github.com/kubeflow/trainer/pull/4545)). Results and trial history keep the original parameter names. No annotations are written; the environment variables are the single source of truth for a trial's assignment.
 - **The "Why":** This aligns well with the unified Kubeflow Python SDK (KEP-46). Data scientists can use SDK helper functions (e.g., `get_hyperparameters()`) to cleanly parse the environment variables inside their training scripts without modifying YAML command arguments. Because the assignments live in the `TrainJob` spec, the controller reconstructs trial history purely from the Kubernetes API (the `spec.trainer.env` of its owned `TrainJob`s) without requiring Katib DB, and the SDK reads the same environment variables inside the trial.
 
 
@@ -502,14 +502,22 @@ Pruning decisions are computed controller-side based on this monotonic metric hi
 
 This section defines the Python SDK ([https://github.com/kubeflow/sdk](https://github.com/kubeflow/sdk)) client APIs for the
 `OptimizationJob` CRD. It replaces the "[Separate KEP for this integration]" placeholder from
-Story 4 and follows the direction agreed on the Kubeflow SDK & ML Experience call (2026-07-29):
+Story 4 and follows the direction agreed on the Kubeflow SDK & ML Experience calls
+(2026-07-29 and 2026-12-02):
 
 - **Keep the single** `TrainerClient()`**.** Data scientists should not switch between disparate
 clients to train and to tune. Training and hyperparameter optimization are parts of the same
-workflow.
+workflow. The shared lifecycle methods (`list_jobs()`, `get_job()`, `wait_for_job_status()`,
+`delete_job()`, `get_job_events()`) take a job-type argument instead of growing an
+optimization-specific twin for each method.
 - **APIs must be easy to understand from the ML Engineer's point of view.** The same
 `TrainJobTemplate` used for training is reused for optimization, and hyperparameter
 consumption inside the training function requires no YAML or CLI argument changes.
+- **Phase 1 covers `CustomTrainer` only.** `BuiltinTrainer` support follows in a later phase,
+after the planned rename to `ConfigTrainer`
+([kubeflow/sdk#308](https://github.com/kubeflow/sdk/pull/308)) and TRL support
+([kubeflow/trainer#3930](https://github.com/kubeflow/trainer/pull/3930)); TRL trainers can
+push metrics through the Transformers `KubeflowCallback`.
 
 
 
@@ -525,12 +533,13 @@ defined in `kubeflow.optimizer` and are re-exported for backward compatibility).
 
 The example below intentionally mirrors the Kubeflow SDK README: **one** `TrainJobTemplate`
 is defined, used first to train, then reused unchanged to optimize. The training function
-consumes hyperparameters through its ordinary `func_args` — no function changes are needed
-to move from training to tuning (see 9.2 for the mechanism):
+consumes hyperparameters through its ordinary function parameters — no function changes are
+needed to move from training to tuning (see 9.2 for the mechanism):
 
 ```python
 from kubeflow.trainer import (
     CustomTrainer,
+    JobType,
     Objective,
     RandomSearch,
     Search,
@@ -571,8 +580,8 @@ job_name = client.optimize(
     algorithm=RandomSearch(random_state=42),
 )
 
-client.wait_for_optimization_job_status(job_name)
-best = client.get_best_results(job_name)  # Result(parameters={...}, metrics=[...])
+client.wait_for_job_status(job_name, job_type=JobType.OPTIMIZATION)
+best = client.get_optimization_results(job_name)  # Result(parameters={...}, metrics=[...])
 ```
 
 `optimize()` builds an `OptimizationJob` custom resource (group `trainer.kubeflow.org`,
@@ -580,26 +589,30 @@ version `v1alpha1`) and submits it via the Kubernetes API. The `trainJobTemplate
 is produced by the exact same internal spec builder that `train()` uses, so runtimes,
 initializers, and custom trainers behave identically for training and for trials.
 
-Lifecycle methods added to `TrainerClient`, mirroring the existing TrainJob methods:
+Per the 2026-12-02 call decision, the existing lifecycle methods gain a job-type argument
+instead of optimization-specific twins. A `JobType` enum (`JobType.TRAIN`,
+`JobType.OPTIMIZATION`) is added, defaulting to `JobType.TRAIN` everywhere so all existing
+call sites keep working unchanged:
 
 
-| Method                                                                                       | Behavior                                                               |
-| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `optimize(...) -> str`                                                                       | Create the OptimizationJob, return its generated name.                 |
-| `get_optimization_job(name)`                                                                 | Read the CR, map `status.conditions` to `Created`/`Complete`/`Failed`. |
-| `list_optimization_jobs()`                                                                   | List OptimizationJobs in the namespace.                                |
-| `wait_for_optimization_job_status(name, status={...}, timeout, polling_interval, callbacks)` | Poll until a desired status; raise on unexpected `Failed`.             |
-| `get_best_results(name)`                                                                     | Read `status.result` (trainJobName + parameter assignments).           |
-| `get_optimization_job_logs(name, trial_name=None, follow=False)`                             | Delegate to TrainJob log streaming; defaults to the best trial.        |
-| `get_optimization_job_events(name)`                                                          | Kubernetes events for the OptimizationJob and its TrainJobs.           |
-| `delete_optimization_job(name)`                                                              | Delete the CR.                                                         |
+| Method                                                                                        | Behavior                                                                                       |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `optimize(...) -> str`                                                                        | Create the OptimizationJob, return its generated name.                                         |
+| `get_job(name, *, job_type=JobType.TRAIN)`                                                    | With `JobType.OPTIMIZATION`: read the CR, map `status.conditions` to `Created`/`Complete`/`Failed`. |
+| `list_jobs(*, job_type=JobType.TRAIN)`                                                        | With `JobType.OPTIMIZATION`: list OptimizationJobs in the namespace.                           |
+| `wait_for_job_status(name, status={...}, timeout, polling_interval, callbacks, *, job_type=JobType.TRAIN)` | Poll until a desired status; raise on unexpected `Failed`.                        |
+| `delete_job(name, *, job_type=JobType.TRAIN)`                                                 | Delete the CR.                                                                                 |
+| `get_job_events(name, *, job_type=JobType.TRAIN)`                                             | With `JobType.OPTIMIZATION`: events for the OptimizationJob and its TrainJobs.                 |
+| `get_optimization_results(name)`                                                              | Read `status.result` (trainJobName + parameter assignments).                                   |
 
 
-Because trials are plain `TrainJob` resources, every trial is also individually accessible
-through the existing `get_job()`, `get_job_logs()`, and `get_job_events()` APIs — no
-Trial-specific SDK surface is needed.
+Because trials are plain `TrainJob` resources, every trial is individually accessible through
+the same methods with the default `JobType.TRAIN` (`get_job()`, `get_job_logs()`,
+`get_job_events()`) — no Trial-specific SDK surface is needed. `get_job_logs()` keeps its
+TrainJob-only signature: logs always come from a trial's `TrainJob`, with the best trial's
+name available from `get_optimization_results()`.
 
-**Status semantics.** `get_optimization_job()` returns exactly the conditions defined in
+**Status semantics.** `get_job(name, job_type=JobType.OPTIMIZATION)` returns exactly the conditions defined in
 Section 7.4 (`Created`, `Complete`, `Failed`). Unlike `TrainJob`, the CRD has no `Running`
 condition, and the SDK does not synthesize one: a job that is `Created` with no terminal
 condition is in progress, and per-trial state (including `Running`) is available through
@@ -608,10 +621,11 @@ condition is in progress, and per-trial state (including `Running`) is available
 **Failure semantics.** In Phase 1 the controller marks the `OptimizationJob` `Failed` (reason
 `TrialFailed`) as soon as any single trial fails; a configurable `TrialPolicy` is tracked in
 [kubeflow/trainer#3743](https://github.com/kubeflow/trainer/issues/3743).
-`wait_for_optimization_job_status()` therefore fails fast: it raises on the first poll that
-observes `Failed`, with the condition reason in the message, exactly as `wait_for_job_status()`
+`wait_for_job_status(job_type=JobType.OPTIMIZATION)` therefore fails fast: it raises on the
+first poll that observes `Failed`, with the condition reason in the message, exactly as it
 does for a `Failed` TrainJob. It does not cancel trials that are still running; callers that
-want them stopped call `delete_optimization_job()`, which cascades to the owned `TrainJob`s.
+want them stopped call `delete_job(name, job_type=JobType.OPTIMIZATION)`, which cascades to
+the owned `TrainJob`s.
 
 **Backend scope.** `optimize()` and the methods above are implemented for the Kubernetes
 backend only. `optimize()` on `LocalProcessBackendConfig` or `ContainerBackendConfig` raises
@@ -625,24 +639,29 @@ planned).
 Per Section 8.2, the controller injects suggestions as `KUBEFLOW_TRAINER_OPT_<PARAM_NAME>`
 environment variables. The SDK surfaces them to user code through two mechanisms:
 
-**1. Automatic** `func_args` **override (CustomTrainer).** The launcher script that the SDK
-already generates to marshal `func_args` into the container gains one step: before invoking
-the user function, it scans the environment for the `KUBEFLOW_TRAINER_OPT_` prefix and
-overrides the `func_args` key whose name equals the stripped variable name (exact,
-case-sensitive match) with the suggested value. This preserves the SDK's
-core promise — the *same* training function and the *same* `TrainJobTemplate` work for both
-`train()` and `optimize()`:
+**1. Automatic function-parameter binding (CustomTrainer).** The launcher script that the
+SDK already generates to marshal arguments into the container gains one step: before
+invoking the user function, it scans the environment for the `KUBEFLOW_TRAINER_OPT_` prefix
+and binds each suggestion to the function parameter whose uppercased name matches the
+variable (unambiguous, since names differing only by case are rejected at admission). This
+preserves the SDK's core promise — the *same* training function and the *same*
+`TrainJobTemplate` work for both `train()` and `optimize()`:
 
-- Under `train()`, `train_fn` receives the `func_args` defaults (`learning_rate="0.01"`).
-- Under `optimize()`, each trial's `train_fn` receives the per-trial suggestion
+- At `optimize()` time the SDK validates client-side that every search-space parameter
+exists in the `CustomTrainer` function's signature, so typos fail before submission.
+- Under `train()`, `train_fn` receives the `func_args` values (`learning_rate="0.01"`).
+- Under `optimize()` (Phase 1), `func_args` are ignored and every tuned parameter comes
+from the search space: each trial's `train_fn` receives the per-trial suggestion
 (`learning_rate="0.0021"`), with no `${trialParameters.*}`-style template substitution
 involved.
-- Search-space parameter names are validated client-side against `func_args` keys at
-`optimize()` time, so typos fail before submission.
+- In a later phase, users can fix some arguments through `func_args` (say, a hard-coded
+learning rate) and tune only the others (say, batch size); Phase 1 requires the search
+space to drive all tuned parameters.
 
-**2. Explicit helper (custom containers and builtin trainers).** Where the SDK does not
-control the entrypoint (`CustomTrainerContainer`, `BuiltinTrainer`, or plain scripts), user
-code reads suggestions with the helper promised in Section 8.2:
+**2. Explicit helper (custom containers; later phases).** Where the SDK does not control the
+entrypoint (`CustomTrainerContainer`, plain scripts, and `BuiltinTrainer` once it is in
+scope after the `ConfigTrainer` rename), user code reads suggestions with the helper
+promised in Section 8.2:
 
 ```python
 def get_hyperparameters() -> dict[str, int | float | str]:
@@ -650,9 +669,11 @@ def get_hyperparameters() -> dict[str, int | float | str]:
 ```
 
 - Scans the environment for the `KUBEFLOW_TRAINER_OPT_` prefix and strips it; the remainder
-is the parameter name verbatim. The controller preserves the casing given in
-`spec.parameters`, so `learningRate` and `learning_rate` round-trip unchanged and the helper
-applies no case folding.
+is the uppercased parameter name as injected by the controller
+([#4545](https://github.com/kubeflow/trainer/pull/4545)), so `learning_rate` is returned
+under the key `LEARNING_RATE`. The original-case names appear in `status.result` and the
+trial history; the case-insensitive uniqueness rule at admission keeps the mapping
+unambiguous.
 - Values from `uniform`/`logUniform` spaces are coerced with the CRD `type`
 (`Int` -> `int`, `Float` -> `float`); `categorical` choices remain strings.
 - Returns an empty dict when running outside an optimization trial, so the same training
@@ -742,10 +763,11 @@ exactly one objective (multi-objective is a Phase 2/3 CRD goal), and
 ### 9.5. Results and Trial History
 
 Phase 1 status exposes only `status.result` (best trial name + parameter assignments), so
-`get_best_results()` returns those parameters, and metrics/trial listings are limited until
-[KEP-3744](https://github.com/kubeflow/trainer/pull/3856) stores trial history natively in
-the OptimizationJob status. Once KEP-3744 lands, `get_optimization_job(name).trials` and the
-metrics in `Result` are populated from status without additional API calls.
+`get_optimization_results()` returns those parameters, and metrics/trial listings are
+limited until [KEP-3744](https://github.com/kubeflow/trainer/pull/3856) stores trial history
+natively in the OptimizationJob status. Once KEP-3744 lands,
+`get_job(name, job_type=JobType.OPTIMIZATION).trials` and the metrics in `Result` are
+populated from status without additional API calls.
 
 ### 9.6. Migration from the Katib-Backed OptimizerClient
 
@@ -768,8 +790,9 @@ limited to swapping `OptimizerClient().optimize(...)` for `TrainerClient().optim
 in [kubeflow/sdk#726](https://github.com/kubeflow/sdk/pull/726) (held pending this design).
 It validates the type mappings above against a mocked Kubernetes API; E2E validation is
 blocked until the OptimizationJob controller merges.
-- **Open:** whether `get_optimization_job()`-style names are kept, or the existing
-`get_job()`/`wait_for_job_status()` methods gain a job-type abstraction instead.
+- **Resolved (2026-12-02 call):** the existing `get_job()`/`list_jobs()`/
+`wait_for_job_status()`/`delete_job()`/`get_job_events()` methods take a `job_type`
+argument; `get_best_results()` is named `get_optimization_results()`.
 - **Open:** convergence with the proposed `TrainJobTemplate.train()`/`.optimize()`
 convenience methods ([kubeflow/sdk#347](https://github.com/kubeflow/sdk/pull/347),
 [kubeflow/sdk#366](https://github.com/kubeflow/sdk/pull/366)); those would delegate to the
@@ -785,6 +808,7 @@ plain dictionaries in the interim.
 - **2026-06-01:** Initial KEP draft creation for the `OptimizationJob` CRD.
 - **2026-08-09:** Added Phase 2 Kubeflow SDK integration design (`TrainerClient().optimize()`).
 - **2026-10-30:** Aligned Phase 1 text with the merged controller (env vars only, `seed`) and clarified Phase 2 status/failure/backend semantics, casing, and metric reporting via `update_trainjob_status()`.
+- **2026-12-09:** Applied the 2026-12-02 SDK call decisions: `job_type` argument on shared lifecycle methods, `get_optimization_results()` rename, Phase 1 search-space validation against the `CustomTrainer` function signature (`func_args` ignored for tuning), `CustomTrainer`-only Phase 1 scope, and uppercase parameter environment variables per #4545.
 
 
 
