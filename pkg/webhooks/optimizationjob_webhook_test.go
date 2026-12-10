@@ -37,6 +37,52 @@ import (
 )
 
 func TestValidateCreateOptimizationJob(t *testing.T) {
+	// draTemplate is valid while the DRA feature gate is enabled, so the gate cases differ only in the gate.
+	draRuntime := testingutil.MakeClusterTrainingRuntimeWrapper("runtime").
+		RuntimeSpec(trainer.TrainingRuntimeSpec{
+			Template: trainer.JobSetTemplateSpec{
+				Spec: testingutil.MakeJobSetWrapper("", "").Obj().Spec,
+			},
+		}).Obj()
+	draTemplate := trainer.TrainJobTemplateSpec{
+		Spec: trainer.TrainJobSpec{
+			RuntimeRef: trainer.RuntimeRef{
+				APIGroup: ptr.To(trainer.SchemeGroupVersion.Group),
+				Kind:     ptr.To(trainer.ClusterTrainingRuntimeKind),
+				Name:     "runtime",
+			},
+			Trainer: testingutil.MakeTrainJobTrainerWrapper().
+				ResourceClaimsPerNode(trainer.TrainerResourceClaim{Name: "gpu", ResourceClaimTemplateName: "gpu-template"}).
+				Obj(),
+			RuntimePatches: []trainer.RuntimePatch{{
+				Manager: "acme.io/manager",
+				TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+					Template: &trainer.JobSetTemplatePatch{
+						Spec: &trainer.JobSetSpecPatch{
+							ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+								Name: constants.Node,
+								Template: &trainer.JobTemplatePatch{
+									Spec: &trainer.JobSpecPatch{
+										Template: &trainer.PodTemplatePatch{
+											Spec: &trainer.PodSpecPatch{
+												ResourceClaims: []corev1.PodResourceClaim{{Name: "nic", ResourceClaimTemplateName: ptr.To("nic-template")}},
+												Containers: []trainer.ContainerPatch{{
+													Name: constants.Node,
+													Resources: &corev1.ResourceRequirements{
+														Claims: []corev1.ResourceClaim{{Name: "nic"}},
+													},
+												}},
+											},
+										},
+									},
+								},
+							}},
+						},
+					},
+				},
+			}},
+		},
+	}
 	cases := map[string]struct {
 		featureGates           featuregatetesting.FeatureOverrides
 		clusterTrainingRuntime *trainer.ClusterTrainingRuntime
@@ -165,53 +211,19 @@ func TestValidateCreateOptimizationJob(t *testing.T) {
 				features.OptimizationJob:                   true,
 				features.TrainJobDynamicResourceAllocation: false,
 			},
+			clusterTrainingRuntime: draRuntime,
 			optimizationJob: testingutil.MakeOptimizationJobWrapper("default", "valid-name").
-				TrainJobTemplate(trainer.TrainJobTemplateSpec{
-					Spec: trainer.TrainJobSpec{
-						RuntimeRef: trainer.RuntimeRef{
-							APIGroup: ptr.To(trainer.SchemeGroupVersion.Group),
-							Kind:     ptr.To(trainer.ClusterTrainingRuntimeKind),
-							Name:     "runtime",
-						},
-						Trainer: testingutil.MakeTrainJobTrainerWrapper().
-							ResourceClaimsPerNode(trainer.TrainerResourceClaim{Name: "gpu", ResourceClaimTemplateName: "gpu-template"}).
-							Obj(),
-						RuntimePatches: []trainer.RuntimePatch{{
-							Manager: "acme.io/manager",
-							TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
-								Template: &trainer.JobSetTemplatePatch{
-									Spec: &trainer.JobSetSpecPatch{
-										ReplicatedJobs: []trainer.ReplicatedJobPatch{{
-											Name: constants.Node,
-											Template: &trainer.JobTemplatePatch{
-												Spec: &trainer.JobSpecPatch{
-													Template: &trainer.PodTemplatePatch{
-														Spec: &trainer.PodSpecPatch{
-															Containers: []trainer.ContainerPatch{{
-																Name: constants.Node,
-																Resources: &corev1.ResourceRequirements{
-																	Claims: []corev1.ResourceClaim{{Name: "gpu"}},
-																},
-															}},
-														},
-													},
-												},
-											},
-										}},
-									},
-								},
-							},
-						}},
-					},
-				}).
+				TrainJobTemplate(draTemplate).
 				Obj(),
 			wantError: field.ErrorList{
 				field.Forbidden(field.NewPath("spec", "trainJobTemplate", "spec", "trainer", "resourceClaimsPerNode"), ""),
 				field.Forbidden(field.NewPath("spec", "trainJobTemplate", "spec", "runtimePatches").Index(0).
 					Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+					Child("template", "spec", "template", "spec", "resourceClaims"), ""),
+				field.Forbidden(field.NewPath("spec", "trainJobTemplate", "spec", "runtimePatches").Index(0).
+					Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
 					Child("template", "spec", "template", "spec", "containers").Index(0).
-					Child("resources", "claims"), ""),
-			},
+					Child("resources", "claims"), "")},
 		},
 		"OptimizationJob with DRA fields in trainJobTemplate passes while the DRA feature gate is enabled": {
 			featureGates: featuregatetesting.FeatureOverrides{
@@ -219,26 +231,27 @@ func TestValidateCreateOptimizationJob(t *testing.T) {
 				features.OptimizationJob:                   true,
 				features.TrainJobDynamicResourceAllocation: true,
 			},
-			clusterTrainingRuntime: testingutil.MakeClusterTrainingRuntimeWrapper("runtime").
-				RuntimeSpec(trainer.TrainingRuntimeSpec{
-					Template: trainer.JobSetTemplateSpec{
-						Spec: testingutil.MakeJobSetWrapper("", "").Obj().Spec,
-					},
-				}).Obj(),
+			clusterTrainingRuntime: draRuntime,
+			optimizationJob: testingutil.MakeOptimizationJobWrapper("default", "valid-name").
+				TrainJobTemplate(draTemplate).
+				Obj(),
+		},
+		"OptimizationJob referencing an unsupported runtime kind returns invalid error": {
+			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobStatus: true, features.OptimizationJob: true},
 			optimizationJob: testingutil.MakeOptimizationJobWrapper("default", "valid-name").
 				TrainJobTemplate(trainer.TrainJobTemplateSpec{
 					Spec: trainer.TrainJobSpec{
 						RuntimeRef: trainer.RuntimeRef{
 							APIGroup: ptr.To(trainer.SchemeGroupVersion.Group),
-							Kind:     ptr.To(trainer.ClusterTrainingRuntimeKind),
+							Kind:     ptr.To("UnsupportedRuntime"),
 							Name:     "runtime",
 						},
-						Trainer: testingutil.MakeTrainJobTrainerWrapper().
-							ResourceClaimsPerNode(trainer.TrainerResourceClaim{Name: "gpu", ResourceClaimTemplateName: "gpu-template"}).
-							Obj(),
 					},
 				}).
 				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "trainJobTemplate", "spec", "runtimeRef"), "", ""),
+			},
 		},
 		"OptimizationJob with name exceeding 63 characters fails": {
 			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobStatus: true, features.OptimizationJob: true},
