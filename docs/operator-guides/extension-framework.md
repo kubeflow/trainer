@@ -72,6 +72,9 @@ In each phase, there are two types of components:
 - **Extension Points**:
   - **EnforcePodGroupPolicy**: Configures pod-specific parameters, such as those specified in the `TrainingRuntime.spec.podGroupPolicy`, for any relevant resources (like PodSpecs).
   - **EnforceMLPolicy**: Configures Machine Learning-specific parameters from the `TrainingRuntime.spec.mlPolicy` to adjust the deployment of training resources.
+  - **EnforceScheduling**: Configures the Workload-Aware Scheduling parameters from the `TrainingRuntime.spec.scheduling`.
+  - **EnforcePodSpec**: Mutates the PodSpecs of the TrainJob for concerns that are not driven by the `mlPolicy` or `podGroupPolicy` APIs.
+  - **PreComponentBuilder**: Consolidates the `RuntimeInfo` with the concrete runtime template before any resource is built. Only the plugin that owns the runtime template (e.g. JobSet) can implement it.
   - **ComponentBuilder**: Builds Kubernetes resources using the `RuntimeInfo` and TrainJob objects, allowing for a dynamic, runtime-specific deployment configuration.
 
 ### 4. Deleter Phase
@@ -87,3 +90,6 @@ In each phase, there are two types of components:
 ### 5. PostExecution Phase
 
 **Purpose**: After the TrainJob has been executed, the framework checks the state of the job and applies terminal conditions if necessary.
+
+- **Extension Point**:
+  - **TrainJobStatus**: Returns the TrainJob status (e.g. the `Complete` or `Failed` condition) computed from the deployed resources. Only one plugin can implement it.
