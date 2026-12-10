@@ -1278,18 +1278,20 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 	optJobKey := types.NamespacedName{Name: "test-optjob", Namespace: "default"}
 
 	cases := map[string]struct {
-		objs                []client.Object
-		omitOptJob          bool
-		cachedTrainJobs     sets.Set[string]
-		pendingTrials       map[string]time.Duration // Maps trial name to age offset
-		failCreate          map[int]bool             // call index -> persisted?
-		liveReadErr         error
-		wantResult          ctrl.Result
-		wantErr             bool
-		wantSuggestionCalls int
-		wantRequestNumber   *int32
-		wantPendingTrials   int
-		wantTrainJobs       *int
+		objs                  []client.Object
+		omitOptJob            bool
+		cachedTrainJobs       sets.Set[string]
+		pendingTrials         map[string]time.Duration // Maps trial name to age offset
+		failCreate            map[int]bool             // call index -> persisted?
+		liveReadErr           error
+		wantResult            ctrl.Result
+		wantErr               bool
+		wantSuggestionCalls   int
+		wantRequestNumber     *int32
+		wantPendingTrials     int
+		wantTrainJobs         *int
+		wantServiceDeleted    bool
+		wantDeploymentDeleted bool
 	}{
 		"hidden trials hold the parallel budget": {
 			cachedTrainJobs:   sets.New[string](),
@@ -1466,6 +1468,63 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 			pendingTrials:     map[string]time.Duration{"trial-1": 0},
 			wantPendingTrials: 0,
 		},
+		"failed job deletes running trials and algorithm resources": {
+			objs: []client.Object{
+				&trainer.OptimizationJob{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-optjob",
+						Namespace: metav1.NamespaceDefault,
+						UID:       types.UID("test-uid-123"),
+					},
+					Spec: trainer.OptimizationJobSpec{
+						NumTrials:      2,
+						ParallelTrials: 2,
+						SearchAlgorithm: &trainer.SearchAlgorithm{
+							Random: &trainer.RandomAlgorithm{},
+						},
+					},
+					Status: &trainer.OptimizationJobStatus{
+						Conditions: []metav1.Condition{
+							{Type: constants.OptimizationJobFailed, Status: metav1.ConditionTrue},
+						},
+					},
+				},
+				&trainer.TrainJob{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "failed-trial",
+						Namespace: "default",
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: trainer.GroupVersion.String(),
+							Kind:       trainer.OptimizationJobKind,
+							Name:       "test-optjob",
+							UID:        "test-uid-123",
+							Controller: ptr.To(true),
+						}},
+					},
+					Status: trainer.TrainJobStatus{
+						Conditions: []metav1.Condition{
+							{Type: trainer.TrainJobFailed, Status: metav1.ConditionTrue},
+						},
+					},
+				},
+				&trainer.TrainJob{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "running-trial",
+						Namespace: "default",
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: trainer.GroupVersion.String(),
+							Kind:       trainer.OptimizationJobKind,
+							Name:       "test-optjob",
+							UID:        "test-uid-123",
+							Controller: ptr.To(true),
+						}},
+					},
+				},
+			},
+			wantTrainJobs:         ptr.To(1),
+			wantServiceDeleted:    true,
+			wantDeploymentDeleted: true,
+		},
 	}
 
 	for name, tc := range cases {
@@ -1611,6 +1670,19 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 				}
 				if len(trainJobs.Items) != *tc.wantTrainJobs {
 					t.Errorf("TrainJobs count in baseClient = %d, want %d", len(trainJobs.Items), *tc.wantTrainJobs)
+				}
+			}
+
+			if tc.wantServiceDeleted {
+				err := baseClient.Get(ctx, client.ObjectKeyFromObject(svc), &corev1.Service{})
+				if !apierrors.IsNotFound(err) {
+					t.Errorf("expected algorithm Service to be deleted, got err: %v", err)
+				}
+			}
+			if tc.wantDeploymentDeleted {
+				err := baseClient.Get(ctx, client.ObjectKeyFromObject(deploy), &appsv1.Deployment{})
+				if !apierrors.IsNotFound(err) {
+					t.Errorf("expected algorithm Deployment to be deleted, got err: %v", err)
 				}
 			}
 		})
@@ -2561,8 +2633,10 @@ func TestCleanupActiveTrials(t *testing.T) {
 
 	cases := map[string]struct {
 		trials       []*trainer.TrainJob
+		failDelete   sets.Set[string]
 		wantDeleted  sets.Set[string]
 		wantRetained sets.Set[string]
+		wantErr      bool
 	}{
 		"deletes running trials and keeps finished ones": {
 			trials:       []*trainer.TrainJob{activeTrial("tj-active"), finishedTrial("tj-done")},
@@ -2579,6 +2653,13 @@ func TestCleanupActiveTrials(t *testing.T) {
 			wantDeleted:  sets.New[string](),
 			wantRetained: sets.New[string](),
 		},
+		"returns an error but still deletes the other trials when a delete fails": {
+			trials:       []*trainer.TrainJob{activeTrial("tj-fail"), activeTrial("tj-active")},
+			failDelete:   sets.New("tj-fail"),
+			wantDeleted:  sets.New("tj-active"),
+			wantRetained: sets.New("tj-fail"),
+			wantErr:      true,
+		},
 	}
 
 	for name, tc := range cases {
@@ -2587,6 +2668,14 @@ func TestCleanupActiveTrials(t *testing.T) {
 
 			testScheme := runtime.NewScheme()
 			_ = trainer.AddToScheme(testScheme)
+
+			optJob := &trainer.OptimizationJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-optjob",
+					Namespace: metav1.NamespaceDefault,
+					UID:       "test-uid-123",
+				},
+			}
 
 			var initObjs []client.Object
 			var trials []trainer.TrainJob
@@ -2601,14 +2690,25 @@ func TestCleanupActiveTrials(t *testing.T) {
 				WithObjects(initObjs...).
 				Build()
 
+			cli = interceptor.NewClient(cli, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if tj, ok := obj.(*trainer.TrainJob); ok && tc.failDelete.Has(tj.Name) {
+						return fmt.Errorf("simulated Delete error for %q", tj.Name)
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+
 			r := &OptimizationJobReconciler{
-				Client: cli,
-				Scheme: testScheme,
-				Log:    ctrl.Log.WithName("optimizationjob-controller"),
+				Client:   cli,
+				Scheme:   testScheme,
+				Recorder: &events.FakeRecorder{},
+				Log:      ctrl.Log.WithName("optimizationjob-controller"),
 			}
 
-			if err := r.cleanupActiveTrials(ctx, trials); err != nil {
-				t.Fatalf("cleanupActiveTrials() returned error: %v", err)
+			err := r.cleanupActiveTrials(ctx, optJob, trials)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("cleanupActiveTrials() error = %v, wantErr %v", err, tc.wantErr)
 			}
 
 			for trialName := range tc.wantDeleted {

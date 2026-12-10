@@ -317,10 +317,12 @@ func (r *OptimizationJobReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// 3. Ignore completed jobs and trigger cleanup
 	if isJobCompleted(optJob) {
 		r.clearTrialExpectations(req.NamespacedName)
-		if cleanupErr := r.cleanupActiveTrials(ctx, trainJobs); cleanupErr != nil {
-			return ctrl.Result{}, cleanupErr
-		}
-		return ctrl.Result{}, r.cleanupAlgorithmService(ctx, optJob)
+		// Always attempt both cleanups so a single failed trial deletion does not
+		// leave the algorithm Deployment/Service behind.
+		return ctrl.Result{}, stderrors.Join(
+			r.cleanupActiveTrials(ctx, optJob, trainJobs),
+			r.cleanupAlgorithmService(ctx, optJob),
+		)
 	}
 
 	// 4. Check for Overall Experiment Failure (Phase 1 logic)
@@ -491,8 +493,9 @@ func (r *OptimizationJobReconciler) cleanupAlgorithmService(ctx context.Context,
 // OptimizationJob has reached a terminal state. Without this, a job that stops on a
 // failed trial leaves its sibling trials running and holding pods and accelerators
 // until the OptimizationJob itself is garbage collected.
-func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, trainJobs []trainer.TrainJob) error {
+func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, optJob *trainer.OptimizationJob, trainJobs []trainer.TrainJob) error {
 	log := ctrl.LoggerFrom(ctx)
+	var errs []error
 	for i := range trainJobs {
 		tj := &trainJobs[i]
 		if trainjob.IsTrainJobFinished(tj) {
@@ -500,11 +503,14 @@ func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, tra
 		}
 		if err := client.IgnoreNotFound(r.Delete(ctx, tj, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
 			log.Error(err, "Failed to delete active trial TrainJob during cleanup", "trainJob", tj.Name)
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		log.Info("Deleted active trial TrainJob during OptimizationJob cleanup", "trainJob", tj.Name)
+		r.Recorder.Eventf(optJob, nil, corev1.EventTypeNormal, "TrialTrainJobDeleted", "Cleanup",
+			"Deleted active trial TrainJob %q during OptimizationJob cleanup", tj.Name)
 	}
-	return nil
+	return stderrors.Join(errs...)
 }
 
 func (r *OptimizationJobReconciler) createTrainJobs(ctx context.Context, optJob *trainer.OptimizationJob, trainJobs []trainer.TrainJob, trialsToSpawn int32) error {
