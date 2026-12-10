@@ -107,10 +107,17 @@ tests:
       manager:
         podAnnotations:
           traffic.sidecar.istio.io/excludeInboundPorts: "9443"
+          checksum/config: "user-override"
     asserts:
       - equal:
           path: spec.template.metadata.annotations["traffic.sidecar.istio.io/excludeInboundPorts"]
           value: "9443"
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: "^[0-9a-f]{64}$"
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: "user-override"
 
   - it: Should add environment variables if `controller.env` is set
     set:
@@ -407,3 +414,47 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: platform-critical
+
+  # Default ConfigMap SHA-256; update if default manager.config values or configmap template change.
+  - it: Should render deterministic ConfigMap checksum annotation for default configuration
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: f3739adc17143439e4283be7a9107e9c89d5ae78708e36d25442d1ffc19c7bc4
+
+  - it: Should keep ConfigMap checksum unchanged when non-config values change
+    set:
+      manager:
+        replicas: 2
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: f3739adc17143439e4283be7a9107e9c89d5ae78708e36d25442d1ffc19c7bc4
+
+  - it: Should change ConfigMap checksum when manager.config.featureGates changes
+    set:
+      manager:
+        config:
+          featureGates:
+            TrainJobDynamicResourceAllocation: true
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: "^[0-9a-f]{64}$"
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: f3739adc17143439e4283be7a9107e9c89d5ae78708e36d25442d1ffc19c7bc4
+
+  - it: Should change ConfigMap checksum when manager.config values change
+    set:
+      manager:
+        config:
+          clientConnection:
+            qps: 200
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: "^[0-9a-f]{64}$"
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: f3739adc17143439e4283be7a9107e9c89d5ae78708e36d25442d1ffc19c7bc4
