@@ -96,7 +96,8 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
-	// Stop reconciliation early if TrainJob is foreground deleted to avoid child objects being recreated causing a deadlock.
+	// Skip TrainJobs being deleted, otherwise the JobSet removed by the garbage collector
+	// during foreground deletion would be re-created in a loop.
 	if !trainJob.DeletionTimestamp.IsZero() {
 		log.V(2).Info("Skipping TrainJob being deleted", "deletionTimestamp", trainJob.DeletionTimestamp)
 		return ctrl.Result{}, nil
