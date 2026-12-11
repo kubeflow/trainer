@@ -42,8 +42,9 @@ service SearchAlgorithmService {
   rpc Validate(ValidateRequest) returns (ValidateResponse);
 
   // Suggest returns parameter assignments for trials the controller is about
-  // to create. The controller allocates trial names before calling, so the
-  // response can be bound to specific TrainJobs without a second round trip.
+  // to create. The controller allocates trial indices and names before
+  // calling, so the response can be bound to specific TrainJobs without a
+  // second round trip.
   rpc Suggest(SuggestRequest) returns (SuggestResponse);
 }
 
@@ -89,31 +90,42 @@ message SuggestRequest {
   // raised.
   repeated TrialRecord trials = 2;
 
-  // trial_names are the names of the TrainJobs the controller has allocated
-  // and is about to create. The provider MUST return exactly one suggestion
-  // per name, in the same order, unless it sets search_space_exhausted in the
-  // response.
-  //
-  // Allocating names before asking is what makes the call idempotent: a
-  // reconcile that is retried after a crash re-sends the same names, and the
-  // controller can detect that those TrainJobs already exist.
-  repeated string trial_names = 3;
+  // new_trials are the trials the controller is about to create, in index
+  // order. The provider MUST return exactly one suggestion per entry, in the
+  // same order, unless it sets search_space_exhausted in the response.
+  repeated NewTrial new_trials = 3;
+}
+
+// NewTrial identifies a trial the controller is about to create.
+message NewTrial {
+  // index is the trial's position in the job, from 0 to numTrials - 1. The
+  // controller assigns the lowest indices no existing TrainJob holds, so a
+  // reconcile retried after a crash allocates the same indices again.
+  int32 index = 1;
+
+  // name is the TrainJob name, <optimizationjob>-<index>. Deriving it from
+  // the index is what makes the call idempotent: a retried reconcile re-sends
+  // the same names, and creating a TrainJob that already exists fails with
+  // AlreadyExists instead of starting a second trial.
+  string name = 2;
 }
 
 message SuggestResponse {
-  // suggestions has one entry per entry in trial_names, in the same order.
+  // suggestions has one entry per entry in new_trials, in the same order.
   repeated Suggestion suggestions = 1;
 
   // search_space_exhausted is set when the provider has no new points left,
   // for example a grid smaller than numTrials. suggestions then covers only a
-  // prefix of trial_names, possibly none. The controller MUST NOT create
-  // TrainJobs for the names left out, and MUST NOT ask for more suggestions;
-  // the job completes once the trials already created finish.
+  // prefix of new_trials, possibly none. The controller MUST NOT create
+  // TrainJobs for the entries left out. It records this as a
+  // SearchSpaceExhausted condition on the OptimizationJob, does not call
+  // Suggest again while that condition is set, and completes the job once the
+  // trials already created finish, even if fewer than numTrials ran.
   bool search_space_exhausted = 2;
 }
 
 message Suggestion {
-  // trial_name echoes the requested name this suggestion is for.
+  // trial_name echoes NewTrial.name for the trial this suggestion is for.
   string trial_name = 1;
 
   // assignments is the value chosen for every parameter in the search space.
@@ -227,9 +239,10 @@ message RandomAlgorithm {
   //
   // A provider MUST NOT seed a fresh generator from seed alone on every call:
   // a provider rebuilt from history would start over and re-propose earlier
-  // points. It SHOULD derive each trial's draw from seed and the trial name,
-  // e.g. hash(seed, trial_name), so a trial's point does not depend on
-  // restarts or on how much history was sent.
+  // points. It SHOULD derive each trial's draw from seed and the trial index,
+  // e.g. hash(seed, index), so a trial's point does not depend on restarts or
+  // on how much history was sent, and the same seed gives the same points on
+  // every run.
   optional int64 seed = 1;
 }
 
@@ -255,6 +268,9 @@ message TrialRecord {
   // otherwise. A metric that was not reported is left out rather than sent as
   // zero, since 0.0 is a legitimate result.
   repeated ObjectiveValue objective_values = 4;
+
+  // index is the trial's index, as sent in NewTrial.index when it was created.
+  int32 index = 5;
 }
 
 message ObjectiveValue {
