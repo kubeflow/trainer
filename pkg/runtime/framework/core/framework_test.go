@@ -2908,39 +2908,127 @@ func (s *stubRuntimePodSpecPlugin) EnforceRuntimePodSpec(info *runtime.Info, _ *
 	return nil
 }
 
+type stubRuntimeOnlyPodSpecPlugin struct {
+	name             string
+	enforceInfoCalls int
+	err              error
+}
+
+func (s *stubRuntimeOnlyPodSpecPlugin) Name() string { return s.name }
+
+func (s *stubRuntimeOnlyPodSpecPlugin) EnforceRuntimePodSpec(info *runtime.Info, _ *trainer.TrainJob) error {
+	s.enforceInfoCalls++
+	if s.err != nil {
+		return s.err
+	}
+	if info != nil && len(info.TemplateSpec.PodSets) > 0 {
+		info.TemplateSpec.PodSets[0].Count = ptr.To[int32](3)
+	}
+	return nil
+}
+
 func TestRunEnforcePodSpecPlugins(t *testing.T) {
-	legacyOnly := &stubPodSpecPlugin{name: "legacy-only"}
-	both := &stubRuntimePodSpecPlugin{stubPodSpecPlugin: stubPodSpecPlugin{name: "runtime-aware"}}
+	errRuntime := errors.New("runtime plugin failed")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	clientBuilder := testingutil.NewClientBuilder()
+	cases := map[string]struct {
+		runtimeOnly      *stubRuntimeOnlyPodSpecPlugin
+		dual             *stubRuntimePodSpecPlugin
+		legacy           *stubPodSpecPlugin
+		nilInfo          bool
+		wantErr          error
+		wantCount        int32
+		wantRuntimeCalls int
+		wantDualInfoCall int
+		wantDualLegacy   int
+		wantLegacyCalls  int
+	}{
+		"runtime-aware plugin runs EnforceRuntimePodSpec before legacy-only plugin": {
+			dual:             &stubRuntimePodSpecPlugin{stubPodSpecPlugin: stubPodSpecPlugin{name: "runtime-aware"}},
+			legacy:           &stubPodSpecPlugin{name: "legacy-only"},
+			wantCount:        2,
+			wantDualInfoCall: 1,
+			wantDualLegacy:   0,
+			wantLegacyCalls:  1,
+		},
+		"runtime-only plugin updates runtime info": {
+			runtimeOnly:      &stubRuntimeOnlyPodSpecPlugin{name: "runtime-only"},
+			wantCount:        3,
+			wantRuntimeCalls: 1,
+		},
+		"runtime plugin error stops legacy fallback execution": {
+			runtimeOnly:      &stubRuntimeOnlyPodSpecPlugin{name: "runtime-err", err: errRuntime},
+			legacy:           &stubPodSpecPlugin{name: "legacy-only"},
+			wantErr:          errRuntime,
+			wantCount:        1,
+			wantRuntimeCalls: 1,
+			wantLegacyCalls:  0,
+		},
+		"nil info is a no-op": {
+			runtimeOnly:      &stubRuntimeOnlyPodSpecPlugin{name: "runtime-only"},
+			legacy:           &stubPodSpecPlugin{name: "legacy-only"},
+			nilInfo:          true,
+			wantRuntimeCalls: 0,
+			wantLegacyCalls:  0,
+		},
+	}
 
-	fwk, err := New(ctx, clientBuilder.Build(), fwkplugins.Registry{
-		legacyOnly.name: func(_ context.Context, _ client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
-			return legacyOnly, nil
-		},
-		both.name: func(_ context.Context, _ client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
-			return both, nil
-		},
-	}, testingutil.AsIndex(clientBuilder), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			clientBuilder := testingutil.NewClientBuilder()
 
-	info := &runtime.Info{
-		TemplateSpec: runtime.TemplateSpec{
-			PodSets: []runtime.PodSet{{Name: constants.Node, Count: ptr.To[int32](1)}},
-		},
-	}
-	if err = fwk.RunEnforcePodSpecPlugins(info, &trainer.TrainJob{}); err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	if both.enforceInfoCalls != 1 || both.enforceCalls != 0 {
-		t.Errorf("Expected runtime-aware plugin to run EnforceRuntimePodSpec once without legacy fallback, got info=%d legacy=%d", both.enforceInfoCalls, both.enforceCalls)
-	}
-	if legacyOnly.enforceCalls != 1 {
-		t.Errorf("Expected legacy-only plugin to run EnforcePodSpec once, got %d", legacyOnly.enforceCalls)
+			registry := fwkplugins.Registry{}
+			if tc.runtimeOnly != nil {
+				p := tc.runtimeOnly
+				registry[p.name] = func(_ context.Context, _ client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+					return p, nil
+				}
+			}
+			if tc.dual != nil {
+				p := tc.dual
+				registry[p.name] = func(_ context.Context, _ client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+					return p, nil
+				}
+			}
+			if tc.legacy != nil {
+				p := tc.legacy
+				registry[p.name] = func(_ context.Context, _ client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
+					return p, nil
+				}
+			}
+
+			fwk, err := New(ctx, clientBuilder.Build(), registry, testingutil.AsIndex(clientBuilder), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var info *runtime.Info
+			if !tc.nilInfo {
+				info = &runtime.Info{
+					TemplateSpec: runtime.TemplateSpec{
+						PodSets: []runtime.PodSet{{Name: constants.Node, Count: ptr.To[int32](1)}},
+					},
+				}
+			}
+
+			err = fwk.RunEnforcePodSpecPlugins(info, &trainer.TrainJob{})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Unexpected error: want %v, got %v", tc.wantErr, err)
+			}
+			if tc.runtimeOnly != nil && tc.runtimeOnly.enforceInfoCalls != tc.wantRuntimeCalls {
+				t.Errorf("Expected runtimeOnly enforceInfoCalls=%d, got %d", tc.wantRuntimeCalls, tc.runtimeOnly.enforceInfoCalls)
+			}
+			if tc.dual != nil && (tc.dual.enforceInfoCalls != tc.wantDualInfoCall || tc.dual.enforceCalls != tc.wantDualLegacy) {
+				t.Errorf("Expected dual calls (info=%d, legacy=%d), got (info=%d, legacy=%d)", tc.wantDualInfoCall, tc.wantDualLegacy, tc.dual.enforceInfoCalls, tc.dual.enforceCalls)
+			}
+			if tc.legacy != nil && tc.legacy.enforceCalls != tc.wantLegacyCalls {
+				t.Errorf("Expected legacy enforceCalls=%d, got %d", tc.wantLegacyCalls, tc.legacy.enforceCalls)
+			}
+			if info != nil && ptr.Deref(info.TemplateSpec.PodSets[0].Count, 0) != tc.wantCount {
+				t.Errorf("Expected PodSets[0].Count=%d, got %d", tc.wantCount, ptr.Deref(info.TemplateSpec.PodSets[0].Count, 0))
+			}
+		})
 	}
 }
 
