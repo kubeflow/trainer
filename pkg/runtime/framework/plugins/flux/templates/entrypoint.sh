@@ -154,6 +154,11 @@ fi
 
 # Marker of completion, if needed
 touch $viewbase/flux-operator-complete.txt
+marker_status=$?
 
-# Return the status of the execution branch rather than the marker's.
+# Return the execution status. The marker's status is used only when the command
+# itself succeeded, so neither failure is masked by the other.
+if [ "${exit_status}" -eq 0 ]; then
+    exit ${marker_status}
+fi
 exit ${exit_status}
