@@ -2289,7 +2289,7 @@ test-job-node-0-1.test-job slots=8
 						},
 						corev1.EnvVar{
 							Name:  constants.OpenMPIEnvKeyRSHArgs,
-							Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+							Value: constants.MPIEnvDefaultValueSSHArgs,
 						},
 						corev1.EnvVar{
 							Name:  constants.PRTEEnvHostFileLocation,
@@ -2305,7 +2305,7 @@ test-job-node-0-1.test-job slots=8
 						},
 						corev1.EnvVar{
 							Name:  constants.PRTEEnvKeySSHArgs,
-							Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+							Value: constants.MPIEnvDefaultValueSSHArgs,
 						},
 					).
 					Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).

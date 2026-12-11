@@ -49,8 +49,6 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
 )
 
-// TODO : Support MPICH and IntelMPI implementations.
-
 type MPI struct {
 	client client.Client
 	scheme *apiruntime.Scheme
@@ -100,11 +98,12 @@ func (m *MPI) Validate(_ context.Context, runtimeInfo *runtime.Info, _, newJobOb
 			allErrs = append(allErrs, field.Invalid(numNodesPath, newJobObj.Spec.Trainer.NumNodes, "must have 1 when MPI trainingRuntime with enabled runLauncherAsNode does not have either launcher and node"))
 		}
 	}
-	// Check reserved MPI envs.
+	// Check reserved MPI envs based on the configured implementation.
 	if trainJobTrainer := newJobObj.Spec.Trainer; trainJobTrainer != nil {
+		reservedEnvs := reservedEnvNamesForImplementation(runtimeInfo.RuntimePolicy.MLPolicySource.MPI.MPIImplementation)
 		mpiEnvs := sets.New[string]()
 		for _, env := range trainJobTrainer.Env {
-			if constants.MPIReservedEnvNames.Has(env.Name) {
+			if reservedEnvs.Has(env.Name) {
 				mpiEnvs.Insert(env.Name)
 			}
 		}
@@ -219,7 +218,7 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 						WithName(constants.MPIHostfileVolumeName).
 						WithMountPath(constants.MPIHostfileDir),
 				)
-				switch ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation, trainer.MPIImplementationOpenMPI) {
+				switch mpiImplementation(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation) {
 				case trainer.MPIImplementationOpenMPI:
 					apply.UpsertEnvVars(
 						&info.TemplateSpec.PodSets[psIdx].Containers[cIdx].Env,
@@ -234,7 +233,7 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 							WithValue(strconv.Itoa(int(ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.NumProcPerNode, 1)))),
 						*corev1ac.EnvVar().
 							WithName(constants.OpenMPIEnvKeyRSHArgs).
-							WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
 						// Open MPI >= 5.0 replaced ORTE with PRTE and ignores the OMPI_MCA_orte_*
 						// keys above without warning, which silently collapses a multi-node job
 						// onto the launcher. Emit the PRTE equivalents as well so the same
@@ -258,10 +257,33 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 							WithValue(strconv.Itoa(int(ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.NumProcPerNode, 1)))),
 						*corev1ac.EnvVar().
 							WithName(constants.PRTEEnvKeySSHArgs).
-							WithValue(constants.OpenMPIEnvDefaultValueRSHArgs),
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
+					)
+				case trainer.MPIImplementationIntel:
+					apply.UpsertEnvVars(
+						&info.TemplateSpec.PodSets[psIdx].Containers[cIdx].Env,
+						*corev1ac.EnvVar().
+							WithName(constants.IntelMPIEnvHostFile).
+							WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
+						*corev1ac.EnvVar().
+							WithName(constants.IntelMPIEnvPerHost).
+							WithValue(strconv.Itoa(int(ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.NumProcPerNode, 1)))),
+						*corev1ac.EnvVar().
+							WithName(constants.IntelMPIEnvBootstrapExecExtraArgs).
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
+					)
+				case trainer.MPIImplementationMPICH:
+					apply.UpsertEnvVars(
+						&info.TemplateSpec.PodSets[psIdx].Containers[cIdx].Env,
+						*corev1ac.EnvVar().
+							WithName(constants.MPICHEnvHostFile).
+							WithValue(fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName)),
+						*corev1ac.EnvVar().
+							WithName(constants.MPICHEnvLauncherExtraArgs).
+							WithValue(constants.MPIEnvDefaultValueSSHArgs),
 					)
 				default:
-					return fmt.Errorf("MPI implementation for %v doesn't supported", info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation)
+					return fmt.Errorf("unsupported MPI implementation %q", mpiImplementation(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation))
 				}
 			}
 		}
@@ -357,10 +379,14 @@ func (m *MPI) buildHostFileConfigMap(info *runtime.Info, trainJob *trainer.Train
 		if !isNode(runLauncherAsNode, ps) {
 			continue
 		}
-		switch ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation, trainer.MPIImplementationOpenMPI) {
+		switch mpiImplementation(info.RuntimePolicy.MLPolicySource.MPI.MPIImplementation) {
 		case trainer.MPIImplementationOpenMPI:
 			for e := range ps.Endpoints {
 				fmt.Fprintf(&hostFile, "%s slots=%d\n", e, slots)
+			}
+		case trainer.MPIImplementationIntel, trainer.MPIImplementationMPICH:
+			for e := range ps.Endpoints {
+				fmt.Fprintf(&hostFile, "%s:%d\n", e, slots)
 			}
 		}
 	}
@@ -379,4 +405,24 @@ func (m *MPI) buildHostFileConfigMap(info *runtime.Info, trainJob *trainer.Train
 
 func isNode(runLauncherAsNode bool, ps runtime.PodSet) bool {
 	return (runLauncherAsNode && ps.Name == constants.Launcher) || ps.Name == constants.Node
+}
+
+// mpiImplementation treats a nil or empty value as OpenMPI. The CRD enum allows "",
+// and admission and reconcile both use OpenMPI for that value.
+func mpiImplementation(impl *trainer.MPIImplementation) trainer.MPIImplementation {
+	if impl == nil || *impl == "" {
+		return trainer.MPIImplementationOpenMPI
+	}
+	return *impl
+}
+
+func reservedEnvNamesForImplementation(impl *trainer.MPIImplementation) sets.Set[string] {
+	switch mpiImplementation(impl) {
+	case trainer.MPIImplementationIntel:
+		return constants.IntelMPIReservedEnvNames
+	case trainer.MPIImplementationMPICH:
+		return constants.MPICHReservedEnvNames
+	default:
+		return constants.OpenMPIReservedEnvNames
+	}
 }
