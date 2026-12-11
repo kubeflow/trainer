@@ -105,6 +105,17 @@ impl DataFileTableProvider {
             num_workers,
         })
     }
+
+    /// Builds a provider around an already loaded table, for unit tests that
+    /// need a provider without reading Iceberg metadata from storage.
+    #[cfg(test)]
+    pub(crate) fn from_table(inner: Table, schema: SchemaRef, num_workers: usize) -> Self {
+        Self {
+            inner,
+            schema,
+            num_workers,
+        }
+    }
 }
 #[async_trait]
 impl TableProvider for DataFileTableProvider {
