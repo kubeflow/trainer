@@ -58,6 +58,16 @@ func WithVolcanoPodGroupRESTMapping(b *fake.ClientBuilder) *fake.ClientBuilder {
 	return b.WithRESTMapper(mapper)
 }
 
+// WithSchedulerPluginsPodGroupRESTMapping makes the fake client's REST mapper know the
+// scheduler-plugins (scheduling.x-k8s.io) PodGroup kind, as on a cluster where the
+// scheduler-plugins coscheduling CRD is installed. Clients built without it behave like a
+// cluster without the CRD.
+func WithSchedulerPluginsPodGroupRESTMapping(b *fake.ClientBuilder) *fake.ClientBuilder {
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{schedulerpluginsv1alpha1.SchemeGroupVersion})
+	mapper.Add(schedulerpluginsv1alpha1.SchemeGroupVersion.WithKind("PodGroup"), meta.RESTScopeNamespace)
+	return b.WithRESTMapper(mapper)
+}
+
 // WithWorkloadRESTMapping makes the fake client's REST mapper know the scheduling.k8s.io/v1beta1
 // Workload and PodGroup kinds, as on a cluster which serves the Workload-Aware Scheduling APIs.
 // The WorkloadAwareScheduling plugin can't be initialized with clients built without it.
