@@ -188,6 +188,46 @@ func TestValidate(t *testing.T) {
 				},
 			},
 		},
+		"invalid metrics auth without secure serving": {
+			cfg: &configapi.Configuration{
+				Metrics: configapi.ControllerMetrics{
+					SecureServing: ptr.To(false),
+					Auth:          &configapi.MetricsAuthConfig{Enabled: ptr.To(true)},
+				},
+			},
+			wantErr: field.ErrorList{
+				&field.Error{
+					Type:  field.ErrorTypeInvalid,
+					Field: "metrics.auth.enabled",
+				},
+			},
+		},
+		"valid metrics auth with secure serving": {
+			cfg: &configapi.Configuration{
+				Metrics: configapi.ControllerMetrics{
+					SecureServing: ptr.To(true),
+					Auth:          &configapi.MetricsAuthConfig{Enabled: ptr.To(true)},
+				},
+			},
+			wantErr: nil,
+		},
+		"valid metrics auth with unset secure serving": {
+			cfg: &configapi.Configuration{
+				Metrics: configapi.ControllerMetrics{
+					Auth: &configapi.MetricsAuthConfig{Enabled: ptr.To(true)},
+				},
+			},
+			wantErr: nil,
+		},
+		"valid insecure metrics without auth": {
+			cfg: &configapi.Configuration{
+				Metrics: configapi.ControllerMetrics{
+					SecureServing: ptr.To(false),
+					Auth:          &configapi.MetricsAuthConfig{Enabled: ptr.To(false)},
+				},
+			},
+			wantErr: nil,
+		},
 		"invalid concurrency zero": {
 			cfg: &configapi.Configuration{
 				Controller: &configapi.ControllerConfigurationSpec{
