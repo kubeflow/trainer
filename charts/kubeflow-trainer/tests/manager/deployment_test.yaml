@@ -407,3 +407,18 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: platform-critical
+
+  - it: Should configure fixed liveness and readiness probe paths
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].livenessProbe.httpGet.path
+          value: /healthz
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].livenessProbe.httpGet.port
+          value: health
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].readinessProbe.httpGet.path
+          value: /readyz
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="manager")].readinessProbe.httpGet.port
+          value: health
