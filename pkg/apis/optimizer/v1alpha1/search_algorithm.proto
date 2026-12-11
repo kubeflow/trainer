@@ -105,13 +105,14 @@ message NewTrial {
   // reconcile retried after a crash allocates the same indices again.
   int32 index = 1;
 
-  // name is the TrainJob name, <optimizationjob>-<index>. If that is longer
-  // than 63 characters, the OptimizationJob name is truncated and a short
-  // hash of the OptimizationJob UID is inserted before the index, so two jobs
-  // with the same truncated prefix do not share trial names. Deriving it from
-  // the index is what makes the call idempotent: a retried reconcile re-sends
-  // the same names, and creating a TrainJob that already exists fails with
-  // AlreadyExists instead of starting a second trial.
+  // name is the TrainJob name, <optimizationjob>-<uid hash>-<index>, where
+  // uid hash is a short hash of the OptimizationJob UID and the
+  // OptimizationJob name is truncated to keep the whole name within 63
+  // characters. The hash is present whether or not the name was truncated,
+  // so a truncated name cannot match another job's trial name. Deriving it
+  // from the index is what makes the call idempotent: a retried reconcile
+  // re-sends the same names, and creating a TrainJob that already exists
+  // fails with AlreadyExists instead of starting a second trial.
   string name = 2;
 }
 
