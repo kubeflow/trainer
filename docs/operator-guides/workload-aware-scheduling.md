@@ -207,8 +207,9 @@ entry: a gang PodGroup with `minCount: 2` for the `node` Pods, and a basic PodGr
 `launcher` Pod.
 
 When an entry lists multiple ReplicatedJobs, they share a single PodGroup. The ReplicatedJobs
-that depend on another ReplicatedJob in the same entry are excluded from the gang `minCount`, since
-JobSet creates them only after their dependencies reach the required status. Their Pods join the
+that depend directly or transitively on another ReplicatedJob in the same entry are excluded from
+the gang `minCount`. Dependency chains can pass through other scheduling entries. JobSet creates
+dependent Jobs only after their prerequisites reach the required status. Their Pods join the
 PodGroup once created. For example, if the entry targets both `launcher` and `node`, the gang
 `minCount` is 2 for the `node` Pods, and the `launcher` Pod joins the PodGroup after the `node`
 Pods are ready.
