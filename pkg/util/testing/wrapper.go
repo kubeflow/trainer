@@ -1423,11 +1423,10 @@ func (s *TrainingRuntimeSpecWrapper) ContainerResourceClaims(rJobName, container
 }
 
 func (s *TrainingRuntimeSpecWrapper) PodGroupPolicyCoscheduling(src *trainer.CoschedulingPodGroupPolicySource) *TrainingRuntimeSpecWrapper {
-	s.PodGroupPolicy = &trainer.PodGroupPolicy{
-		PodGroupPolicySource: trainer.PodGroupPolicySource{
-			Coscheduling: src,
-		},
+	if s.PodGroupPolicy == nil {
+		s.PodGroupPolicy = &trainer.PodGroupPolicy{}
 	}
+	s.PodGroupPolicy.Coscheduling = src
 	return s
 }
 
@@ -1451,6 +1450,14 @@ func (s *TrainingRuntimeSpecWrapper) PodGroupPolicyCoschedulingSchedulingTimeout
 
 func (s *TrainingRuntimeSpecWrapper) Scheduling(scheduling *trainer.TrainingRuntimeScheduling) *TrainingRuntimeSpecWrapper {
 	s.TrainingRuntimeSpec.Scheduling = scheduling
+	return s
+}
+
+func (s *TrainingRuntimeSpecWrapper) PodGroupPolicyTargetReplicatedJobs(targets ...string) *TrainingRuntimeSpecWrapper {
+	if s.PodGroupPolicy == nil {
+		s.PodGroupPolicy = &trainer.PodGroupPolicy{}
+	}
+	s.PodGroupPolicy.TargetReplicatedJobs = targets
 	return s
 }
 
