@@ -155,6 +155,23 @@ func WithPodSet(
 	psName string, ancestor *string, count int32, typedPodSpec corev1.PodSpec, podSpecApply *corev1ac.PodSpecApplyConfiguration,
 ) InfoOption {
 	return func(o *InfoOptions) {
+		// Runtime templates have not gone through Pod admission, which defaults
+		// missing container requests to their limits. Apply that default on a copy
+		// for accounting without changing the template or explicit requests.
+		podSpec := typedPodSpec.DeepCopy()
+		for _, containers := range [][]corev1.Container{podSpec.Containers, podSpec.InitContainers} {
+			for i := range containers {
+				resources := &containers[i].Resources
+				for name, limit := range resources.Limits {
+					if _, found := resources.Requests[name]; !found {
+						if resources.Requests == nil {
+							resources.Requests = make(corev1.ResourceList)
+						}
+						resources.Requests[name] = limit.DeepCopy()
+					}
+				}
+			}
+		}
 		ps := PodSet{
 			Name:              psName,
 			Ancestor:          ancestor,
@@ -162,7 +179,7 @@ func WithPodSet(
 			Volumes:           podSpecApply.Volumes,
 			SchedulingGroup:   podSpecApply.SchedulingGroup,
 			ResourceClaims:    podSpecApply.ResourceClaims,
-			SinglePodRequests: resourcehelpers.PodRequests(&corev1.Pod{Spec: typedPodSpec}, resourcehelpers.PodResourcesOptions{}),
+			SinglePodRequests: resourcehelpers.PodRequests(&corev1.Pod{Spec: *podSpec}, resourcehelpers.PodResourcesOptions{}),
 			InitContainers:    slices.Collect(toPodSetContainer(podSpecApply.InitContainers...)),
 			Containers:        slices.Collect(toPodSetContainer(podSpecApply.Containers...)),
 		}

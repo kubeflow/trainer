@@ -559,6 +559,147 @@ func TestNewInfo(t *testing.T) {
 	}
 }
 
+func TestWithPodSet(t *testing.T) {
+	limits := corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse("4"),
+		corev1.ResourceMemory:           resource.MustParse("2Gi"),
+		corev1.ResourceEphemeralStorage: resource.MustParse("1Gi"),
+		"hugepages-2Mi":                 resource.MustParse("4Mi"),
+		"nvidia.com/gpu":                resource.MustParse("2"),
+	}
+	cases := map[string]struct {
+		podSpec corev1.PodSpec
+		want    corev1.ResourceList
+	}{
+		"no resources": {
+			podSpec: corev1.PodSpec{Containers: []corev1.Container{{Name: "node"}}},
+			want:    corev1.ResourceList{},
+		},
+		"limits with nil requests": {
+			podSpec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{Limits: limits}}}},
+			want:    limits,
+		},
+		"limits with empty requests": {
+			podSpec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{Limits: limits, Requests: corev1.ResourceList{}}}}},
+			want:    limits,
+		},
+		"explicit request is preserved and missing keys use limits": {
+			podSpec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+				Limits: limits, Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+			}}}},
+			want: corev1.ResourceList{
+				corev1.ResourceCPU:              resource.MustParse("1"),
+				corev1.ResourceMemory:           resource.MustParse("2Gi"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("1Gi"),
+				"hugepages-2Mi":                 resource.MustParse("4Mi"),
+				"nvidia.com/gpu":                resource.MustParse("2"),
+			},
+		},
+		"explicit zero request is preserved": {
+			podSpec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")},
+			}}}},
+			want: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")},
+		},
+		"requests without limits are preserved": {
+			podSpec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1500m")},
+			}}}},
+			want: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1500m")},
+		},
+		"regular containers use their own limits before summing": {
+			podSpec: corev1.PodSpec{Containers: []corev1.Container{
+				{Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}},
+				{Resources: corev1.ResourceRequirements{
+					Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("512Mi")},
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+				}},
+			}},
+			want: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3"), corev1.ResourceMemory: resource.MustParse("512Mi")},
+		},
+		"init containers take the maximum per resource": {
+			podSpec: corev1.PodSpec{
+				Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+				}}},
+				InitContainers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				}}},
+			},
+			want: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+		},
+		"restartable init container overlaps a later init container": {
+			podSpec: corev1.PodSpec{
+				Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+				}}},
+				InitContainers: []corev1.Container{
+					{RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways), Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+					}},
+					{Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}}},
+				},
+			},
+			want: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6")},
+		},
+		"restartable init container overlaps regular containers": {
+			podSpec: corev1.PodSpec{
+				Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+				}}},
+				InitContainers: []corev1.Container{{RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways), Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+				}}},
+			},
+			want: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6")},
+		},
+		"pod overhead is added once": {
+			podSpec: corev1.PodSpec{
+				Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				}}},
+				Overhead: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+			},
+			want: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2250m"), corev1.ResourceMemory: resource.MustParse("1152Mi")},
+		},
+		"explicit pod level requests still take precedence": {
+			podSpec: corev1.PodSpec{
+				Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{Limits: limits}}},
+				Resources: &corev1.ResourceRequirements{Requests: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("6"), corev1.ResourceMemory: resource.MustParse("3Gi"),
+				}},
+			},
+			want: corev1.ResourceList{
+				corev1.ResourceCPU:              resource.MustParse("6"),
+				corev1.ResourceMemory:           resource.MustParse("3Gi"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("1Gi"),
+				"hugepages-2Mi":                 resource.MustParse("4Mi"),
+				"nvidia.com/gpu":                resource.MustParse("2"),
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podSpec := tc.podSpec.DeepCopy()
+			before := podSpec.DeepCopy()
+			option := WithPodSet(constants.Node, ptr.To(constants.AncestorTrainer), 2, *podSpec, corev1ac.PodSpec())
+			info := NewInfo(option)
+			if diff := cmp.Diff(tc.want, info.TemplateSpec.PodSets[0].SinglePodRequests); diff != "" {
+				t.Errorf("Unexpected per-Pod requests (-want,+got):\n%s", diff)
+			}
+			if diff := cmp.Diff(before, podSpec); diff != "" {
+				t.Errorf("Resource accounting mutated the input PodSpec (-want,+got):\n%s", diff)
+			}
+			// Reusing an option must not accumulate requests or modify its captured input.
+			again := NewInfo(option)
+			if diff := cmp.Diff(tc.want, again.TemplateSpec.PodSets[0].SinglePodRequests); diff != "" {
+				t.Errorf("Unexpected requests after reusing the option (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestSetContainerImageFromTrainer(t *testing.T) {
 	cases := map[string]struct {
 		container     *Container
