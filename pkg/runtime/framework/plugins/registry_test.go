@@ -30,6 +30,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jax"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/mpi"
+	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/networkpolicy"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/plainml"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/torch"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/trainjobstatus"
@@ -43,6 +44,13 @@ func TestNewRegistry(t *testing.T) {
 		featureGates featuregatetesting.FeatureOverrides
 		wantRegistry sets.Set[string]
 	}{
+		"NetworkPolicy plugin is registered only when TrainJobNetworkPolicy is enabled": {
+			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobNetworkPolicy: true},
+			wantRegistry: sets.New(
+				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
+				networkpolicy.Name, trainjobstatus.Name,
+			),
+		},
 		"TrainJobStatus plugin is registered by default": {
 			wantRegistry: sets.New(
 				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
