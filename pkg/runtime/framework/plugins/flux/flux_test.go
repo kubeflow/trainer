@@ -19,6 +19,9 @@ package flux
 import (
 	"cmp"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -727,5 +730,78 @@ func TestGetNumNodes(t *testing.T) {
 				t.Errorf("getNumNodes() = %d; want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestEntrypointReturnsCommandStatus runs the execution section of the generated
+// entrypoint with a flux stub that fails, and asserts the script exits with that
+// status instead of the completion marker's. Regression test for the entrypoint
+// masking a failed application with the exit status of the trailing touch.
+func TestEntrypointReturnsCommandStatus(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not available")
+	}
+
+	_, ctx := ktesting.NewTestContext(t)
+	cli := utiltesting.NewClientBuilder().Build()
+	p, err := New(ctx, cli, nil, nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize Flux plugin: %v", err)
+	}
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+		Obj()
+	info := &runtime.Info{
+		RuntimePolicy: runtime.RuntimePolicy{
+			MLPolicySource: &trainer.MLPolicySource{
+				Flux: &trainer.FluxMLPolicySource{NumProcPerNode: ptr.To(int32(1))},
+			},
+		},
+	}
+	script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
+
+	const branchMarker = "# Start flux with the original entrypoint"
+	branch := script[strings.Index(script, branchMarker):]
+
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("Failed to create stub bin dir: %v", err)
+	}
+	mainHost := "test-job-node-0-0"
+	writeStub := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o755); err != nil {
+			t.Fatalf("Failed to write %s stub: %v", name, err)
+		}
+	}
+	// flux reports a failed application, hostname selects the lead branch.
+	writeStub("flux", "#!/bin/bash\nexit 3\n")
+	writeStub("hostname", "#!/bin/bash\necho "+mainHost+"\n")
+
+	harness := strings.Join([]string{
+		"#!/bin/bash",
+		"viewbase=" + dir,
+		"cfg=" + dir + "/config",
+		"configroot=" + dir + "/config",
+		`brokerOptions=""`,
+		`command="python train.py"`,
+		`mainHost="` + mainHost + `"`,
+		branch,
+	}, "\n")
+	harnessPath := filepath.Join(dir, "harness.sh")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0o755); err != nil {
+		t.Fatalf("Failed to write harness: %v", err)
+	}
+
+	cmd := exec.Command(bashPath, harnessPath)
+	cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("Expected the script to exit non-zero, got err=%v output:\n%s", err, out)
+	}
+	if code := exitErr.ExitCode(); code != 3 {
+		t.Errorf("Expected the script to return the flux status 3, got %d. Output:\n%s", code, out)
 	}
 }

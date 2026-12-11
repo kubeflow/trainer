@@ -111,11 +111,15 @@ run_interactive_cluster() {
 }
 
 # Start flux with the original entrypoint
+# The execution branch records its status here so the completion marker below
+# cannot replace it: a failed application has to surface as a failed container.
+exit_status=0
 if [ "$(hostname)" = "${mainHost}" ]; then
 
   echo "Command provided is: ${command}"
   if [ -z "${command}" ]; then
     run_interactive_cluster
+    exit_status=$?
   else
 
     # If tasks are == 0, then only define nodes
@@ -123,6 +127,7 @@ if [ "$(hostname)" = "${mainHost}" ]; then
     echo "Flags for flux are ${flags}"
     echo "🌀 flux start  -o --config ${cfg} ${brokerOptions} flux submit ${flags} --quiet --watch ${command}"
 	flux start  -o --config ${cfg} ${brokerOptions} flux run ${flags} ${command}
+    exit_status=$?
   fi
 
 # Block run by workers
@@ -149,3 +154,6 @@ fi
 
 # Marker of completion, if needed
 touch $viewbase/flux-operator-complete.txt
+
+# Return the status of the execution branch rather than the marker's.
+exit ${exit_status}
