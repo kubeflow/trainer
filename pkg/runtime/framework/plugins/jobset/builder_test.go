@@ -1078,7 +1078,7 @@ func TestBuilderPodLabels(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			builder := NewBuilder(tc.jobSet)
-			got := builder.PodLabels(tc.labels, tc.targets).Build()
+			got := builder.PodLabelsForReplicatedJobs(tc.labels, tc.targets).Build()
 			if diff := cmp.Diff(tc.wantJobSet, got); len(diff) != 0 {
 				t.Errorf("Unexpected JobSet from PodLabels (-want,+got):\n%s", diff)
 			}
@@ -1253,7 +1253,7 @@ func TestBuilderPodAnnotations(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			builder := NewBuilder(tc.jobSet)
-			got := builder.PodAnnotations(tc.annotations, tc.targets).Build()
+			got := builder.PodAnnotationsForReplicatedJobs(tc.annotations, tc.targets).Build()
 			if diff := cmp.Diff(tc.wantJobSet, got); len(diff) != 0 {
 				t.Errorf("Unexpected JobSet from PodAnnotations (-want,+got):\n%s", diff)
 			}

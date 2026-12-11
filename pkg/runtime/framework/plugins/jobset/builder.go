@@ -157,9 +157,14 @@ func (b *Builder) Trainer(info *runtime.Info, trainJob *trainer.TrainJob) *Build
 
 // TODO: Supporting merge labels would be great.
 
-// PodLabels adds the labels to the Pod templates of the target ReplicatedJobs.
+// PodLabels adds the labels to the Pod templates of all ReplicatedJobs.
+func (b *Builder) PodLabels(labels map[string]string) *Builder {
+	return b.PodLabelsForReplicatedJobs(labels, nil)
+}
+
+// PodLabelsForReplicatedJobs adds the labels to the Pod templates of the target ReplicatedJobs.
 // If targets is nil, the labels are added to all ReplicatedJobs.
-func (b *Builder) PodLabels(labels map[string]string, targets sets.Set[string]) *Builder {
+func (b *Builder) PodLabelsForReplicatedJobs(labels map[string]string, targets sets.Set[string]) *Builder {
 	for i := range b.Spec.ReplicatedJobs {
 		if targets != nil && !targets.Has(ptr.Deref(b.Spec.ReplicatedJobs[i].Name, "")) {
 			continue
@@ -169,9 +174,14 @@ func (b *Builder) PodLabels(labels map[string]string, targets sets.Set[string]) 
 	return b
 }
 
-// PodAnnotations adds the annotations to the Pod templates of the target ReplicatedJobs.
+// PodAnnotations adds the annotations to the Pod templates of all ReplicatedJobs.
+func (b *Builder) PodAnnotations(annotations map[string]string) *Builder {
+	return b.PodAnnotationsForReplicatedJobs(annotations, nil)
+}
+
+// PodAnnotationsForReplicatedJobs adds the annotations to the Pod templates of the target ReplicatedJobs.
 // If targets is nil, the annotations are added to all ReplicatedJobs.
-func (b *Builder) PodAnnotations(annotations map[string]string, targets sets.Set[string]) *Builder {
+func (b *Builder) PodAnnotationsForReplicatedJobs(annotations map[string]string, targets sets.Set[string]) *Builder {
 	for i := range b.Spec.ReplicatedJobs {
 		if targets != nil && !targets.Has(ptr.Deref(b.Spec.ReplicatedJobs[i].Name, "")) {
 			continue

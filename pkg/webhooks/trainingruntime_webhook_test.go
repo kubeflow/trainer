@@ -197,8 +197,15 @@ func TestValidatePodGroupPolicy(t *testing.T) {
 	rJobs := testingutil.MakeJobSetWrapper("ns", "valid").
 		Replicas(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node).
 		Obj().Spec.ReplicatedJobs
+	// chainedRJobs runs node after model-initializer, which runs after dataset-initializer.
+	chainedRJobs := testingutil.MakeJobSetWrapper("ns", "chained").
+		Replicas(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node).
+		DependsOn(constants.ModelInitializer, jobsetv1alpha2.DependsOn{Name: constants.DatasetInitializer, Status: jobsetv1alpha2.DependencyComplete}).
+		DependsOn(constants.Node, jobsetv1alpha2.DependsOn{Name: constants.ModelInitializer, Status: jobsetv1alpha2.DependencyComplete}).
+		Obj().Spec.ReplicatedJobs
 	targetsPath := field.NewPath("spec").Child("podGroupPolicy").Child("targetReplicatedJobs")
 	cases := map[string]struct {
+		rJobs          []jobsetv1alpha2.ReplicatedJob
 		podGroupPolicy *trainer.PodGroupPolicy
 		wantError      field.ErrorList
 	}{
@@ -220,10 +227,43 @@ func TestValidatePodGroupPolicy(t *testing.T) {
 				field.Invalid(targetsPath.Index(2), "launcher", ""),
 			},
 		},
+		"independent targetReplicatedJobs": {
+			podGroupPolicy: &trainer.PodGroupPolicy{
+				TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer, constants.Node},
+			},
+		},
+		"single targetReplicatedJob with dependencies": {
+			rJobs: chainedRJobs,
+			podGroupPolicy: &trainer.PodGroupPolicy{
+				TargetReplicatedJobs: []string{constants.Node},
+			},
+		},
+		"targetReplicatedJob selected with its direct dependency": {
+			rJobs: chainedRJobs,
+			podGroupPolicy: &trainer.PodGroupPolicy{
+				TargetReplicatedJobs: []string{constants.ModelInitializer, constants.Node},
+			},
+			wantError: field.ErrorList{
+				field.Invalid(targetsPath.Index(1), constants.Node, ""),
+			},
+		},
+		"targetReplicatedJob selected with its transitive dependency": {
+			rJobs: chainedRJobs,
+			podGroupPolicy: &trainer.PodGroupPolicy{
+				TargetReplicatedJobs: []string{constants.Node, constants.DatasetInitializer},
+			},
+			wantError: field.ErrorList{
+				field.Invalid(targetsPath.Index(0), constants.Node, ""),
+			},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			gotErr := validatePodGroupPolicy(tc.podGroupPolicy, rJobs)
+			caseRJobs := rJobs
+			if tc.rJobs != nil {
+				caseRJobs = tc.rJobs
+			}
+			gotErr := validatePodGroupPolicy(tc.podGroupPolicy, caseRJobs)
 			if diff := cmp.Diff(tc.wantError, gotErr, cmpopts.IgnoreFields(field.Error{}, "Detail")); len(diff) != 0 {
 				t.Errorf("validatePodGroupPolicy() mismatch (-want,+got):\n%s", diff)
 			}

@@ -51,7 +51,8 @@ const (
 	schedulingTrainJobPriorityErrorMsg = "must match %q of the other ReplicatedJobs sharing the TrainJob-level PodGroup"
 	schedulingGroupPriorityErrorMsg    = "priorityClassName %q must match %q of the other ReplicatedJobs sharing this PodGroup"
 
-	podGroupTargetNotFoundErrorMsg = "must reference a ReplicatedJob defined in spec.template.spec.replicatedJobs"
+	podGroupTargetNotFoundErrorMsg  = "must reference a ReplicatedJob defined in spec.template.spec.replicatedJobs"
+	podGroupTargetDependsOnErrorMsg = "must not be selected together with %q, which it depends on through dependsOn, because its Pods are not created until its dependencies are Ready or Complete"
 )
 
 var (
@@ -96,23 +97,55 @@ func validateTrainingRuntimeSpec(ctx context.Context, spec, oldSpec *trainer.Tra
 }
 
 // validatePodGroupPolicy validates that every PodGroupPolicy targetReplicatedJobs entry references
-// a ReplicatedJob defined in the runtime template. Duplicate and empty entries are rejected by the CRD schema.
+// a ReplicatedJob defined in the runtime template, and that no entry depends, directly or transitively,
+// on another entry. JobSet creates a dependent ReplicatedJob only after its dependencies are Ready or
+// Complete, so the PodGroup would wait for Pods that cannot be created yet.
+// Duplicate and empty entries are rejected by the CRD schema.
 func validatePodGroupPolicy(podGroupPolicy *trainer.PodGroupPolicy, rJobs []jobsetv1alpha2.ReplicatedJob) field.ErrorList {
-	if podGroupPolicy == nil {
+	if podGroupPolicy == nil || len(podGroupPolicy.TargetReplicatedJobs) == 0 {
 		return nil
 	}
-	rJobNames := sets.New[string]()
+	dependencies := make(map[string][]string, len(rJobs))
 	for _, rJob := range rJobs {
-		rJobNames.Insert(rJob.Name)
+		dependencies[rJob.Name] = make([]string, 0, len(rJob.DependsOn))
+		for _, dependsOn := range rJob.DependsOn {
+			dependencies[rJob.Name] = append(dependencies[rJob.Name], dependsOn.Name)
+		}
 	}
+	targets := sets.New(podGroupPolicy.TargetReplicatedJobs...)
 	targetsPath := field.NewPath("spec").Child("podGroupPolicy").Child("targetReplicatedJobs")
 	var allErrs field.ErrorList
 	for idx, target := range podGroupPolicy.TargetReplicatedJobs {
-		if !rJobNames.Has(target) {
+		if _, ok := dependencies[target]; !ok {
 			allErrs = append(allErrs, field.Invalid(targetsPath.Index(idx), target, podGroupTargetNotFoundErrorMsg))
+			continue
+		}
+		if dependency, found := findTargetedDependency(target, dependencies, targets); found {
+			allErrs = append(allErrs, field.Invalid(targetsPath.Index(idx), target,
+				fmt.Sprintf(podGroupTargetDependsOnErrorMsg, dependency)))
 		}
 	}
 	return allErrs
+}
+
+// findTargetedDependency returns the first ReplicatedJob in targets that rJobName depends on,
+// directly or transitively, following dependsOn in breadth-first order.
+func findTargetedDependency(rJobName string, dependencies map[string][]string, targets sets.Set[string]) (string, bool) {
+	visited := sets.New(rJobName)
+	queue := slices.Clone(dependencies[rJobName])
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		if visited.Has(name) {
+			continue
+		}
+		visited.Insert(name)
+		if targets.Has(name) {
+			return name, true
+		}
+		queue = append(queue, dependencies[name]...)
+	}
+	return "", false
 }
 
 func validateReplicatedJobs(rJobs []jobsetv1alpha2.ReplicatedJob) field.ErrorList {

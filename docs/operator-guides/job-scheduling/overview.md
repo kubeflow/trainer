@@ -55,7 +55,20 @@ spec:
     targetReplicatedJobs:
       - node
     volcano: {}
+  template:
+    spec:
+      replicatedJobs:
+        - name: node
+          template:
+            spec:
+              template:
+                spec:
+                  schedulerName: volcano
 ```
+
+Each selected ReplicatedJob still needs the scheduler setup of its policy. For Volcano, set
+`schedulerName` in its Pod template as described in [Volcano gang scheduling](volcano.md#gang-scheduling);
+Pods that do not use the Volcano scheduler are not gang scheduled.
 
 With this configuration, `minMember` and `minResources` are computed only from the `node`
 ReplicatedJob, after `trainer.numNodes` and `trainer.resourcesPerNode` from the TrainJob are applied,
@@ -64,8 +77,9 @@ and only the `node` Pods get the PodGroup label or annotation. The other Replica
 
 Every entry must match the name of a ReplicatedJob in the runtime template. Only select ReplicatedJobs
 whose Pods are created at the same time. JobSet creates a ReplicatedJob with `dependsOn` only after
-its dependencies are `Ready` or `Complete`, so selecting it together with those dependencies counts Pods
-that do not exist yet, and the PodGroup may never reach `minMember`.
+its dependencies are `Ready` or `Complete`, so selecting it together with those dependencies would count
+Pods that do not exist yet, and the PodGroup would never reach `minMember`. Trainer rejects a runtime
+that selects a ReplicatedJob together with any ReplicatedJob it depends on, directly or transitively.
 
 ## Next Steps
 

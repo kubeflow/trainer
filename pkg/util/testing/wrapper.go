@@ -1423,11 +1423,10 @@ func (s *TrainingRuntimeSpecWrapper) ContainerResourceClaims(rJobName, container
 }
 
 func (s *TrainingRuntimeSpecWrapper) PodGroupPolicyCoscheduling(src *trainer.CoschedulingPodGroupPolicySource) *TrainingRuntimeSpecWrapper {
-	s.PodGroupPolicy = &trainer.PodGroupPolicy{
-		PodGroupPolicySource: trainer.PodGroupPolicySource{
-			Coscheduling: src,
-		},
+	if s.PodGroupPolicy == nil {
+		s.PodGroupPolicy = &trainer.PodGroupPolicy{}
 	}
+	s.PodGroupPolicy.Coscheduling = src
 	return s
 }
 
