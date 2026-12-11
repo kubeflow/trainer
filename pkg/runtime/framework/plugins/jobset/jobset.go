@@ -176,6 +176,7 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 	}
 
 	allErrs = append(allErrs, j.checkRuntimePatchesImmutability(ctx, oldObj, newObj)...)
+	allErrs = append(allErrs, checkRuntimePatchesLockedFields(oldObj, newObj)...)
 
 	// Validate per-patch: ensure patched resources exist in the runtime template
 	for _, runtimePatch := range newObj.Spec.RuntimePatches {
@@ -404,6 +405,64 @@ func (j *JobSet) checkRuntimePatchesImmutability(ctx context.Context, oldObj, ne
 	}
 
 	return allErrs
+}
+
+// checkRuntimePatchesLockedFields rejects runtimePatches updates that change fields JobSet does
+// not allow to change after creation. The check runs on every TrainJob update, whether or not
+// the JobSet exists yet, so it does not race with the reconciler creating the JobSet.
+func checkRuntimePatchesLockedFields(oldObj, newObj *trainer.TrainJob) field.ErrorList {
+	if oldObj == nil || equality.Semantic.DeepEqual(
+		jobSetLockedPatches(oldObj.Spec.RuntimePatches), jobSetLockedPatches(newObj.Spec.RuntimePatches)) {
+		return nil
+	}
+	return field.ErrorList{field.Forbidden(runtimePatchesPath,
+		"RuntimePatches can only change the JobSet labels and annotations, and the Pod template labels, annotations, "+
+			"nodeSelector, tolerations and schedulingGates after the TrainJob is created; "+
+			"delete and recreate the TrainJob to change other fields")}
+}
+
+// lockedPatch is the part of one ReplicatedJob patch that JobSet does not allow to change.
+type lockedPatch struct {
+	Manager  string
+	RJob     string
+	Template trainer.JobTemplatePatch
+}
+
+// jobSetLockedPatches returns the parts of the runtime patches that JobSet does not allow
+// to change after creation, in the order they are applied. The order matters because later
+// patches override earlier ones. Entries that only set fields JobSet allows to change are
+// left out, so adding, removing or reordering them is not a change.
+func jobSetLockedPatches(patches []trainer.RuntimePatch) []lockedPatch {
+	var locked []lockedPatch
+	for _, patch := range patches {
+		if patch.TrainingRuntimeSpec == nil || patch.TrainingRuntimeSpec.Template == nil || patch.TrainingRuntimeSpec.Template.Spec == nil {
+			continue
+		}
+		for _, rJob := range patch.TrainingRuntimeSpec.Template.Spec.ReplicatedJobs {
+			if rJob.Template == nil {
+				continue
+			}
+			jobTemplate := *rJob.Template.DeepCopy()
+			if jobTemplate.Spec != nil && jobTemplate.Spec.Template != nil {
+				podSpec := jobTemplate.Spec.Template.Spec
+				jobTemplate.Spec.Template.Metadata = nil
+				if podSpec != nil {
+					podSpec.NodeSelector, podSpec.Tolerations, podSpec.SchedulingGates = nil, nil, nil
+				}
+				if podSpec == nil || equality.Semantic.DeepEqual(*podSpec, trainer.PodSpecPatch{}) {
+					jobTemplate.Spec.Template = nil
+				}
+			}
+			if jobTemplate.Spec != nil && jobTemplate.Spec.Template == nil {
+				jobTemplate.Spec = nil
+			}
+			if equality.Semantic.DeepEqual(jobTemplate, trainer.JobTemplatePatch{}) {
+				continue
+			}
+			locked = append(locked, lockedPatch{Manager: patch.Manager, RJob: rJob.Name, Template: jobTemplate})
+		}
+	}
+	return locked
 }
 
 func (j *JobSet) ReconcilerBuilders() []runtime.ReconcilerBuilder {
