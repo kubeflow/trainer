@@ -433,8 +433,8 @@ In the state transition, a `Created=False` condition will occur in the following
 The core successful conditions for the Phase 1 MVP are:
 
 - **Created**: The `OptimizationJob` has been accepted, the suggestion service is running, and the controller is actively provisioning trial `TrainJobs`.
-- **Complete**: The conditions of the `TrialPolicy` have been satisfied (e.g., the desired `NumTrials` have successfully finished) and the best result has been recorded. If the search space was exhausted first, the job completes once the trials already created finish.
-- **SearchSpaceExhausted**: The search algorithm reported that it has no new points left (7.5). It is set before the job is `Complete`, while trials already created are still running, and it stops the controller from asking for more suggestions.
+- **Complete**: The conditions of the `TrialPolicy` have been satisfied (e.g., the desired `NumTrials` have successfully finished) and the best result has been recorded. If the search space was exhausted first, the job ends once the trials already created finish, under the same rules as reaching `NumTrials`: it is `Failed` if the trial failure rules say so, or if no trial reported the objective metric, and `Complete` with the best result otherwise.
+- **SearchSpaceExhausted**: The search algorithm reported that it has no new points left. It is set before the job ends, while trials already created are still running, and it stops the controller from asking for more suggestions. It applies only under the `SearchAlgorithmService` contract (7.5), since the Phase 1 Katib `GetSuggestionsReply` has no field for this signal.
 - **Failed**: The `OptimizationJob` encountered a terminal error preventing further execution (e.g., the backend suggestion gRPC service crashed).
 
 ### 7.5 gRPC API Schema
@@ -455,7 +455,7 @@ Three properties this KEP already commits to do not hold with the Katib Optuna s
 
 **Design**
 
-**Trial identity comes from a stable index.** `SuggestRequest.new_trials` carries an index and a TrainJob name for each trial the controller is about to create, and the provider returns one suggestion per entry. The index runs from `0` to `numTrials - 1`; the controller assigns the lowest indices no existing TrainJob holds and names the TrainJob `<optimizationjob>-<index>`. This replaces the random suffix from `GenerateTrialName`. A reconcile retried after a crash allocates the same indices and names again, so creating a TrainJob that already exists fails with `AlreadyExists` instead of starting a second trial, and the call is idempotent. `numTrials` is capped at 100, so the index takes at most two digits and fits in the six characters already reserved for the suffix by the name length validation. This also removes the assignment-string join, since a trial is identified by its index and TrainJob name, which are stable across a restart of either component.
+**Trial identity comes from a stable index.** `SuggestRequest.new_trials` carries an index and a TrainJob name for each trial the controller is about to create, and the provider returns one suggestion per entry. The index runs from `0` to `numTrials - 1`; the controller assigns the lowest indices no existing TrainJob holds and names the TrainJob `<optimizationjob>-<index>`. This replaces the random suffix from `GenerateTrialName`. A reconcile retried after a crash allocates the same indices and names again, so creating a TrainJob that already exists fails with `AlreadyExists` instead of starting a second trial, and the call is idempotent. TrainJob names are limited to 63 characters, so when `<optimizationjob>-<index>` is longer the `OptimizationJob` name is truncated and a short hash of its UID is inserted before the index, keeping names unique across jobs that share a truncated prefix. This also removes the assignment-string join, since a trial is identified by its index and TrainJob name, which are stable across a restart of either component.
 
 **History carries trial state.** `TrialRecord.state` distinguishes `RUNNING`, `SUCCEEDED`, `FAILED` and `EARLY_STOPPED`, so a provider can record a failure as a terminal state rather than leaving a trial in flight.
 
@@ -473,7 +473,7 @@ Three properties this KEP already commits to do not hold with the Katib Optuna s
 
 **Message size**
 
-gRPC defaults to a 4 MiB receive limit, and the send side is unlimited, so an oversized request fails at the receiver rather than the sender. `OptimizationJobSpec` caps `numTrials` at 100, which keeps `SuggestRequest` well inside that limit. If the cap is raised, `trials` is the field that grows, and a cursor would be preferable to raising the limit.
+gRPC defaults to a 4 MiB receive limit, and the send side is unlimited, so an oversized request fails at the receiver rather than the sender. The trial cap alone does not keep `SuggestRequest` inside that limit: with the current CRD limits (`numTrials` and `parameters` capped at 100, 100 categorical choices and 64-character values) the largest request is about 5.7 MiB. The controller and providers set their maximum message size to at least 8 MiB. If any of those caps is raised, `trials` is the field that grows, and a cursor would be preferable to raising the limit again.
 
 **File placement and code generation**
 

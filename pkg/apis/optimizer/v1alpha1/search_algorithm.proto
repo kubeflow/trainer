@@ -83,11 +83,13 @@ message SuggestRequest {
   // trials in every state, not only succeeded ones: a provider needs failures
   // to avoid re-proposing a region that cannot be evaluated.
   //
-  // Size note: this grows with the trial count. OptimizationJobSpec caps
-  // numTrials at 100 today, which keeps a request well inside gRPC's default
-  // 4 MiB receive limit. If that cap is raised, this field is what will exceed
-  // it first, and the request should gain a cursor rather than the limit being
-  // raised.
+  // Size note: this grows with the trial count. With the current CRD limits
+  // (numTrials and parameters capped at 100, 100 categorical choices and
+  // 64-character values) the largest request is about 5.7 MiB, above gRPC's
+  // default 4 MiB receive limit. The controller and providers MUST set their
+  // maximum message size to at least 8 MiB. If any of those caps is raised,
+  // this field is what will exceed it first, and the request should gain a
+  // cursor rather than the limit being raised again.
   repeated TrialRecord trials = 2;
 
   // new_trials are the trials the controller is about to create, in index
@@ -103,7 +105,10 @@ message NewTrial {
   // reconcile retried after a crash allocates the same indices again.
   int32 index = 1;
 
-  // name is the TrainJob name, <optimizationjob>-<index>. Deriving it from
+  // name is the TrainJob name, <optimizationjob>-<index>. If that is longer
+  // than 63 characters, the OptimizationJob name is truncated and a short
+  // hash of the OptimizationJob UID is inserted before the index, so two jobs
+  // with the same truncated prefix do not share trial names. Deriving it from
   // the index is what makes the call idempotent: a retried reconcile re-sends
   // the same names, and creating a TrainJob that already exists fails with
   // AlreadyExists instead of starting a second trial.
