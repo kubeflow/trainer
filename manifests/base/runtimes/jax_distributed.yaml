@@ -46,10 +46,6 @@ spec:
                         capabilities:
                           drop:
                             - ALL
-                        runAsNonRoot: true
-                        runAsUser: 1000
-                        seccompProfile:
-                          type: RuntimeDefault
                       # The image sets no HOME, so as UID 1000 it would be the unwritable "/".
                       # Use a dedicated emptyDir so no path from a custom image is hidden.
                       env:
