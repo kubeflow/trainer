@@ -123,8 +123,10 @@ message SuggestResponse {
   // search_space_exhausted is set when the provider has no new points left,
   // for example a grid smaller than numTrials. suggestions then covers only a
   // prefix of new_trials, possibly none. The controller MUST NOT create
-  // TrainJobs for the entries left out. It records this as a
-  // SearchSpaceExhausted condition on the OptimizationJob, does not call
+  // TrainJobs for the entries left out. It creates the TrainJobs for the
+  // returned prefix first, then records this as a SearchSpaceExhausted
+  // condition on the OptimizationJob, so a crash in between is retried with
+  // another Suggest call rather than losing a suggestion. It does not call
   // Suggest again while that condition is set, and completes the job once the
   // trials already created finish, even if fewer than numTrials ran.
   bool search_space_exhausted = 2;

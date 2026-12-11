@@ -461,7 +461,7 @@ Three properties this KEP already commits to do not hold with the Katib Optuna s
 
 **No defaults on the wire.** A zero enum value (`*_UNSPECIFIED`) or an unset `oneof` is rejected: `Validate` reports it as an issue and `Suggest` fails with `INVALID_ARGUMENT`. Falling back to a default is how the unset-distribution defect above happens, so the schema does not allow it.
 
-**Exhaustion is explicit.** Grid search can run out of points before `numTrials` is reached. `SuggestResponse.search_space_exhausted` lets the provider say so and return suggestions for only a prefix of `new_trials`. The controller creates no TrainJobs for the remaining entries and sets a `SearchSpaceExhausted` condition on the `OptimizationJob`, so later reconciles know not to call `Suggest` again. The job completes once the trials already created finish, even though fewer than `numTrials` ran (see 7.4).
+**Exhaustion is explicit.** Grid search can run out of points before `numTrials` is reached. `SuggestResponse.search_space_exhausted` lets the provider say so and return suggestions for only a prefix of `new_trials`. The controller creates no TrainJobs for the remaining entries and sets a `SearchSpaceExhausted` condition on the `OptimizationJob`, so later reconciles know not to call `Suggest` again. It creates the TrainJobs for the returned prefix first and sets the condition only after that, so a crash in between loses nothing: the retried reconcile has no condition yet, calls `Suggest` again with the same indices, and `AlreadyExists` skips the TrainJobs already created. The provider may return different points for an index whose TrainJob was never created, which is fine since nothing ran with the earlier ones. The job completes once the trials already created finish, even though fewer than `numTrials` ran (see 7.4).
 
 **Seeded randomness is per trial.** A provider that seeds a fresh generator from `RandomAlgorithm.seed` on every call re-proposes earlier points after a restart. Providers should derive each draw from the seed and the trial index, for example `hash(seed, index)`. The index is the same on every run, unlike a TrainJob name with a random suffix, so the same seed gives the same points.
 
@@ -483,11 +483,12 @@ The schema is placed under `pkg/apis/optimizer/v1alpha1/` rather than `pkg/apis/
 
 Two mechanical notes for whoever wires up generation:
 
-- `make verify-boilerplate` checks generated `.go` files against
-  `boilerplate.go.txt`, and `protoc-gen-go` emits `//` line comments rather than
+- The `verify-boilerplate` action in `code-quality-check.yaml` checks `.go`
+  files against `boilerplate.go.txt`, and `protoc-gen-go` emits `//` line comments rather than
   a `/* */` block, so the header has to be prepended after generation.
   `hack/python-api/gen-api.sh` already does this for OpenAPI output.
-- `google.golang.org/grpc` is not currently a direct dependency of the module.
+- `google.golang.org/grpc` is already a direct dependency in `go.mod`, so only
+  the generated code needs adding.
 
 Following Katib, generation would use `buf`, with `pkg/apis` as the module root. The package is `optimizer.v1alpha1` so that it matches its directory relative to that root, which `buf lint` requires under the `DEFAULT` rule set (`PACKAGE_DIRECTORY_MATCH`). `buf lint pkg/apis` passes with buf v1.47.2.
 
