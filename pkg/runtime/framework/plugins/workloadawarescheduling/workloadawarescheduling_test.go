@@ -1508,6 +1508,22 @@ func TestMinCount(t *testing.T) {
 			rJobNames:    []string{constants.Node},
 			wantMinCount: 4,
 		},
+		"transitive dependency through another group is excluded": {
+			podSets: runtime.PodSets{
+				{Name: "prepare", Count: ptr.To[int32](1)},
+				{Name: "verify", Count: ptr.To[int32](1)},
+				{Name: constants.Node, Count: ptr.To[int32](4)},
+			},
+			jobSetSpec: jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+				jobsetv1alpha2ac.ReplicatedJob().WithName("prepare").WithReplicas(1),
+				jobsetv1alpha2ac.ReplicatedJob().WithName("verify").WithReplicas(1).
+					WithDependsOn(jobsetv1alpha2ac.DependsOn().WithName("prepare").WithStatus(jobsetv1alpha2.DependencyReady)),
+				jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).WithReplicas(1).
+					WithDependsOn(jobsetv1alpha2ac.DependsOn().WithName("verify").WithStatus(jobsetv1alpha2.DependencyReady)),
+			),
+			rJobNames:    []string{"prepare", constants.Node},
+			wantMinCount: 1,
+		},
 		"ReplicatedJob without a PodSet is not counted": {
 			podSets:      runtime.PodSets{{Name: constants.Node, Count: ptr.To[int32](4)}},
 			rJobNames:    []string{constants.Launcher, constants.Node},
@@ -1647,4 +1663,40 @@ func TestValidateScheduling(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHasGroupDependency(t *testing.T) {
+	spec := jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+		jobsetv1alpha2ac.ReplicatedJob().WithName("prepare"),
+		jobsetv1alpha2ac.ReplicatedJob().WithName("verify").WithDependsOn(jobsetv1alpha2ac.DependsOn().WithName("prepare")),
+		jobsetv1alpha2ac.ReplicatedJob().WithName("node").WithDependsOn(jobsetv1alpha2ac.DependsOn().WithName("verify")),
+		jobsetv1alpha2ac.ReplicatedJob().WithName("cycle-a").WithDependsOn(jobsetv1alpha2ac.DependsOn().WithName("cycle-b")),
+		jobsetv1alpha2ac.ReplicatedJob().WithName("cycle-b").WithDependsOn(jobsetv1alpha2ac.DependsOn().WithName("cycle-a")),
+		jobsetv1alpha2ac.ReplicatedJob().WithName("missing-dependency").WithDependsOn(jobsetv1alpha2ac.DependsOn().WithName("missing")),
+	)
+	cases := map[string]struct {
+		name  string
+		group []string
+		want  bool
+	}{
+		"root":                      {name: "prepare", group: []string{"prepare"}},
+		"direct prerequisite":       {name: "verify", group: []string{"prepare", "verify"}, want: true},
+		"transitive prerequisite":   {name: "node", group: []string{"prepare", "node"}, want: true},
+		"external prerequisites":    {name: "node", group: []string{"node"}},
+		"unresolved prerequisite":   {name: "missing-dependency", group: []string{"missing-dependency"}},
+		"external cycle terminates": {name: "cycle-a", group: []string{"node"}},
+		"missing job":               {name: "absent", group: []string{"node"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := hasGroupDependency(spec, tc.name, tc.group); got != tc.want {
+				t.Errorf("hasGroupDependency = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	t.Run("nil template", func(t *testing.T) {
+		if hasGroupDependency(nil, "node", []string{"node"}) {
+			t.Error("nil template has a dependency")
+		}
+	})
 }
