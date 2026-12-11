@@ -123,7 +123,7 @@ Kubeflow Trainer uses a mechanism similar to [Kubernetes Feature Gates](https://
 
 You can configure feature gates through the controller `Configuration` ConfigMap (via Kustomize or Helm values):
 
-- **Edit the `kubeflow-trainer-config` `ConfigMap` (Kustomize)** and add the `featureGates` map under `controller_manager_config.yaml`:
+- **Edit the `kubeflow-trainer-config` `ConfigMap` directly (or via Kustomize)** and add the `featureGates` map under `controller_manager_config.yaml`:
 
    ```yaml
    apiVersion: v1
@@ -139,7 +139,7 @@ You can configure feature gates through the controller `Configuration` ConfigMap
          TrainJobDynamicResourceAllocation: true
    ```
 
-   After changing the `ConfigMap`, restart the `kubeflow-trainer-controller-manager` Deployment so the controller picks up the updated configuration at startup:
+   Because the controller reads this ConfigMap only at startup (mounted via `subPath`), restart the `kubeflow-trainer-controller-manager` Deployment after any Kustomize or direct `ConfigMap` change:
 
    ```bash
    kubectl rollout restart deployment/kubeflow-trainer-controller-manager -n kubeflow-system
@@ -154,6 +154,8 @@ You can configure feature gates through the controller `Configuration` ConfigMap
        --reuse-values \
        --set manager.config.featureGates.TrainJobDynamicResourceAllocation=true
    ```
+
+   Starting in Kubeflow Trainer `v2.5.0` (and builds from `master`), updating `manager.config` through `helm upgrade` updates the Deployment's `checksum/config` pod annotation and rolls out `kubeflow-trainer-controller-manager` automatically. On chart versions `<= 2.4.0`, or if you edit the `kubeflow-trainer-config` `ConfigMap` directly outside Helm (which the Helm-rendered checksum does not monitor), restart the Deployment manually with `kubectl rollout restart deployment/kubeflow-trainer-controller-manager -n kubeflow-system`.
 
 ### Feature Gate Lifecycle and Compatibility
 
