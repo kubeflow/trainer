@@ -132,11 +132,13 @@ impl FlightService for HeadService {
     /// - Each partition gets approximately `total_rows / num_partitions` rows
     /// - Partition ranges are calculated to avoid gaps or overlaps
     /// - Empty partitions are handled gracefully
+    /// - Valid ranks with no assigned rows receive no flight endpoints
     ///
     /// # Error Handling
     ///
     /// - Returns `Status::invalid_argument` if path parameters are missing
     /// - Returns `Status::invalid_argument` if parameters cannot be parsed
+    /// - Returns `Status::out_of_range` for invalid partitions or an empty dataset
     /// - Returns `Status::internal` if worker lookup fails
     /// - Returns `Status::internal` if serialization fails
     ///
@@ -180,32 +182,36 @@ impl FlightService for HeadService {
             .parse()
             .map_err(|_| Status::invalid_argument("Invalid local_rank value"))?;
 
-        let (pair, workers) = if let Some((start, end)) = get_partition_range(
-            self.distributor.total_row_count as usize,
-            total_parsed,
-            local_rank_parsed,
-        ) {
-            let pair = IndexPair { start, end };
-            let workers = self.distributor.get_workers_to_connect(start, end).await;
-            (pair, workers)
-        } else {
+        let total_count = self.distributor.total_row_count as usize;
+        if total_count == 0 || total_parsed == 0 || local_rank_parsed >= total_parsed {
             return Err(Status::out_of_range("Invalid partition range"));
-        };
+        }
+
         let mut endpoints = vec![];
-        for uri in workers.map_err(|e| Status::internal(format!("Error getting workers: {}", e)))? {
-            let config = config::standard();
-            endpoints.push(FlightEndpoint {
-                ticket: Some(Ticket::new(Bytes::from(
-                    bincode::encode_to_vec(&pair, config)
-                        .map_err(|e| Status::internal(format!("Serialization error: {}", e)))?,
-                ))),
-                location: vec![Location { uri }],
-                expiration_time: None,
-                app_metadata: Bytes::from(
-                    bincode::encode_to_vec(&pair, config)
-                        .map_err(|e| Status::internal(format!("Serialization error: {}", e)))?,
-                ),
-            });
+        if let Some((start, end)) =
+            get_partition_range(total_count, total_parsed, local_rank_parsed)
+        {
+            let pair = IndexPair { start, end };
+            let workers = self
+                .distributor
+                .get_workers_to_connect(start, end)
+                .await
+                .map_err(|e| Status::internal(format!("Error getting workers: {}", e)))?;
+            for uri in workers {
+                let config = config::standard();
+                endpoints.push(FlightEndpoint {
+                    ticket: Some(Ticket::new(Bytes::from(
+                        bincode::encode_to_vec(&pair, config)
+                            .map_err(|e| Status::internal(format!("Serialization error: {}", e)))?,
+                    ))),
+                    location: vec![Location { uri }],
+                    expiration_time: None,
+                    app_metadata: Bytes::from(
+                        bincode::encode_to_vec(&pair, config)
+                            .map_err(|e| Status::internal(format!("Serialization error: {}", e)))?,
+                    ),
+                });
+            }
         }
 
         let flight_info = FlightInfo {
@@ -421,12 +427,13 @@ fn arrow_schema() -> SchemaRef {
 /// - `total_count` is 0 (empty dataset)
 /// - `num_partitions` is 0 (invalid partition count)
 /// - `partition_id` >= `num_partitions` (invalid partition ID)
+/// - The partition has no assigned rows
 ///
 /// # Algorithm
 ///
-/// 1. Calculate rows per partition using ceiling division
-/// 2. Compute start index as `partition_id * rows_per_partition`
-/// 3. Compute end index as `min(start + rows_per_partition, total_count)`
+/// 1. Calculate rows per partition and the remainder using integer division
+/// 2. Assign one extra row to each of the first `remainder` partitions
+/// 3. Compute the start and end indices from these partition sizes
 /// 4. Return inclusive range `[start, end-1]`
 ///
 /// # Examples
@@ -445,8 +452,8 @@ fn arrow_schema() -> SchemaRef {
 ///
 /// # Performance Considerations
 ///
-/// - Uses ceiling division to handle uneven partition sizes
-/// - Ensures the last partition gets any remaining rows
+/// - Partition sizes differ by at most one row
+/// - Assigns remaining rows to the first partitions
 /// - Constant time complexity O(1)
 /// - No memory allocation required
 fn get_partition_range(
@@ -458,14 +465,268 @@ fn get_partition_range(
         return None;
     }
 
-    let ids_per_partition = total_count.div_ceil(num_partitions);
+    let ids_per_partition = total_count / num_partitions;
+    let remainder = total_count % num_partitions;
+    let partition_size = ids_per_partition + usize::from(partition_id < remainder);
+    let start_index = partition_id * ids_per_partition + partition_id.min(remainder);
 
-    let start_index = partition_id * ids_per_partition;
-    let end_index = (start_index + ids_per_partition).min(total_count);
-
-    if start_index >= total_count {
+    if partition_size == 0 {
         None
     } else {
-        Some((start_index as u64, (end_index - 1) as u64))
+        Some((
+            start_index as u64,
+            (start_index + partition_size - 1) as u64,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::config::DatasetConfig;
+    use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
+    use datafusion::datasource::MemTable;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    async fn create_test_service()
+    -> Result<(HeadService, Arc<SessionContext>), Box<dyn std::error::Error>> {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let metadata_path = std::env::temp_dir().join(format!(
+            "trainer-head-{}-{}.metadata.json",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut metadata_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&metadata_path)?;
+        metadata_file.write_all(
+            r#"{
+                "format-version": 2,
+                "table-uuid": "00000000-0000-0000-0000-000000000001",
+                "location": "file:///test",
+                "last-sequence-number": 0,
+                "last-updated-ms": 0,
+                "last-column-id": 0,
+                "schemas": [{"type": "struct", "schema-id": 0, "fields": []}],
+                "current-schema-id": 0,
+                "partition-specs": [{"spec-id": 0, "fields": []}],
+                "default-spec-id": 0,
+                "last-partition-id": 999,
+                "sort-orders": [{"order-id": 0, "fields": []}],
+                "default-sort-order-id": 0
+            }"#
+            .as_bytes(),
+        )?;
+        let dataset = DatasetConfig {
+            metadata_loc: format!("file://{}", metadata_path.display()),
+            table_name: "test".to_string(),
+            schema_name: "test".to_string(),
+        };
+        let schema = arrow_schema();
+        let provider = DataFileTableProvider::new(
+            &dataset.metadata_loc,
+            &dataset.table_name,
+            &dataset.schema_name,
+            schema.clone(),
+            2,
+        )
+        .await;
+        std::fs::remove_file(metadata_path)?;
+        let provider = provider?;
+        let ctx = Arc::new(SessionContext::new());
+        let batch = RecordBatch::try_from_iter([
+            (
+                "worker_ids",
+                Arc::new(UInt64Array::from(vec![0, 1])) as ArrayRef,
+            ),
+            (
+                "row_start_indexes",
+                Arc::new(UInt64Array::from(vec![0, 5])) as ArrayRef,
+            ),
+            (
+                "row_end_indexes",
+                Arc::new(UInt64Array::from(vec![4, 9])) as ArrayRef,
+            ),
+        ])?;
+        let table = MemTable::try_new(batch.schema(), vec![vec![batch]])?;
+        ctx.register_table("memtable", Arc::new(table))?;
+        let worker_map = HashMap::from([
+            ("0".to_string(), "grpc://worker-0:50052".to_string()),
+            ("1".to_string(), "grpc://worker-1:50052".to_string()),
+        ]);
+        let mut distributor = Distributor::new(
+            ctx.clone(),
+            2,
+            Arc::new(provider),
+            "memtable".to_string(),
+            Arc::new(worker_map),
+            schema,
+            Arc::new(CacheConfig {
+                dataset,
+                connect_timeout: Duration::from_secs(1),
+            }),
+        );
+        distributor.total_row_count = 10;
+        Ok((HeadService { distributor }, ctx))
+    }
+
+    #[tokio::test]
+    async fn test_get_flight_info_balanced_partitions() -> Result<(), Box<dyn std::error::Error>> {
+        let (service, _) = create_test_service().await?;
+        let ranges = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 8), (9, 9)];
+        for (rank, (start, end)) in ranges.into_iter().enumerate() {
+            let descriptor = FlightDescriptor::new_path(vec![rank.to_string(), "6".to_string()]);
+            let info = service
+                .get_flight_info(Request::new(descriptor.clone()))
+                .await?
+                .into_inner();
+            assert_eq!(info.flight_descriptor, Some(descriptor));
+            assert!(!info.schema.is_empty());
+            let mut locations = Vec::new();
+            for endpoint in info.endpoint {
+                let ticket = endpoint.ticket.unwrap();
+                for bytes in [&ticket.ticket, &endpoint.app_metadata] {
+                    let (pair, _): (IndexPair, _) =
+                        bincode::decode_from_slice(bytes, config::standard())?;
+                    assert_eq!((pair.start, pair.end), (start, end));
+                }
+                locations.extend(endpoint.location.into_iter().map(|location| location.uri));
+            }
+            locations.sort();
+            let expected: Vec<_> = [(0, 4), (5, 9)]
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (worker_start, worker_end))| {
+                    *worker_start <= end && *worker_end >= start
+                })
+                .map(|(worker, _)| format!("grpc://worker-{worker}:50052"))
+                .collect();
+            assert_eq!(locations, expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_flight_info_empty_partitions() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut service, ctx) = create_test_service().await?;
+        service.distributor.total_row_count = 2;
+        ctx.deregister_table("memtable")?;
+        for rank in 2..4 {
+            let descriptor = FlightDescriptor::new_path(vec![rank.to_string(), "4".to_string()]);
+            let info = service
+                .get_flight_info(Request::new(descriptor.clone()))
+                .await?
+                .into_inner();
+            assert!(info.endpoint.is_empty());
+            assert!(!info.schema.is_empty());
+            assert_eq!(info.flight_descriptor, Some(descriptor));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_flight_info_invalid_partitions() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut service, _) = create_test_service().await?;
+        let cases = [
+            (vec![], tonic::Code::InvalidArgument),
+            (vec!["0"], tonic::Code::InvalidArgument),
+            (vec!["rank", "6"], tonic::Code::InvalidArgument),
+            (vec!["0", "total"], tonic::Code::InvalidArgument),
+            (vec!["-1", "6"], tonic::Code::InvalidArgument),
+            (vec!["0", "-1"], tonic::Code::InvalidArgument),
+            (vec!["0", "0"], tonic::Code::OutOfRange),
+            (vec!["6", "6"], tonic::Code::OutOfRange),
+            (vec!["7", "6"], tonic::Code::OutOfRange),
+        ];
+        for (path, expected) in cases {
+            let descriptor =
+                FlightDescriptor::new_path(path.into_iter().map(String::from).collect());
+            let error = service
+                .get_flight_info(Request::new(descriptor))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), expected);
+        }
+        service.distributor.total_row_count = 0;
+        let descriptor = FlightDescriptor::new_path(vec!["0".to_string(), "6".to_string()]);
+        let error = service
+            .get_flight_info(Request::new(descriptor))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::OutOfRange);
+        Ok(())
+    }
+
+    #[test]
+    fn test_get_partition_range() {
+        let max = usize::MAX;
+        let cases = [
+            (100, 4, 0, Some((0, 24))),
+            (100, 4, 3, Some((75, 99))),
+            (10, 6, 0, Some((0, 1))),
+            (10, 6, 3, Some((6, 7))),
+            (10, 6, 4, Some((8, 8))),
+            (10, 6, 5, Some((9, 9))),
+            (101, 100, 0, Some((0, 1))),
+            (101, 100, 51, Some((52, 52))),
+            (101, 100, 99, Some((100, 100))),
+            (1, 1, 0, Some((0, 0))),
+            (3, 3, 2, Some((2, 2))),
+            (2, 4, 1, Some((1, 1))),
+            (2, 4, 2, None),
+            (2, 4, 3, None),
+            (0, 4, 0, None),
+            (10, 0, 0, None),
+            (10, 6, 6, None),
+            (10, 6, max, None),
+            (max, 1, 0, Some((0, (max - 1) as u64))),
+            (max, 2, 0, Some((0, (max / 2) as u64))),
+            (max, 2, 1, Some(((max / 2 + 1) as u64, (max - 1) as u64))),
+            (
+                max,
+                max,
+                max - 1,
+                Some(((max - 1) as u64, (max - 1) as u64)),
+            ),
+        ];
+
+        for (total_count, num_partitions, partition_id, expected) in cases {
+            assert_eq!(
+                get_partition_range(total_count, num_partitions, partition_id),
+                expected,
+                "total_count={total_count}, num_partitions={num_partitions}, partition_id={partition_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_partition_ranges_cover_all_rows_and_are_balanced() {
+        for total_count in 1..=128 {
+            for num_partitions in 1..=128 {
+                let mut next_start = 0;
+                let mut sizes = Vec::new();
+                for partition_id in 0..num_partitions {
+                    let size = match get_partition_range(total_count, num_partitions, partition_id)
+                    {
+                        Some((start, end)) => {
+                            assert_eq!(start, next_start);
+                            assert!(start <= end);
+                            next_start = end + 1;
+                            end - start + 1
+                        }
+                        None => {
+                            assert!(partition_id >= total_count);
+                            0
+                        }
+                    };
+                    sizes.push(size);
+                }
+                assert_eq!(next_start, total_count as u64);
+                assert!(sizes.iter().max().unwrap() - sizes.iter().min().unwrap() <= 1);
+            }
+        }
     }
 }
