@@ -34,8 +34,76 @@ import (
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
+	jobruntimes "github.com/kubeflow/trainer/v2/pkg/runtime"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
+
+func TestSnapshotRunPolicy(t *testing.T) {
+	for _, kind := range []string{trainer.TrainingRuntimeKind, trainer.ClusterTrainingRuntimeKind} {
+		t.Run(kind, func(t *testing.T) {
+			for name, tc := range map[string]struct {
+				snapshotPolicy *trainer.RunPolicy
+				missing        bool
+				corrupt        bool
+				wantErr        bool
+			}{
+				"captured defaults":                         {snapshotPolicy: &trainer.RunPolicy{ActiveDeadlineSeconds: ptr.To[int64](60), TTLSecondsAfterFinished: ptr.To[int32](30)}},
+				"captured zero TTL":                         {snapshotPolicy: &trainer.RunPolicy{TTLSecondsAfterFinished: ptr.To[int32](0)}},
+				"old snapshot without policy":               {},
+				"missing snapshot has no captured defaults": {missing: true},
+				"corrupt snapshot surfaces error":           {corrupt: true, wantErr: true},
+			} {
+				t.Run(name, func(t *testing.T) {
+					ctx := context.Background()
+					job := testingutil.MakeTrainJobWrapper("test-namespace", "policy-job").UID("policy-job-uid").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(kind), "policy-runtime").Obj()
+					meta := metav1.ObjectMeta{Name: "policy-runtime", Namespace: job.Namespace}
+					typeMeta := metav1.TypeMeta{APIVersion: trainer.SchemeGroupVersion.String(), Kind: kind}
+					var snapshot client.Object
+					var live client.Object
+					livePolicy := &trainer.RunPolicy{TTLSecondsAfterFinished: ptr.To[int32](900)}
+					if kind == trainer.TrainingRuntimeKind {
+						snapshot = &trainer.TrainingRuntime{TypeMeta: typeMeta, ObjectMeta: meta, Spec: trainer.TrainingRuntimeSpec{RunPolicy: tc.snapshotPolicy}}
+						live = &trainer.TrainingRuntime{TypeMeta: typeMeta, ObjectMeta: meta, Spec: trainer.TrainingRuntimeSpec{RunPolicy: livePolicy}}
+					} else {
+						meta.Namespace = ""
+						snapshot = &trainer.ClusterTrainingRuntime{TypeMeta: typeMeta, ObjectMeta: meta, Spec: trainer.TrainingRuntimeSpec{RunPolicy: tc.snapshotPolicy}}
+						live = &trainer.ClusterTrainingRuntime{TypeMeta: typeMeta, ObjectMeta: meta, Spec: trainer.TrainingRuntimeSpec{RunPolicy: livePolicy}}
+					}
+					data, err := yaml.Marshal(snapshot)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.corrupt {
+						data = []byte("invalid: [")
+					}
+					cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+						Name: job.Name + runtimeSnapshotSuffix, Namespace: job.Namespace,
+						OwnerReferences: []metav1.OwnerReference{{UID: job.UID, Controller: ptr.To(true)}},
+					}, Data: map[string]string{runtimeDataKey: string(data)}}
+					builder := testingutil.NewClientBuilder().WithObjects(job, live)
+					if !tc.missing {
+						builder.WithObjects(cm)
+					}
+					cli := builder.Build()
+					var rt jobruntimes.Runtime = &TrainingRuntime{client: cli}
+					if kind == trainer.ClusterTrainingRuntimeKind {
+						rt = &ClusterTrainingRuntime{TrainingRuntime: &TrainingRuntime{client: cli}}
+					}
+					got, err := rt.RunPolicy(ctx, job)
+					if (err != nil) != tc.wantErr {
+						t.Fatalf("Unexpected policy error: %v", err)
+					}
+					if !tc.wantErr {
+						if diff := cmp.Diff(tc.snapshotPolicy, got); diff != "" {
+							t.Errorf("Unexpected policy (-want,+got): %s", diff)
+						}
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestGetRuntimeSnapshot(t *testing.T) {
 	cases := map[string]struct {
