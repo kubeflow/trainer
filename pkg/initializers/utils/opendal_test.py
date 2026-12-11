@@ -395,3 +395,36 @@ class TestS3Storage:
 
             assert "skipped by the ignore patterns" in caplog.text
             mock_operator.read.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "ignore_patterns,expected",
+        [
+            (["config.json", "onnx/*"], ["model.bin"]),
+            (["models/llama/config.json", "models/llama/onnx/*"], ["model.bin"]),
+            (["*.bin"], ["config.json", "onnx/model.onnx"]),
+        ],
+    )
+    def test_ignore_patterns_match_path_under_prefix(self, ignore_patterns, expected):
+        """Patterns apply to the path under the prefix and to the full key."""
+        with patch("pkg.initializers.utils.opendal.opendal") as mock_opendal:
+            mock_operator = MagicMock()
+            mock_opendal.Operator.return_value = mock_operator
+            mock_operator.layer.return_value = mock_operator
+            self._mock_bucket(
+                mock_operator,
+                {
+                    "models/llama/config.json": b"{}",
+                    "models/llama/model.bin": b"x",
+                    "models/llama/onnx/model.onnx": b"y",
+                },
+            )
+
+            storage = S3Storage(bucket="test-bucket", region="us-east-1")
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                storage.download(
+                    prefix="models/llama",
+                    destination_path=tmpdir,
+                    ignore_patterns=ignore_patterns,
+                )
+                assert self._downloaded_files(tmpdir) == expected
