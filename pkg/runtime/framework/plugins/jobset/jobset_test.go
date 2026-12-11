@@ -3780,13 +3780,234 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+// suspendedNodeJobSet returns a suspended JobSet with one "node" replicatedJob,
+// as created by an earlier Trainer version, for the given pod template.
+func suspendedNodeJobSet(pod corev1.PodTemplateSpec) *jobsetv1alpha2.JobSet {
+	return &jobsetv1alpha2.JobSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-job",
+			Namespace: metav1.NamespaceDefault,
+			OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: trainer.GroupVersion.String(), Kind: trainer.TrainJobKind, Name: "test-job", Controller: ptr.To(true)},
+			},
+		},
+		Spec: jobsetv1alpha2.JobSetSpec{
+			Suspend: ptr.To(true),
+			ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{{
+				Name:     constants.Node,
+				Replicas: 1,
+				Template: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: pod}},
+			}},
+		},
+	}
+}
+
 func TestBuild(t *testing.T) {
+	oldNodeContainers := []corev1.Container{{Name: constants.Node, Image: "pytorch:old"}}
 	cases := map[string]struct {
 		info      *runtime.Info
 		trainJob  *trainer.TrainJob
+		objs      []client.Object
 		wantObjs  []apiruntime.Object
 		wantError error
 	}{
+		"existing suspended JobSet drops pod labels no longer wanted and takes annotations, tolerations and scheduling gates": {
+			info: &runtime.Info{
+				Labels:      make(map[string]string),
+				Annotations: make(map[string]string),
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{{
+						Name:       constants.Node,
+						Count:      ptr.To[int32](1),
+						Containers: []runtime.Container{{Name: constants.Node, Image: "pytorch:new"}},
+					}},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithTemplate(corev1ac.PodTemplateSpec().
+											WithSpec(corev1ac.PodSpec().
+												WithTolerations(corev1ac.Toleration().WithKey("gpu").WithOperator(corev1.TolerationOpExists)).
+												WithSchedulingGates(corev1ac.PodSchedulingGate().WithName("gate")).
+												WithContainers(corev1ac.Container().WithName(constants.Node)),
+											),
+										),
+									),
+								),
+						),
+				},
+				Scheduler: &runtime.Scheduler{
+					PodLabels:      make(map[string]string),
+					PodAnnotations: map[string]string{"note": "yes"},
+				},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Suspend(true).
+				Obj(),
+			objs: []client.Object{
+				suspendedNodeJobSet(corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"stale": "x"}},
+					Spec:       corev1.PodSpec{Containers: oldNodeContainers},
+				}),
+			},
+			wantObjs: []apiruntime.Object{
+				suspendedNodeJobSet(corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"note": "yes"}},
+					Spec: corev1.PodSpec{
+						Tolerations:     []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}},
+						SchedulingGates: []corev1.PodSchedulingGate{{Name: "gate"}},
+						Containers:      oldNodeContainers,
+					},
+				}),
+			},
+		},
+		"existing suspended JobSet does not gain a replicatedJob added after it was created": {
+			info: &runtime.Info{
+				Labels:      make(map[string]string),
+				Annotations: make(map[string]string),
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{{
+						Name:       constants.Node,
+						Count:      ptr.To[int32](1),
+						Containers: []runtime.Container{{Name: constants.Node, Image: "pytorch:new"}},
+					}},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithTemplate(corev1ac.PodTemplateSpec().
+											WithSpec(corev1ac.PodSpec().
+												WithContainers(corev1ac.Container().WithName(constants.Node)),
+											),
+										),
+									),
+								),
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName("extra").
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithTemplate(corev1ac.PodTemplateSpec().
+											WithSpec(corev1ac.PodSpec().
+												WithContainers(corev1ac.Container().WithName("extra").WithImage("extra:latest")),
+											),
+										),
+									),
+								),
+						),
+				},
+				Scheduler: &runtime.Scheduler{PodLabels: make(map[string]string)},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Suspend(true).
+				Obj(),
+			objs: []client.Object{
+				suspendedNodeJobSet(corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: oldNodeContainers}}),
+			},
+			wantObjs: []apiruntime.Object{
+				suspendedNodeJobSet(corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: oldNodeContainers}}),
+			},
+		},
+		"existing suspended JobSet keeps its replicatedJobs and takes only the mutable pod template fields": {
+			info: &runtime.Info{
+				Labels:      make(map[string]string),
+				Annotations: make(map[string]string),
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{{
+						Name:  constants.Node,
+						Count: ptr.To[int32](1),
+						Containers: []runtime.Container{{
+							Name:  constants.Node,
+							Image: "pytorch:new",
+							Env: []corev1ac.EnvVarApplyConfiguration{
+								{Name: ptr.To("OLD"), Value: ptr.To("1")},
+								{Name: ptr.To("ADDED_AFTER_UPGRADE"), Value: ptr.To("2")},
+							},
+						}},
+					}},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithTemplate(corev1ac.PodTemplateSpec().
+											WithSpec(corev1ac.PodSpec().
+												WithNodeSelector(map[string]string{"zone": "a"}).
+												WithContainers(corev1ac.Container().WithName(constants.Node)),
+											),
+										),
+									),
+								),
+						),
+				},
+				Scheduler: &runtime.Scheduler{PodLabels: map[string]string{"queue": "q"}},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Suspend(true).
+				Obj(),
+			objs: []client.Object{
+				&jobsetv1alpha2.JobSet{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-job", Namespace: metav1.NamespaceDefault},
+					Spec: jobsetv1alpha2.JobSetSpec{
+						Suspend: ptr.To(true),
+						ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{{
+							Name:     constants.Node,
+							Replicas: 1,
+							Template: batchv1.JobTemplateSpec{
+								Spec: batchv1.JobSpec{
+									Template: corev1.PodTemplateSpec{
+										Spec: corev1.PodSpec{
+											Containers: []corev1.Container{{
+												Name:  constants.Node,
+												Image: "pytorch:old",
+												Env:   []corev1.EnvVar{{Name: "OLD", Value: "1"}},
+											}},
+										},
+									},
+								},
+							},
+						}},
+					},
+				},
+			},
+			wantObjs: []apiruntime.Object{
+				&jobsetv1alpha2.JobSet{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-job",
+						Namespace: metav1.NamespaceDefault,
+						OwnerReferences: []metav1.OwnerReference{
+							{APIVersion: trainer.GroupVersion.String(), Kind: trainer.TrainJobKind, Name: "test-job", Controller: ptr.To(true)},
+						},
+					},
+					Spec: jobsetv1alpha2.JobSetSpec{
+						Suspend: ptr.To(true),
+						ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{{
+							Name:     constants.Node,
+							Replicas: 1,
+							Template: batchv1.JobTemplateSpec{
+								Spec: batchv1.JobSpec{
+									Template: corev1.PodTemplateSpec{
+										ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"queue": "q"}},
+										Spec: corev1.PodSpec{
+											NodeSelector: map[string]string{"zone": "a"},
+											Containers: []corev1.Container{{
+												Name:  constants.Node,
+												Image: "pytorch:old",
+												Env:   []corev1.EnvVar{{Name: "OLD", Value: "1"}},
+											}},
+										},
+									},
+								},
+							},
+						}},
+					},
+				},
+			},
+		},
 		"init containers synced to JobSet replicated jobs": {
 			info: &runtime.Info{
 				Labels:      make(map[string]string),
@@ -4209,7 +4430,7 @@ func TestBuild(t *testing.T) {
 			var cancel func()
 			ctx, cancel = context.WithCancel(ctx)
 			t.Cleanup(cancel)
-			cli := utiltesting.NewClientBuilder().Build()
+			cli := utiltesting.NewClientBuilder().WithObjects(tc.objs...).Build()
 			p, err := New(ctx, cli, nil, nil)
 			if err != nil {
 				t.Fatalf("Failed to initialize JobSet plugin: %v", err)
