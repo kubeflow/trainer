@@ -47,8 +47,9 @@ class Kaggle(utils.ModelProvider):
                 f"Expected format: kaggle://models/<username>/<model>/<framework>/<variation>"
             )
 
-        path = storage_uri_parsed.path.lstrip("/")
-        if len(path.split("/")) < 4:
+        path = storage_uri_parsed.path.removeprefix("/").rstrip("/")
+        segments = path.split("/") if path else []
+        if len(segments) < 4 or not all(segments):
             raise ValueError(
                 f"Invalid Kaggle model URI: {self.config.storage_uri}. "
                 f"Expected format: kaggle://models/<username>/<model>/<framework>/<variation>"

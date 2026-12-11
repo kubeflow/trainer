@@ -109,6 +109,18 @@ def test_load_config(test_name, test_config, expected):
                 "expected_handle": "user/dataset/versions/1",
             },
         ),
+        (
+            "Dataset with trailing slash",
+            {
+                "config": {
+                    "storage_uri": "kaggle://datasets/username/spotify-recommendation/",
+                    "access_token": "test_token",
+                },
+                "resource_type": "datasets",
+                "should_set_token": True,
+                "expected_handle": "username/spotify-recommendation",
+            },
+        ),
     ],
 )
 def test_download_dataset(test_name, test_case):
@@ -173,6 +185,18 @@ def test_download_dataset(test_name, test_case):
             {
                 "config": {
                     "storage_uri": "kaggle://competitions/titanic",
+                    "access_token": None,
+                },
+                "resource_type": "competitions",
+                "should_set_token": False,
+                "expected_competition": "titanic",
+            },
+        ),
+        (
+            "Competition with trailing slash",
+            {
+                "config": {
+                    "storage_uri": "kaggle://competitions/titanic/",
                     "access_token": None,
                 },
                 "resource_type": "competitions",
@@ -256,6 +280,36 @@ def test_download_competition(test_name, test_case):
             "Unknown resource type notebooks",
             "kaggle://notebooks/username/notebook",
             "Invalid Kaggle resource type",
+        ),
+        (
+            "Missing dataset name with trailing slash",
+            "kaggle://datasets/username/",
+            "Invalid Kaggle dataset URI",
+        ),
+        (
+            "Empty segment in dataset URI",
+            "kaggle://datasets/username//dataset",
+            "Invalid Kaggle dataset URI",
+        ),
+        (
+            "Leading empty segment in dataset URI",
+            "kaggle://datasets//username/dataset",
+            "Invalid Kaggle dataset URI",
+        ),
+        (
+            "Empty competition path with trailing slash",
+            "kaggle://competitions/",
+            "Invalid Kaggle competition URI",
+        ),
+        (
+            "Extra segment in competition URI",
+            "kaggle://competitions/titanic/extra",
+            "Invalid Kaggle competition URI",
+        ),
+        (
+            "Leading empty segment in competition URI",
+            "kaggle://competitions//titanic",
+            "Invalid Kaggle competition URI",
         ),
     ],
 )

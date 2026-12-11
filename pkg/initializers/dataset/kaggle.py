@@ -42,7 +42,8 @@ class Kaggle(utils.DatasetProvider):
         # For kaggle://competitions/titanic: netloc='competitions', path='/titanic'
         # For kaggle://datasets/user/data: netloc='datasets', path='/user/data'
         resource_type = storage_uri_parsed.netloc
-        path = storage_uri_parsed.path.lstrip("/")
+        path = storage_uri_parsed.path.removeprefix("/").rstrip("/")
+        segments = path.split("/") if path else []
 
         if not resource_type:
             raise ValueError(
@@ -52,7 +53,7 @@ class Kaggle(utils.DatasetProvider):
             )
 
         if resource_type == "datasets":
-            if not path or "/" not in path:
+            if len(segments) < 2 or not all(segments):
                 raise ValueError(
                     f"Invalid Kaggle dataset URI: {self.config.storage_uri}. "
                     f"Expected format: kaggle://datasets/<username>/<dataset>"
@@ -62,7 +63,7 @@ class Kaggle(utils.DatasetProvider):
             logging.info(f"Downloading Kaggle dataset: {handle}")
 
         elif resource_type == "competitions":
-            if not path:
+            if len(segments) != 1 or not segments[0]:
                 raise ValueError(
                     f"Invalid Kaggle competition URI: {self.config.storage_uri}. "
                     f"Expected format: kaggle://competitions/<competition>"
