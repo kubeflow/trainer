@@ -70,6 +70,7 @@ type OptimizationJobList struct {
 // +kubebuilder:validation:XValidation:rule="self.parallelTrials <= self.numTrials",message="parallelTrials cannot exceed numTrials"
 // +kubebuilder:validation:XValidation:rule="self.parameters.all(p, self.parameters.exists_one(q, q.name.upperAscii() == p.name.upperAscii()))",message="parameter names must be unique ignoring case, since each one is injected as an uppercase environment variable"
 // +kubebuilder:validation:XValidation:rule="!has(self.searchAlgorithm.grid) || self.parameters.all(p, has(p.searchSpace.categorical))",message="Grid search requires all parameters to be Categorical; Uniform and LogUniform are not supported."
+// +kubebuilder:validation:XValidation:rule="!has(self.searchAlgorithm) || !has(self.searchAlgorithm.grid) || !self.parameters.all(p, has(p.searchSpace.categorical)) || size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)) > 6 || (size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)) > 0 ? size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)[0].searchSpace.categorical.choices) : 1) * (size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)) > 1 ? size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)[1].searchSpace.categorical.choices) : 1) * (size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)) > 2 ? size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)[2].searchSpace.categorical.choices) : 1) * (size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)) > 3 ? size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)[3].searchSpace.categorical.choices) : 1) * (size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)) > 4 ? size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)[4].searchSpace.categorical.choices) : 1) * (size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)) > 5 ? size(self.parameters.filter(p, size(p.searchSpace.categorical.choices) > 1)[5].searchSpace.categorical.choices) : 1) >= self.numTrials",message="numTrials cannot exceed the total number of grid search combinations across parameters."
 type OptimizationJobSpec struct {
 	// objectives is the list of objectives to optimize.
 	// +listType=map
@@ -90,6 +91,10 @@ type OptimizationJobSpec struct {
 	// +kubebuilder:validation:MaxItems=100
 	// +required
 	Parameters []Parameter `json:"parameters,omitempty"`
+
+	// Note: OptimizationJobSpec's grid budget CEL rule unrolls up to 6 multi-choice
+	// parameters because Maximum=100 and 2^7 = 128 > 100. Update that rule if
+	// NumTrials Maximum increases.
 
 	// numTrials is the total number of trials to run.
 	// +kubebuilder:default=1
