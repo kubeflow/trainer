@@ -142,7 +142,7 @@ func TestFlux(t *testing.T) {
 						{
 							Name:     constants.Node,
 							Ancestor: ptr.To(constants.AncestorTrainer),
-							Count:    ptr.To[int32](1),
+							Count:    ptr.To[int32](2),
 							InitContainers: []runtime.Container{{
 								Name:    constants.FluxInstallerContainerName,
 								Image:   constants.FluxInstallerImage,
@@ -559,6 +559,8 @@ func TestOptionalTrainerFields(t *testing.T) {
 		wantHostlist  string
 		// wantImage is the image of the trainer container, and defaults to the runtime image when empty.
 		wantImage string
+		// wantCount is the trainer PodSet count after EnforceMLPolicy, and defaults to podSetCount when zero.
+		wantCount int32
 	}{
 		"trainer is not set": {
 			podSetCount:  3,
@@ -588,6 +590,20 @@ func TestOptionalTrainerFields(t *testing.T) {
 			wantFlags:     "-N 3 -n 6",
 			wantViewImage: "example.com/flux-view:test",
 			wantHostlist:  "test-job-node-0-[0-2]",
+		},
+		"num nodes from the TrainJob overrides the runtime": {
+			podSetCount:  1,
+			jobTrainer:   utiltesting.MakeTrainJobTrainerWrapper().NumNodes(3).Obj(),
+			wantCount:    3,
+			wantFlags:    "-N 3 -n 3",
+			wantHostlist: "test-job-node-0-[0-2]",
+		},
+		"num nodes and num proc per node from the TrainJob are applied": {
+			podSetCount:  4,
+			jobTrainer:   utiltesting.MakeTrainJobTrainerWrapper().NumNodes(2).NumProcPerNode(4).Obj(),
+			wantCount:    2,
+			wantFlags:    "-N 2 -n 8",
+			wantHostlist: "test-job-node-0-[0-1]",
 		},
 	}
 
@@ -663,6 +679,9 @@ func TestOptionalTrainerFields(t *testing.T) {
 			}
 			if got, want := info.FindContainerByPodSetAncestorContainerName(constants.AncestorTrainer, constants.Node).Image, cmp.Or(tc.wantImage, "test:runtime"); got != want {
 				t.Errorf("trainer image = %q; want %q", got, want)
+			}
+			if got, want := ptr.Deref(info.FindPodSetByAncestor(constants.AncestorTrainer).Count, 0), cmp.Or(tc.wantCount, tc.podSetCount); got != want {
+				t.Errorf("trainer PodSet count = %d; want %d", got, want)
 			}
 
 			var objs []apiruntime.ApplyConfiguration
