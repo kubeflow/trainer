@@ -943,6 +943,57 @@ func TestMaxTrainJobNameLength(t *testing.T) {
 			},
 			wantMaxLen: 33,
 		},
+		"dataset-initializer with completions greater than parallelism producing 2-digit index": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					PodSets: []PodSet{
+						{
+							Name:  "dataset-initializer",
+							Count: ptr.To[int32](2),
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName("dataset-initializer").
+								WithReplicas(1).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithParallelism(2).
+										WithCompletions(16),
+									),
+								),
+						),
+				},
+			},
+			wantMaxLen: 32,
+		},
+		"trainer node completions in the template do not change the limit": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					PodSets: []PodSet{
+						{
+							Name:     constants.Node,
+							Ancestor: ptr.To(constants.AncestorTrainer),
+							Count:    ptr.To[int32](1),
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithReplicas(1).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithParallelism(1).
+										WithCompletions(16),
+									),
+								),
+						),
+				},
+			},
+			wantMaxLen: 48,
+		},
 		"MPI runtime with launcher and node and numNodes: 11": {
 			info: &Info{
 				RuntimePolicy: RuntimePolicy{
@@ -981,6 +1032,56 @@ func TestMaxTrainJobNameLength(t *testing.T) {
 				},
 			},
 			wantMaxLen: 44,
+		},
+		"node of an MPI runtime without the trainer label keeps no template completions": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					PodSets: []PodSet{
+						{
+							Name:  constants.Node,
+							Count: ptr.To[int32](1),
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithReplicas(1).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithParallelism(1).
+										WithCompletions(16),
+									),
+								),
+						),
+				},
+			},
+			wantMaxLen: 48,
+		},
+		"dataset-initializer whose Pod count differs from the template parallelism ignores its completions": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					PodSets: []PodSet{
+						{
+							Name:  "dataset-initializer",
+							Count: ptr.To[int32](4),
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName("dataset-initializer").
+								WithReplicas(1).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithParallelism(2).
+										WithCompletions(16),
+									),
+								),
+						),
+				},
+			},
+			wantMaxLen: 33,
 		},
 	}
 	for name, tc := range cases {
@@ -1129,6 +1230,81 @@ func TestFindByName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if diff := cmp.Diff(tc.wantPodSet, podSets.FindByName(tc.name)); len(diff) != 0 {
 				t.Errorf("Unexpected PodSet (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestEffectiveCompletions(t *testing.T) {
+	cases := map[string]struct {
+		isTrainer           bool
+		podsPerReplica      int32
+		templateParallelism *int32
+		templateCompletions *int32
+		want                int32
+	}{
+		"non-trainer with unchanged Pod count keeps template completions": {
+			podsPerReplica:      2,
+			templateParallelism: ptr.To[int32](2),
+			templateCompletions: ptr.To[int32](8),
+			want:                8,
+		},
+		"non-trainer with changed Pod count follows the count": {
+			podsPerReplica:      4,
+			templateParallelism: ptr.To[int32](2),
+			templateCompletions: ptr.To[int32](8),
+			want:                4,
+		},
+		"non-trainer without template completions follows the count": {
+			podsPerReplica:      2,
+			templateParallelism: ptr.To[int32](2),
+			want:                2,
+		},
+		"non-trainer without template parallelism defaults it to one": {
+			podsPerReplica:      1,
+			templateCompletions: ptr.To[int32](3),
+			want:                3,
+		},
+		"trainer always follows the count": {
+			isTrainer:           true,
+			podsPerReplica:      2,
+			templateParallelism: ptr.To[int32](2),
+			templateCompletions: ptr.To[int32](8),
+			want:                2,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := EffectiveCompletions(tc.isTrainer, tc.podsPerReplica, tc.templateParallelism, tc.templateCompletions)
+			if got != tc.want {
+				t.Errorf("EffectiveCompletions() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsTrainerPodSet(t *testing.T) {
+	cases := map[string]struct {
+		podSet PodSet
+		want   bool
+	}{
+		"PodSet with the trainer ancestor": {
+			podSet: PodSet{Name: constants.Launcher, Ancestor: ptr.To(constants.AncestorTrainer)},
+			want:   true,
+		},
+		"PodSet named node without an ancestor": {
+			podSet: PodSet{Name: constants.Node},
+			want:   true,
+		},
+		"initializer": {
+			podSet: PodSet{Name: constants.DatasetInitializer},
+			want:   false,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := IsTrainerPodSet(tc.podSet); got != tc.want {
+				t.Errorf("IsTrainerPodSet() = %v, want %v", got, tc.want)
 			}
 		})
 	}
