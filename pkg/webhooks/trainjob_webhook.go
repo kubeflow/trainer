@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/features"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/util/trainjob"
@@ -118,6 +120,12 @@ func (w *TrainJobValidator) ValidateCreate(ctx context.Context, obj *trainer.Tra
 		return nil, draFieldPaths(obj).ToAggregate()
 	}
 
+	// The trainer-port annotation is framework-agnostic: validate its format for every runtime, so
+	// a typo is rejected at admission even when no framework plugin consumes the annotation.
+	if errs := runtime.ValidateTrainerPort(obj); len(errs) > 0 {
+		return nil, errs.ToAggregate()
+	}
+
 	runtimeRefGK := runtime.RuntimeRefToRuntimeRegistryKey(obj.Spec.RuntimeRef)
 	runtime, ok := w.runtimes[runtimeRefGK]
 	if !ok {
@@ -138,6 +146,14 @@ func (w *TrainJobValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *
 		return nil, draFieldPaths(newObj).ToAggregate()
 	}
 
+	// The trainer-port annotation is resolved into the immutable JobSet replicatedJobs, so it is
+	// immutable too, except that a malformed value never resolved and may be repaired. An unchanged
+	// value is not re-checked, so suspend, labels and other updates stay possible for a TrainJob
+	// that predates the admission check.
+	if errs := validateTrainerPortUpdate(oldObj, newObj); len(errs) > 0 {
+		return nil, errs.ToAggregate()
+	}
+
 	runtimeRefGK := runtime.RuntimeRefToRuntimeRegistryKey(newObj.Spec.RuntimeRef)
 	runtime, ok := w.runtimes[runtimeRefGK]
 	if !ok {
@@ -145,6 +161,39 @@ func (w *TrainJobValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *
 	}
 	warnings, errors := runtime.ValidateObjects(ctx, oldObj, newObj)
 	return warnings, errors.ToAggregate()
+}
+
+// validateTrainerPortUpdate enforces the trainer-port annotation on update. The resolved port is
+// baked into the immutable JobSet replicatedJobs when the TrainJob is created, so the annotation is
+// immutable: adding, removing or changing a value that resolved is rejected. A malformed old value
+// never resolved and no JobSet was created from it, so it may be repaired or removed; the new value
+// is then validated like on creation.
+func validateTrainerPortUpdate(oldObj, newObj *trainer.TrainJob) field.ErrorList {
+	// A blank value resolves like an unset annotation, so it is treated as absent: adding or
+	// removing a blank annotation is a no-op and must not be blocked.
+	lookup := func(obj *trainer.TrainJob) (string, bool) {
+		raw, found := obj.Annotations[constants.TrainerPortAnnotation]
+		if !found || strings.TrimSpace(raw) == "" {
+			return "", false
+		}
+		return raw, true
+	}
+	oldPort, hadOld := lookup(oldObj)
+	newPort, hadNew := lookup(newObj)
+	if hadOld == hadNew && oldPort == newPort {
+		return nil
+	}
+	immutable := field.ErrorList{field.Invalid(
+		field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation),
+		newPort, "field is immutable",
+	)}
+	if !hadOld {
+		return immutable
+	}
+	if _, err := runtime.TrainerPort(oldObj); err == nil {
+		return immutable
+	}
+	return runtime.ValidateTrainerPort(newObj)
 }
 
 func (w *TrainJobValidator) ValidateDelete(ctx context.Context, obj *trainer.TrainJob) (admission.Warnings, error) {
