@@ -56,6 +56,12 @@ docker run -p 50052:50052 \
   kubeflow_data_cache worker 0.0.0.0 50052
 ```
 
+These commands start each service on its own, which is enough to check that
+it starts. They do not form a working cluster: with `RUNTIME_ENV` set, the head
+looks for two workers on `localhost:50052` and `localhost:50053`, which it
+cannot reach from its own container. For a working local cluster, use
+[`hack/data_cache/run_with_remote_table.sh`](#option-1-remote-table-testing).
+
 ## Running the System
 
 ### Option 1: Remote Table Testing
