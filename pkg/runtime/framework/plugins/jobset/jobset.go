@@ -104,14 +104,21 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 	// TODO (andreyvelich): Refactor this test to verify the ancestor label in PodTemplate.
 	rJobContainerNames := make(map[string]sets.Set[string])
 	for _, rJob := range jobSetSpec.ReplicatedJobs {
+		if rJob.Name == nil {
+			continue
+		}
 		rJobContainerNames[*rJob.Name] = sets.New[string]()
 
 		// Names of initContainer and containers are unique.
 		for _, c := range rJob.Template.Spec.Template.Spec.InitContainers {
-			rJobContainerNames[*rJob.Name].Insert(*c.Name)
+			if c.Name != nil {
+				rJobContainerNames[*rJob.Name].Insert(*c.Name)
+			}
 		}
 		for _, c := range rJob.Template.Spec.Template.Spec.Containers {
-			rJobContainerNames[*rJob.Name].Insert(*c.Name)
+			if c.Name != nil {
+				rJobContainerNames[*rJob.Name].Insert(*c.Name)
+			}
 		}
 	}
 
@@ -124,15 +131,15 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 		} else {
 			hasVolumeMount := false
 			for _, rJob := range jobSetSpec.ReplicatedJobs {
-				if *rJob.Name != constants.DatasetInitializer {
+				if ptr.Deref(rJob.Name, "") != constants.DatasetInitializer {
 					continue
 				}
 				for _, c := range rJob.Template.Spec.Template.Spec.Containers {
-					if *c.Name != constants.DatasetInitializer {
+					if ptr.Deref(c.Name, "") != constants.DatasetInitializer {
 						continue
 					}
 					for _, vm := range c.VolumeMounts {
-						if *vm.Name == jobsetplgconsts.VolumeNameInitializer {
+						if ptr.Deref(vm.Name, "") == jobsetplgconsts.VolumeNameInitializer {
 							hasVolumeMount = true
 							break
 						}
@@ -154,15 +161,15 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 		} else {
 			hasVolumeMount := false
 			for _, rJob := range jobSetSpec.ReplicatedJobs {
-				if *rJob.Name != constants.ModelInitializer {
+				if ptr.Deref(rJob.Name, "") != constants.ModelInitializer {
 					continue
 				}
 				for _, c := range rJob.Template.Spec.Template.Spec.Containers {
-					if *c.Name != constants.ModelInitializer {
+					if ptr.Deref(c.Name, "") != constants.ModelInitializer {
 						continue
 					}
 					for _, vm := range c.VolumeMounts {
-						if *vm.Name == jobsetplgconsts.VolumeNameInitializer {
+						if ptr.Deref(vm.Name, "") == jobsetplgconsts.VolumeNameInitializer {
 							hasVolumeMount = true
 							break
 						}
@@ -450,15 +457,16 @@ func (j *JobSet) syncPodNetwork(info *runtime.Info, trainJob *trainer.TrainJob) 
 		subDomain = *jobSetNet.Subdomain
 	}
 	for rJobIdx, rJob := range spec.ReplicatedJobs {
+		rJobName := ptr.Deref(rJob.Name, "")
 		rJobReplicas := ptr.Deref(rJob.Replicas, constants.DefaultJobReplicas)
-		perReplica, err := podsPerReplica(info.TemplateSpec.PodSets[rJobIdx].Count, rJobReplicas, ptr.Deref(rJob.Name, ""))
+		perReplica, err := podsPerReplica(info.TemplateSpec.PodSets[rJobIdx].Count, rJobReplicas, rJobName)
 		if err != nil {
 			return err
 		}
 		info.TemplateSpec.PodSets[rJobIdx].Endpoints = func(yield func(string) bool) {
 			for replicaIdx := range rJobReplicas {
 				for podIdx := range perReplica {
-					endpoint := fmt.Sprintf("%s-%s-%d-%d.%s", trainJob.Name, *rJob.Name, replicaIdx, podIdx, subDomain)
+					endpoint := fmt.Sprintf("%s-%s-%d-%d.%s", trainJob.Name, rJobName, replicaIdx, podIdx, subDomain)
 					if !yield(endpoint) {
 						return
 					}

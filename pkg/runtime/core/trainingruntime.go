@@ -250,7 +250,7 @@ func (r *TrainingRuntime) newRuntimeInfo(
 			}
 		}
 		opts = append(opts, runtime.WithPodSet(
-			*rJob.Name,
+			ptr.Deref(rJob.Name, ""),
 			ancestor,
 			count,
 			*jobSetTemplateSpec.Spec.ReplicatedJobs[i].Template.Spec.Template.Spec.DeepCopy(),
