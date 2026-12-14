@@ -729,3 +729,91 @@ func TestGetNumNodes(t *testing.T) {
 		})
 	}
 }
+
+func TestPodNetworkSubdomain(t *testing.T) {
+	cases := map[string]struct {
+		network     *v1alpha2.NetworkApplyConfiguration
+		wantConnect string
+	}{
+		"subdomain defaults to the TrainJob name": {
+			wantConnect: `default_connect = "tcp://%h.test-job.default.svc.cluster.local:%p"`,
+		},
+		"subdomain is taken from the JobSet network": {
+			network:     v1alpha2.Network().WithSubdomain("custom-subdomain"),
+			wantConnect: `default_connect = "tcp://%h.custom-subdomain.default.svc.cluster.local:%p"`,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+			cli := utiltesting.NewClientBuilder().Build()
+			p, err := New(ctx, cli, nil, nil)
+			if err != nil {
+				t.Fatalf("Failed to initialize Flux plugin: %v", err)
+			}
+
+			jobSetSpec := v1alpha2.JobSetSpec().
+				WithReplicatedJobs(
+					v1alpha2.ReplicatedJob().
+						WithName(constants.Node).
+						WithTemplate(batchv1ac.JobTemplateSpec().
+							WithSpec(batchv1ac.JobSpec().
+								WithTemplate(corev1ac.PodTemplateSpec().
+									WithSpec(corev1ac.PodSpec().
+										WithContainers(
+											corev1ac.Container().WithName(constants.Node),
+										),
+									),
+								),
+							),
+						),
+				)
+			if tc.network != nil {
+				jobSetSpec.WithNetwork(tc.network)
+			}
+			info := &runtime.Info{
+				RuntimePolicy: runtime.RuntimePolicy{
+					MLPolicySource: &trainer.MLPolicySource{
+						Flux: &trainer.FluxMLPolicySource{NumProcPerNode: ptr.To[int32](1)},
+					},
+				},
+				TemplateSpec: runtime.TemplateSpec{
+					ObjApply: jobSetSpec,
+					PodSets: []runtime.PodSet{
+						{
+							Name:       constants.Node,
+							Ancestor:   ptr.To(constants.AncestorTrainer),
+							Count:      ptr.To[int32](2),
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+					},
+				},
+			}
+			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("test-uid").
+				Obj()
+
+			objs, err := p.(framework.ComponentBuilderPlugin).Build(ctx, info, trainJob)
+			if err != nil {
+				t.Fatalf("Unexpected error from Build: %v", err)
+			}
+			typedObjs, err := utiltesting.ToObject(cli.Scheme(), objs...)
+			if err != nil {
+				t.Fatalf("Failed to convert objects: %v", err)
+			}
+			var configMap *corev1.ConfigMap
+			for _, obj := range typedObjs {
+				if cm, ok := obj.(*corev1.ConfigMap); ok {
+					configMap = cm
+				}
+			}
+			if configMap == nil {
+				t.Fatal("Build did not return the Flux entrypoint ConfigMap")
+			}
+			if !strings.Contains(configMap.Data["init.sh"], tc.wantConnect) {
+				t.Errorf("init.sh does not contain the broker address %q", tc.wantConnect)
+			}
+		})
+	}
+}
