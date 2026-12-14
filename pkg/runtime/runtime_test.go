@@ -1133,3 +1133,54 @@ func TestFindByName(t *testing.T) {
 		})
 	}
 }
+
+func TestGetNumGPUPerNode(t *testing.T) {
+	gpuResource := corev1.ResourceName("nvidia.com/gpu")
+	cases := map[string]struct {
+		res  *corev1.ResourceRequirements
+		want int
+	}{
+		"nil resources": {
+			res: nil,
+			want: 0,
+		},
+		"integer request": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("2")},
+			},
+			want: 2,
+		},
+		"fractional request is not rounded": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("500m")},
+			},
+			want: 0,
+		},
+		"integer limit is used when request is absent": {
+			res: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{gpuResource: resource.MustParse("4")},
+			},
+			want: 4,
+		},
+		"fractional request does not fall back to limit": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("500m")},
+				Limits:   corev1.ResourceList{gpuResource: resource.MustParse("1")},
+			},
+			want: 0,
+		},
+		"fractional limit is not rounded": {
+			res: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{gpuResource: resource.MustParse("500m")},
+			},
+			want: 0,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := GetNumGPUPerNode(tc.res); got != tc.want {
+				t.Errorf("GetNumGPUPerNode() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
