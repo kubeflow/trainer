@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -322,7 +323,7 @@ func (f *Flux) buildInitScriptConfigMap(
 	numNodes := getNumNodes(info)
 
 	// The entrypoint script finishes Flux setup and executes the wrapped application
-	initScript := generateInitEntrypoint(trainJob, settings, numNodes)
+	initScript := generateInitEntrypoint(trainJob, podNetworkSubdomain(info, trainJob), settings, numNodes)
 	entrypointScript := f.generateFluxEntrypoint(trainJob, info, numNodes)
 
 	// Build the ConfigMap using the Apply Configuration pattern
@@ -350,6 +351,7 @@ func (f *Flux) buildInitScriptConfigMap(
 // generateBrokerConfig writes the entrypoint file, which prepares the install and configures Flux
 func generateBrokerConfig(
 	trainJob *trainer.TrainJob,
+	subdomain string,
 	hosts string,
 	settings map[string]string,
 ) string {
@@ -358,7 +360,6 @@ func generateBrokerConfig(
 	networkDevice := settings["FLUX_NETWORK_DEVICE"]
 	queuePolicy := settings["FLUX_QUEUE_POLICY"]
 
-	subdomain := trainJob.Name
 	fqdn := fmt.Sprintf("%s.%s.svc.cluster.local", subdomain, trainJob.Namespace)
 
 	// TODO: we can eventually derive network device from init container
@@ -445,9 +446,20 @@ func (f *Flux) generateFluxEntrypoint(trainJob *trainer.TrainJob, info *runtime.
 	return fmt.Sprintf(entrypointTemplate, Rspec, mainHost, flags)
 }
 
+// podNetworkSubdomain returns the subdomain of the headless Service that JobSet creates for
+// the Pods: the JobSet network.subdomain if the runtime sets it, otherwise the TrainJob name.
+func podNetworkSubdomain(info *runtime.Info, trainJob *trainer.TrainJob) string {
+	if spec, ok := runtime.TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info); ok &&
+		spec.Network != nil && spec.Network.Subdomain != nil {
+		return *spec.Network.Subdomain
+	}
+	return trainJob.Name
+}
+
 // generateInitEntrypoint generates the flux entrypoint to prepare flux
 func generateInitEntrypoint(
 	trainJob *trainer.TrainJob,
+	subdomain string,
 	settings map[string]string,
 	numNodes int32,
 ) string {
@@ -460,7 +472,7 @@ func generateInitEntrypoint(
 
 	// Generate hostlists. The hostname (prefix) is the trainJob Name
 	hosts := generateHostlist(trainJob.Name, numNodes)
-	brokerConfig := generateBrokerConfig(trainJob, hosts, settings)
+	brokerConfig := generateBrokerConfig(trainJob, subdomain, hosts, settings)
 
 	return fmt.Sprintf(initTemplate, fluxRoot, mainHost, hosts, brokerConfig)
 }
