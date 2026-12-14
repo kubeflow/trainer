@@ -39,7 +39,7 @@ spec:
 
       {{- $podAnnotations := include "trainer.manager.podAnnotations" . }}
       annotations:
-        checksum/config: {{ include "trainer.manager.configmap" . | sha256sum }}
+        checksum/config: {{ include (print $.Template.BasePath "/manager/configmap.yaml") . | sha256sum }}
         {{- with $podAnnotations }}
         {{- . | nindent 8 }}
         {{- end }}
