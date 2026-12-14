@@ -42,6 +42,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	ctrlpkg "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -425,6 +426,26 @@ func (r *OptimizationJobReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 func (r *OptimizationJobReconciler) createAlgorithmServiceIfNecessary(ctx context.Context, optJob *trainer.OptimizationJob) (bool, error) {
 	log := ctrl.LoggerFrom(ctx)
 
+	// Forced server-side apply would take over an object with the same name, so check first.
+	key := types.NamespacedName{Name: optimizationjob.GetAlgorithmServiceName(optJob), Namespace: optJob.Namespace}
+	for _, obj := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}} {
+		if err := r.Get(ctx, key, obj); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return false, err
+		}
+		if !metav1.IsControlledBy(obj, optJob) {
+			gvk, err := apiutil.GVKForObject(obj, r.Scheme)
+			if err != nil {
+				return false, err
+			}
+			err = fmt.Errorf("%s %q already exists and is not controlled by this OptimizationJob", gvk.Kind, key.Name)
+			r.Recorder.Eventf(optJob, nil, corev1.EventTypeWarning, "AlgorithmServiceConflict", "Creating", "%s", err)
+			return false, err
+		}
+	}
+
 	// Create/Update Deployment via SSA
 	deploy, err := r.constructAlgorithmDeployment(optJob)
 	if err != nil {
@@ -464,22 +485,25 @@ func (r *OptimizationJobReconciler) createAlgorithmServiceIfNecessary(ctx contex
 
 func (r *OptimizationJobReconciler) cleanupAlgorithmService(ctx context.Context, optJob *trainer.OptimizationJob) error {
 	log := ctrl.LoggerFrom(ctx)
-	deploymentName := optimizationjob.GetAlgorithmServiceName(optJob)
+	key := types.NamespacedName{Name: optimizationjob.GetAlgorithmServiceName(optJob), Namespace: optJob.Namespace}
 
-	deploy := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: deploymentName, Namespace: optJob.Namespace},
-	}
-	if err := client.IgnoreNotFound(r.Delete(ctx, deploy)); err != nil {
-		log.Error(err, "Failed to cleanup Algorithm Deployment")
-		return err
-	}
-
-	svc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: deploymentName, Namespace: optJob.Namespace},
-	}
-	if err := client.IgnoreNotFound(r.Delete(ctx, svc)); err != nil {
-		log.Error(err, "Failed to cleanup Algorithm Service")
-		return err
+	for _, obj := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}} {
+		if err := r.Get(ctx, key, obj); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			log.Error(err, "Failed to get algorithm resource for cleanup")
+			return err
+		}
+		// The name alone does not prove that this OptimizationJob created the object.
+		if !metav1.IsControlledBy(obj, optJob) {
+			continue
+		}
+		uid := obj.GetUID()
+		if err := client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: &uid})); err != nil {
+			log.Error(err, "Failed to cleanup algorithm resource")
+			return err
+		}
 	}
 	return nil
 }

@@ -460,14 +460,32 @@ func TestReconcileOptimizationJob(t *testing.T) {
 		}
 	}
 
+	ownedMeta := metav1.ObjectMeta{
+		Name:      serviceName,
+		Namespace: metav1.NamespaceDefault,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: trainer.GroupVersion.String(),
+			Kind:       trainer.OptimizationJobKind,
+			Name:       "test-optjob",
+			UID:        "test-uid-123",
+			Controller: ptr.To(true),
+		}},
+	}
 	optDeploy := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
-		ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: metav1.NamespaceDefault},
+		ObjectMeta: ownedMeta,
 		Status:     appsv1.DeploymentStatus{AvailableReplicas: 1},
 	}
 	optSvc := &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
-		ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: metav1.NamespaceDefault},
+		ObjectMeta: ownedMeta,
+	}
+	// Objects that share the algorithm service name but belong to someone else.
+	foreignMeta := metav1.ObjectMeta{Name: serviceName, Namespace: metav1.NamespaceDefault}
+	foreignDeploy := &appsv1.Deployment{ObjectMeta: foreignMeta}
+	foreignSvc := &corev1.Service{
+		ObjectMeta: foreignMeta,
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "mine"}},
 	}
 
 	cases := map[string]struct {
@@ -484,6 +502,7 @@ func TestReconcileOptimizationJob(t *testing.T) {
 		wantDeployDeleted     bool
 		wantSvcDeleted        bool
 		wantFailureMessage    string
+		wantUntouched         []client.Object
 	}{
 		"completed trial missing objective metric fails optimizationjob": {
 			getInitObjects: func() []client.Object {
@@ -1073,6 +1092,33 @@ func TestReconcileOptimizationJob(t *testing.T) {
 				return job
 			},
 		},
+		"cleanup leaves objects the optimizationjob does not control": {
+			getInitObjects: func() []client.Object {
+				job := getBaseOptJob()
+				job.Status = &trainer.OptimizationJobStatus{Conditions: []metav1.Condition{{
+					Type: constants.OptimizationJobComplete, Status: metav1.ConditionTrue, Reason: "OptimizationJobCompleted",
+				}}}
+				return []client.Object{job, foreignDeploy, foreignSvc}
+			},
+			wantUntouched: []client.Object{foreignDeploy, foreignSvc},
+			getWantOptJob: func() *trainer.OptimizationJob {
+				job := getBaseOptJob()
+				job.Status = &trainer.OptimizationJobStatus{Conditions: []metav1.Condition{{
+					Type: constants.OptimizationJobComplete, Status: metav1.ConditionTrue, Reason: "OptimizationJobCompleted",
+				}}}
+				return job
+			},
+		},
+		"does not take over a Service it does not control": {
+			getInitObjects: func() []client.Object { return []client.Object{getBaseOptJob(), foreignSvc} },
+			wantErr:        true,
+			wantUntouched:  []client.Object{foreignSvc},
+		},
+		"does not take over a Deployment it does not control": {
+			getInitObjects: func() []client.Object { return []client.Object{getBaseOptJob(), foreignDeploy} },
+			wantErr:        true,
+			wantUntouched:  []client.Object{foreignDeploy},
+		},
 	}
 
 	for name, tc := range cases {
@@ -1172,6 +1218,19 @@ func TestReconcileOptimizationJob(t *testing.T) {
 				t.Errorf("Unexpected Reconcile() result (-want, +got):\n%s", diff)
 			}
 
+			for _, want := range tc.wantUntouched {
+				got := want.DeepCopyObject().(client.Object)
+				if err := baseCli.Get(ctx, client.ObjectKeyFromObject(want), got); err != nil {
+					t.Fatalf("expected %T to be kept, got err: %v", want, err)
+				}
+				if diff := cmp.Diff(want, got,
+					cmpopts.IgnoreFields(metav1.ObjectMeta{}, "ResourceVersion"),
+					cmpopts.IgnoreTypes(metav1.TypeMeta{}),
+				); len(diff) != 0 {
+					t.Errorf("Unexpected change to %T (-want, +got):\n%s", want, diff)
+				}
+			}
+
 			if err != nil {
 				// Expected error case.
 				return
@@ -1267,9 +1326,20 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 
 	getAlgorithmServiceAndDeploy := func(optJob *trainer.OptimizationJob) (*corev1.Service, *appsv1.Deployment) {
 		svcName := optimizationjob.GetAlgorithmServiceName(optJob)
-		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: svcName, Namespace: optJob.Namespace}}
+		meta := metav1.ObjectMeta{
+			Name:      svcName,
+			Namespace: optJob.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: trainer.GroupVersion.String(),
+				Kind:       trainer.OptimizationJobKind,
+				Name:       optJob.Name,
+				UID:        optJob.UID,
+				Controller: ptr.To(true),
+			}},
+		}
+		svc := &corev1.Service{ObjectMeta: meta}
 		deploy := &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: svcName, Namespace: optJob.Namespace},
+			ObjectMeta: meta,
 			Status:     appsv1.DeploymentStatus{AvailableReplicas: 1},
 		}
 		return svc, deploy
