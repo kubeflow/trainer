@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import logging
-from urllib.parse import urlparse
 
 import pkg.initializers.types.types as types
 import pkg.initializers.utils.opendal as opendal_utils
@@ -32,9 +31,10 @@ class S3(utils.ModelProvider):
         self.config = types.S3ModelInitializer(**config_dict)
 
     def download_model(self):
-        storage_uri_parsed = urlparse(self.config.storage_uri)
-        bucket = storage_uri_parsed.netloc
-        prefix = storage_uri_parsed.path.lstrip("/")
+        # Split the URI by hand: urlparse drops anything after "#" or "?" from the path,
+        # but both characters are valid in S3 object keys.
+        bucket, _, prefix = self.config.storage_uri.split("://", 1)[1].partition("/")
+        prefix = prefix.lstrip("/")
 
         s3_storage = opendal_utils.S3Storage(
             bucket=bucket,
