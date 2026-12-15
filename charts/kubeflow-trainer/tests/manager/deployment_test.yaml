@@ -16,6 +16,7 @@ suite: Test manager Deployment
 
 templates:
   - manager/deployment.yaml
+  - manager/configmap.yaml
 
 release:
   name: kubeflow-trainer
@@ -23,6 +24,7 @@ release:
 
 tests:
   - it: Should create manager Deployment
+    template: manager/deployment.yaml
     asserts:
       - containsDocument:
           apiVersion: apps/v1
@@ -31,6 +33,7 @@ tests:
           namespace: kubeflow-system
 
   - it: Should use the specified image repository if `image.registry`, `image.repository` and `image.tag` are set
+    template: manager/deployment.yaml
     set:
       image:
         registry: test-registry
@@ -42,6 +45,7 @@ tests:
           value: test-registry/test-repository:test-tag
 
   - it: Should use the specified image pull policy if `image.pullPolicy` is set
+    template: manager/deployment.yaml
     set:
       image:
         pullPolicy: Always
@@ -51,6 +55,7 @@ tests:
           value: Always
 
   - it: Should set replicas if `controller.replicas` is set
+    template: manager/deployment.yaml
     set:
       manager:
         replicas: 10
@@ -60,6 +65,7 @@ tests:
           value: 10
 
   - it: Should set replicas if `controller.replicas` is set
+    template: manager/deployment.yaml
     set:
       manager:
         replicas: 0
@@ -69,6 +75,7 @@ tests:
           value: 0
 
   - it: Should add pod labels if `controller.labels` is set
+    template: manager/deployment.yaml
     set:
       manager:
         labels:
@@ -83,6 +90,7 @@ tests:
           value: value2
 
   - it: Should apply selector labels if `manager.selectorLabels` is set
+    template: manager/deployment.yaml
     set:
       manager:
         selectorLabels:
@@ -103,6 +111,7 @@ tests:
           value: val2
 
   - it: Should apply pod annotations if `manager.podAnnotations` is set
+    template: manager/deployment.yaml
     set:
       manager:
         podAnnotations:
@@ -113,6 +122,7 @@ tests:
           value: "9443"
 
   - it: Should add environment variables if `controller.env` is set
+    template: manager/deployment.yaml
     set:
       manager:
         env:
@@ -141,6 +151,7 @@ tests:
                 optional: false
 
   - it: Should add environment variable sources if `controller.envFrom` is set
+    template: manager/deployment.yaml
     set:
       manager:
         envFrom:
@@ -165,6 +176,7 @@ tests:
               optional: false
 
   - it: Should add volume mounts if `controller.volumeMounts` is set
+    template: manager/deployment.yaml
     set:
       manager:
         volumeMounts:
@@ -185,6 +197,7 @@ tests:
             mountPath: /volume2
 
   - it: Should add resources if `controller.resources` is set
+    template: manager/deployment.yaml
     set:
       manager:
         resources:
@@ -206,6 +219,7 @@ tests:
               cpu: "500m"
 
   - it: Should add container securityContext if `controller.securityContext` is set
+    template: manager/deployment.yaml
     set:
       manager:
         securityContext:
@@ -248,6 +262,7 @@ tests:
           value: false
 
   - it: Should add secrets if `image.pullSecrets` is set
+    template: manager/deployment.yaml
     set:
       image:
         pullSecrets:
@@ -262,6 +277,7 @@ tests:
           value: test-secret2
 
   - it: Should add volumes if `controller.volumes` is set
+    template: manager/deployment.yaml
     set:
       manager:
         volumes:
@@ -284,6 +300,7 @@ tests:
           count: 1
 
   - it: Should add nodeSelector if `controller.nodeSelector` is set
+    template: manager/deployment.yaml
     set:
       manager:
         nodeSelector:
@@ -298,6 +315,7 @@ tests:
           value: value2
 
   - it: Should add affinity if `controller.affinity` is set
+    template: manager/deployment.yaml
     set:
       manager:
         affinity:
@@ -341,11 +359,13 @@ tests:
                           - another-node-label-value
 
   - it: Should not render affinity by default
+    template: manager/deployment.yaml
     asserts:
       - notExists:
           path: spec.template.spec.affinity
 
   - it: Should add tolerations if `controller.tolerations` is set
+    template: manager/deployment.yaml
     set:
       manager:
         tolerations:
@@ -369,11 +389,13 @@ tests:
               effect: NoSchedule
 
   - it: Should not render topologySpreadConstraints by default
+    template: manager/deployment.yaml
     asserts:
       - notExists:
           path: spec.template.spec.topologySpreadConstraints
 
   - it: Should render topologySpreadConstraints if `manager.topologySpreadConstraints` is set
+    template: manager/deployment.yaml
     set:
       manager:
         topologySpreadConstraints:
@@ -395,11 +417,13 @@ tests:
                   app.kubernetes.io/component: manager
 
   - it: Should not render priorityClassName by default
+    template: manager/deployment.yaml
     asserts:
       - notExists:
           path: spec.template.spec.priorityClassName
 
   - it: Should render priorityClassName if `manager.priorityClassName` is set
+    template: manager/deployment.yaml
     set:
       manager:
         priorityClassName: platform-critical
@@ -407,3 +431,10 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: platform-critical
+
+  - it: Should render ConfigMap checksum annotation
+    template: manager/deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: "^[0-9a-f]{64}$"
