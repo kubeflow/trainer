@@ -740,7 +740,7 @@ func TestGetNumNodes(t *testing.T) {
 func TestEntrypointReturnsCommandStatus(t *testing.T) {
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
-		t.Skip("bash is not available")
+		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
 	}
 
 	testCases := map[string]struct {
