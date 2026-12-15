@@ -332,7 +332,7 @@ func TestReconcileDeletingTrainJob(t *testing.T) {
 }
 
 func TestDeadlineAfterRejectedResume(t *testing.T) {
-	ctx := t.Context()
+	_, ctx := ktesting.NewTestContext(t)
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	clock := clocktesting.NewFakeClock(start)
 	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "resume").
@@ -350,8 +350,15 @@ func TestDeadlineAfterRejectedResume(t *testing.T) {
 	}
 	rejected := errors.New("JobSet resume rejected")
 	applyErr := rejected
+	var lookupErr error
 	cli := utiltesting.NewClientBuilder().WithObjects(trainJob, child).WithStatusSubresource(trainJob).
 		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*jobsetv1alpha2.JobSet); ok && lookupErr != nil {
+					return lookupErr
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
 			Apply: func(ctx context.Context, c client.WithWatch, obj apiruntime.ApplyConfiguration, _ ...client.ApplyOption) error {
 				if applyErr != nil {
 					return applyErr
@@ -376,6 +383,7 @@ func TestDeadlineAfterRejectedResume(t *testing.T) {
 		t.Helper()
 		clock.SetTime(start.Add(elapsed))
 		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		lookupErr = nil // Allow the assertions to read the stored JobSet.
 		if !errors.Is(err, wantErr) || result.RequeueAfter != remaining {
 			t.Fatalf("at %v: got (%v, %v), want (%v, %v)", elapsed, result.RequeueAfter, err, remaining, wantErr)
 		}
@@ -398,7 +406,9 @@ func TestDeadlineAfterRejectedResume(t *testing.T) {
 	}
 	// A rejected resume must not consume the deadline, even across multiple retries.
 	check(0, rejected, 0, true)
+	lookupErr = errors.New("JobSet lookup failed")
 	check(61*time.Second, rejected, 0, true)
+	check(62*time.Second, rejected, 0, true)
 	// Once the JobSet is active, an independent cleanup error must not pause the timer.
 	applyErr = nil
 	fr.deleteObjectsErr = errors.New("cleanup failed")

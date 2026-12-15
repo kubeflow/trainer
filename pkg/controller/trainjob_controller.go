@@ -246,7 +246,9 @@ func (r *TrainJobReconciler) resumePending(ctx context.Context, trainJob *traine
 		return false
 	}
 	jobSet := &jobsetv1alpha2.JobSet{}
-	if err := r.client.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet); err != nil {
+	key := client.ObjectKeyFromObject(trainJob)
+	if err := r.client.Get(ctx, key, jobSet); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "Failed to confirm JobSet resume", "jobSet", key)
 		// The original reconciliation error already triggers a retry.
 		return true
 	}
