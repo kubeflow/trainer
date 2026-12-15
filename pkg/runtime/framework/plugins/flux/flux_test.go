@@ -943,7 +943,17 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 				}
 			}
 
+			// Every path the slice writes to has to live under dir: the harness must not
+			// touch /opt/software or the shared /tmp files of the machine running the test.
+			tmpDir := filepath.Join(dir, "tmp")
+			if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+				t.Fatalf("Failed to create %s: %v", tmpDir, err)
+			}
 			body = strings.ReplaceAll(body, "cp /curve/curve.cert ", "cp "+filepath.Join(dir, "curve.cert")+" ")
+			body = strings.ReplaceAll(body, " /opt/software/", " "+filepath.Join(dir, "opt", "software")+"/")
+			for _, name := range []string{"load-fluxion.sh", "flux-view.sh", "R", "fluxout"} {
+				body = strings.ReplaceAll(body, "/tmp/"+name, filepath.Join(tmpDir, name))
+			}
 			body = strings.ReplaceAll(body, "/mnt/flux", dir)
 
 			harness := strings.Join([]string{
