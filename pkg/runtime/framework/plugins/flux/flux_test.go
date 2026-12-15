@@ -831,31 +831,55 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 	}
 }
 
-// TestEntrypointFailsWhenSetupFails covers the setup steps that run before the
-// execution branch. A broken Flux configuration has to stop the pod instead of
-// running the training command against an incomplete setup and exiting zero.
-func TestEntrypointFailsWhenSetupFails(t *testing.T) {
+// TestEntrypointSetupOutcome covers the setup steps that run before the execution
+// branch. A broken Flux configuration has to stop the pod with the failing step
+// named, and a healthy or merely degraded configuration has to still complete.
+func TestEntrypointSetupOutcome(t *testing.T) {
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
 	}
 
-	const (
-		setupMarker  = "# Variables we can use again"
-		branchMarker = "# Start flux with the original entrypoint"
-	)
+	const setupMarker = "# Copy mount software to /opt/software"
+
+	okFlux := "#!/bin/bash\nexit 0\n"
+	failingFlux := "#!/bin/bash\nif [ \"$1\" = \"R\" ]; then echo 'hostlist parse error' >&2; exit 1; fi\nexit 0\n"
 
 	testCases := map[string]struct {
-		writeCurve bool
-		fluxStub   string
+		writeCurve   bool
+		softwareFile bool
+		fluxStub     string
+		wantStatus   int
+		wantMessage  string
+		wantMarker   bool
 	}{
 		"resource spec generation fails": {
-			writeCurve: true,
-			fluxStub:   "#!/bin/bash\nif [ \"$1\" = \"R\" ]; then echo 'hostlist parse error' >&2; exit 1; fi\nexit 0\n",
+			writeCurve:   true,
+			softwareFile: true,
+			fluxStub:     failingFlux,
+			wantStatus:   1,
+			wantMessage:  "failed to generate the Flux resource spec from the hostlist",
 		},
 		"curve certificate is missing": {
-			writeCurve: false,
-			fluxStub:   "#!/bin/bash\nexit 0\n",
+			writeCurve:   false,
+			softwareFile: true,
+			fluxStub:     okFlux,
+			wantStatus:   1,
+			wantMessage:  "failed to copy the curve certificate",
+		},
+		"healthy setup completes": {
+			writeCurve:   true,
+			softwareFile: true,
+			fluxStub:     okFlux,
+			wantStatus:   0,
+			wantMarker:   true,
+		},
+		"empty software directory and a missing python are tolerated": {
+			writeCurve:   true,
+			softwareFile: false,
+			fluxStub:     okFlux,
+			wantStatus:   0,
+			wantMarker:   true,
 		},
 	}
 
@@ -877,14 +901,27 @@ func TestEntrypointFailsWhenSetupFails(t *testing.T) {
 				},
 			}
 			script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
-
-			setup := script[strings.Index(script, setupMarker):strings.Index(script, branchMarker)]
+			// The whole script from the software copy onward, so the success cases run the
+			// execution branch and reach the completion marker.
+			body := script[strings.Index(script, setupMarker):]
 
 			dir := t.TempDir()
 			binDir := filepath.Join(dir, "bin")
-			for _, path := range []string{binDir, filepath.Join(dir, "config", "etc", "flux", "system"), filepath.Join(dir, "config", "etc", "curve"), filepath.Join(dir, "software"), filepath.Join(dir, "opt", "software")} {
+			for _, path := range []string{
+				binDir,
+				filepath.Join(dir, "config", "etc", "flux", "system"),
+				filepath.Join(dir, "config", "etc", "curve"),
+				filepath.Join(dir, "software"),
+				filepath.Join(dir, "opt", "software"),
+				filepath.Join(dir, "view", "bin"),
+			} {
 				if err := os.MkdirAll(path, 0o755); err != nil {
 					t.Fatalf("Failed to create %s: %v", path, err)
+				}
+			}
+			if tc.softwareFile {
+				if err := os.WriteFile(filepath.Join(dir, "software", "pkg.txt"), []byte("view\n"), 0o644); err != nil {
+					t.Fatalf("Failed to write software view: %v", err)
 				}
 			}
 			if err := os.WriteFile(filepath.Join(dir, "config", "etc", "flux", "system", "hostlist"), []byte("test-job-node-0\n"), 0o644); err != nil {
@@ -895,38 +932,58 @@ func TestEntrypointFailsWhenSetupFails(t *testing.T) {
 					t.Fatalf("Failed to write curve cert: %v", err)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(binDir, "flux"), []byte(tc.fluxStub), 0o755); err != nil {
-				t.Fatalf("Failed to write flux stub: %v", err)
+			mainHost := "test-job-node-0-0"
+			stubs := map[string]string{
+				"hostname": "#!/bin/bash\necho " + mainHost + "\n",
+				"flux":     tc.fluxStub,
+			}
+			for name, body := range stubs {
+				if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o755); err != nil {
+					t.Fatalf("Failed to write %s stub: %v", name, err)
+				}
 			}
 
-			setup = strings.ReplaceAll(setup, "cp /curve/curve.cert ", "cp "+filepath.Join(dir, "curve.cert")+" ")
-			setup = strings.ReplaceAll(setup, "/mnt/flux", dir)
+			body = strings.ReplaceAll(body, "cp /curve/curve.cert ", "cp "+filepath.Join(dir, "curve.cert")+" ")
+			body = strings.ReplaceAll(body, "/mnt/flux", dir)
 
 			harness := strings.Join([]string{
 				"#!/bin/bash",
 				"viewbase=" + dir,
-				"configroot=" + dir + "/config",
+				"viewroot=" + filepath.Join(dir, "view"),
+				"configroot=" + filepath.Join(dir, "config"),
+				"software=" + filepath.Join(dir, "software"),
+				"viewbin=" + filepath.Join(dir, "view", "bin"),
 				"fluxuid=$(id -u)",
-				setup,
-				"echo SETUP_COMPLETED",
+				body,
 			}, "\n")
-			harnessPath := filepath.Join(dir, "setup.sh")
+			harnessPath := filepath.Join(dir, "harness.sh")
 			if err := os.WriteFile(harnessPath, []byte(harness), 0o755); err != nil {
 				t.Fatalf("Failed to write harness: %v", err)
 			}
 
-			cmd := exec.Command(bashPath, harnessPath)
+			cmd := exec.Command(bashPath, append([]string{harnessPath}, "python", "train.py")...)
 			cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
 			out, err := cmd.CombinedOutput()
-			exitErr, ok := err.(*exec.ExitError)
-			if !ok {
-				t.Fatalf("Expected the setup to stop the script with a non-zero status, got err=%v output:\n%s", err, out)
+			output := string(out)
+
+			exitCode := 0
+			if err != nil {
+				exitErr, ok := err.(*exec.ExitError)
+				if !ok {
+					t.Fatalf("Unexpected error running the entrypoint: %v output:\n%s", err, output)
+				}
+				exitCode = exitErr.ExitCode()
 			}
-			if code := exitErr.ExitCode(); code != 1 {
-				t.Errorf("Expected exit status 1, got %d. Output:\n%s", code, out)
+			if exitCode != tc.wantStatus {
+				t.Errorf("Expected exit status %d, got %d. Output:\n%s", tc.wantStatus, exitCode, output)
 			}
-			if strings.Contains(string(out), "SETUP_COMPLETED") {
-				t.Errorf("Setup continued past the failure. Output:\n%s", out)
+			if tc.wantMessage != "" && !strings.Contains(output, tc.wantMessage) {
+				t.Errorf("Expected the failure to name %q. Output:\n%s", tc.wantMessage, output)
+			}
+			markerPath := filepath.Join(dir, "flux-operator-complete.txt")
+			_, statErr := os.Stat(markerPath)
+			if gotMarker := statErr == nil; gotMarker != tc.wantMarker {
+				t.Errorf("Completion marker present = %v, want %v. Output:\n%s", gotMarker, tc.wantMarker, output)
 			}
 		})
 	}
