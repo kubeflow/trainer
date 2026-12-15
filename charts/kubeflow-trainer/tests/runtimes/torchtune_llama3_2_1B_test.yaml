@@ -60,3 +60,19 @@ tests:
       - matchRegex:
           path: data["runtimes.yaml"]
           pattern: "image: ghcr.io/kubeflow/trainer/torchtune-trainer:v1.0.0"
+
+  - it: Should use the chart version as the initializer image tag
+    chart:
+      version: 1.2.3
+    set:
+      runtimes:
+        torchtuneDistributed:
+          llama3_2_1B:
+            enabled: true
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "image: ghcr.io/kubeflow/trainer/dataset-initializer:v1.2.3"
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "image: ghcr.io/kubeflow/trainer/model-initializer:v1.2.3"
