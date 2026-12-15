@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
+	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
@@ -329,12 +331,88 @@ func TestReconcileDeletingTrainJob(t *testing.T) {
 	}
 }
 
+func TestDeadlineAfterRejectedResume(t *testing.T) {
+	ctx := t.Context()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := clocktesting.NewFakeClock(start)
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "resume").
+		UID("trainjob-uid").
+		RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+		CreationTimestamp(metav1.NewTime(start.Add(-time.Hour))).
+		ActiveDeadlineSeconds(60).
+		Suspend(false).
+		Conditions(metav1.Condition{Type: trainer.TrainJobSuspended, Status: metav1.ConditionTrue, Reason: trainer.TrainJobSuspendedReason}).
+		Obj()
+	key := client.ObjectKeyFromObject(trainJob)
+	child := utiltesting.MakeJobSetWrapper(key.Namespace, key.Name).Suspend(true).Obj()
+	child.OwnerReferences = []metav1.OwnerReference{
+		*metav1.NewControllerRef(trainJob, trainer.SchemeGroupVersion.WithKind("TrainJob")),
+	}
+	rejected := errors.New("JobSet resume rejected")
+	applyErr := rejected
+	cli := utiltesting.NewClientBuilder().WithObjects(trainJob, child).WithStatusSubresource(trainJob).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Apply: func(ctx context.Context, c client.WithWatch, obj apiruntime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				if applyErr != nil {
+					return applyErr
+				}
+				if err := c.Get(ctx, key, child); err != nil {
+					return err
+				}
+				child.Spec.Suspend = obj.(*jobsetv1alpha2ac.JobSetApplyConfiguration).Spec.Suspend
+				return c.Update(ctx, child)
+			},
+		}).Build()
+	fr := &fakeRuntime{objsToApply: []apiruntime.ApplyConfiguration{
+		jobsetv1alpha2ac.JobSet(key.Name, key.Namespace).WithSpec(jobsetv1alpha2ac.JobSetSpec().WithSuspend(false)),
+	}}
+	r := &TrainJobReconciler{
+		client:   cli,
+		clock:    clock,
+		recorder: events.NewFakeRecorder(10),
+		runtimes: map[string]jobruntimes.Runtime{jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef): fr},
+	}
+	check := func(elapsed time.Duration, wantErr error, remaining time.Duration, suspended bool) {
+		t.Helper()
+		clock.SetTime(start.Add(elapsed))
+		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		if !errors.Is(err, wantErr) || result.RequeueAfter != remaining {
+			t.Fatalf("at %v: got (%v, %v), want (%v, %v)", elapsed, result.RequeueAfter, err, remaining, wantErr)
+		}
+		got := &trainer.TrainJob{}
+		if err := cli.Get(ctx, key, got); err != nil {
+			t.Fatal(err)
+		}
+		cond := meta.FindStatusCondition(got.Status.Conditions, trainer.TrainJobSuspended)
+		if meta.IsStatusConditionTrue(got.Status.Conditions, trainer.TrainJobFailed) || cond == nil ||
+			(suspended && cond.Status != metav1.ConditionTrue) ||
+			(!suspended && (cond.Status != metav1.ConditionFalse || cond.Reason != trainer.TrainJobResumedReason)) {
+			t.Fatalf("at %v: unexpected conditions: %+v", elapsed, got.Status.Conditions)
+		}
+		if err := cli.Get(ctx, key, child); err != nil {
+			t.Fatal(err)
+		}
+		if !ptr.Equal(child.Spec.Suspend, ptr.To(suspended)) {
+			t.Fatalf("at %v: expected JobSet suspend=%t", elapsed, suspended)
+		}
+	}
+	// A rejected resume must not consume the deadline, even across multiple retries.
+	check(0, rejected, 0, true)
+	check(61*time.Second, rejected, 0, true)
+	// Once the JobSet is active, an independent cleanup error must not pause the timer.
+	applyErr = nil
+	fr.deleteObjectsErr = errors.New("cleanup failed")
+	check(75*time.Second, fr.deleteObjectsErr, time.Minute, false)
+	fr.deleteObjectsErr = nil
+	check(90*time.Second, nil, 45*time.Second, false)
+}
+
 // fakeRuntime is a minimal jobruntimes.Runtime stub that records whether NewObjects and
 // DeleteObjects were invoked, without needing a real TrainingRuntime/ClusterTrainingRuntime
 // or plugin registry. newObjectsErr/deleteObjectsErr let tests exercise error propagation
 // from each without a real plugin returning one.
 type fakeRuntime struct {
-	// Embedded so only the methods reconcileObjects calls are implemented; any other call panics.
+	// Embed the interface for methods unused by the controller.
 	jobruntimes.Runtime
 
 	objsToApply      []apiruntime.ApplyConfiguration
@@ -344,6 +422,10 @@ type fakeRuntime struct {
 
 	newObjectsCalled    bool
 	deleteObjectsCalled bool
+}
+
+func (f *fakeRuntime) TrainJobStatus(context.Context, *trainer.TrainJob) (*trainer.TrainJobStatus, error) {
+	return nil, nil
 }
 
 func (f *fakeRuntime) NewObjects(context.Context, *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
