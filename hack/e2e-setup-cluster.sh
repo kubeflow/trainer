@@ -32,8 +32,7 @@ setup_container_runtime
 # Configure variables.
 export CLUSTER_TYPE=${CLUSTER_TYPE:-"cpu"}
 INSTALL_METHOD=${INSTALL_METHOD:-kustomize}
-# Set to false to load only the controller and DeepSpeed images (used by e2e-upgrade.sh).
-LOAD_RUNTIME_IMAGES=${LOAD_RUNTIME_IMAGES:-true}
+UPGRADE_TEST=${UPGRADE_TEST:-false}
 KIND=${KIND:-./bin/kind}
 KIND_NODE_VERSION=kindest/node:v${K8S_VERSION}
 NAMESPACE="kubeflow-system"
@@ -112,7 +111,7 @@ if [ "${CLUSTER_TYPE}" = "gpu" ]; then
   done
   kubectl get pods -n gpu-operator
   kubectl get nodes -o=custom-columns=NAME:.metadata.name,GPU:'.status.allocatable.nvidia\.com/gpu'
-elif ${KIND} get clusters | grep -qx "${CLUSTER_NAME}"; then
+elif [ "${UPGRADE_TEST}" = "true" ]; then
   # hack/e2e-upgrade.sh creates the cluster and installs the last release first.
   echo "Reuse existing Kind cluster ${CLUSTER_NAME}"
 else
@@ -158,7 +157,7 @@ echo "Load common Kubeflow Trainer and Runtime images into Kind"
 load_image_to_kind "${CONTROLLER_MANAGER_CI_IMAGE}" "${CLUSTER_NAME}"
 load_image_to_kind "${DEEPSPEED_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
 
-if [ "${LOAD_RUNTIME_IMAGES}" != "true" ]; then
+if [ "${UPGRADE_TEST}" = "true" ]; then
   echo "Skip the other runtime images"
 elif [ "${CLUSTER_TYPE}" = "gpu" ]; then
   ${CONTAINER_RUNTIME} build . -f cmd/initializers/dataset/Dockerfile -t ${DATASET_INITIALIZER_CI_IMAGE}
@@ -262,10 +261,12 @@ EOF
 EOF
 
   # Retry: right after an upgrade the webhook Service can still point at the old Pod.
-  for _ in 1 2 3 4 5; do
-    kubectl apply --server-side -k "${E2E_RUNTIMES_DIR}" && break
-    sleep 10
-  done
+  if [ "${UPGRADE_TEST}" = "true" ]; then
+    for _ in 1 2 3 4 5; do
+      kubectl apply --server-side --dry-run=server -k "${E2E_RUNTIMES_DIR}" && break
+      sleep 10
+    done
+  fi
   kubectl apply --server-side -k "${E2E_RUNTIMES_DIR}" || (
     kubectl logs -n ${NAMESPACE} -l app.kubernetes.io/name=trainer &&
       print_cluster_info &&

@@ -51,7 +51,7 @@ echo "Create suspended TrainJobs on ${UPGRADE_FROM_VERSION}"
 ${GINKGO} -v --label-filter=pre-upgrade ./test/e2e-upgrade
 
 echo "Upgrade Kubeflow Trainer to this build"
-KIND=${KIND} INSTALL_METHOD=kustomize LOAD_RUNTIME_IMAGES=false ./hack/e2e-setup-cluster.sh
+KIND=${KIND} CLUSTER_TYPE=cpu INSTALL_METHOD=kustomize UPGRADE_TEST=true ./hack/e2e-setup-cluster.sh
 
 echo "Resume the TrainJobs on this build"
 ${GINKGO} -v --label-filter=post-upgrade ./test/e2e-upgrade || (
