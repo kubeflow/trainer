@@ -91,6 +91,10 @@ const (
 	// OptimizationJobCreated is the status condition type indicating the Algorithm service is running.
 	OptimizationJobCreated string = "Created"
 
+	// OptimizationJobAlgorithmServiceFailed is the status condition type indicating the Algorithm
+	// service Deployment cannot create its Pod.
+	OptimizationJobAlgorithmServiceFailed string = "AlgorithmServiceFailed"
+
 	// TrainJobDeadlineExceededMessage is the status condition message for the
 	// {"type": "Failed", "reason": "DeadlineExceeded"} condition
 	// when the TrainJob exceeds its ActiveDeadlineSeconds.
@@ -314,6 +318,11 @@ const (
 
 	// SearchAlgorithmServiceName is the service name used for the Katib gRPC health check.
 	SearchAlgorithmServiceName string = "manager.v1beta1.Suggestion"
+
+	// SearchAlgorithmRunAsUser is the non-root user ID of the search algorithm Pod. The image sets no
+	// USER, and the restricted Pod Security Standard needs a numeric non-root user. The image keeps
+	// its files writable by group 0, so any user ID works.
+	SearchAlgorithmRunAsUser int64 = 1000
 
 	// EnvVarPrefix is the prefix for the Optuna environment variables.
 	EnvVarPrefix string = "KUBEFLOW_TRAINER_OPT_"

@@ -455,6 +455,25 @@ func (r *OptimizationJobReconciler) createAlgorithmServiceIfNecessary(ctx contex
 		return false, client.IgnoreNotFound(err)
 	}
 
+	// The Deployment cannot create its Pod, e.g. it is rejected by admission, so report it
+	// instead of waiting silently. The event is only recorded when the condition changes.
+	var replicaFailure *appsv1.DeploymentCondition
+	for i, cond := range currentDeploy.Status.Conditions {
+		if cond.Type == appsv1.DeploymentReplicaFailure && cond.Status == corev1.ConditionTrue {
+			replicaFailure = &currentDeploy.Status.Conditions[i]
+		}
+	}
+	if replicaFailure == nil {
+		meta.RemoveStatusCondition(&optJob.Status.Conditions, constants.OptimizationJobAlgorithmServiceFailed)
+	} else if meta.SetStatusCondition(&optJob.Status.Conditions, metav1.Condition{
+		Type:    constants.OptimizationJobAlgorithmServiceFailed,
+		Status:  metav1.ConditionTrue,
+		Reason:  "ReplicaFailure",
+		Message: replicaFailure.Message,
+	}) {
+		r.Recorder.Eventf(optJob, nil, corev1.EventTypeWarning, "AlgorithmServiceReplicaFailure", "Creating", "%s", replicaFailure.Message)
+	}
+
 	if currentDeploy.Status.AvailableReplicas == 0 {
 		return false, nil
 	}
@@ -644,10 +663,20 @@ func (r *OptimizationJobReconciler) constructAlgorithmDeployment(optJob *trainer
 					Labels: labels,
 				},
 				Spec: corev1.PodSpec{
+					// Comply with the restricted Pod Security Standard.
+					SecurityContext: &corev1.PodSecurityContext{
+						RunAsNonRoot:   ptr.To(true),
+						RunAsUser:      ptr.To(constants.SearchAlgorithmRunAsUser),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+					},
 					Containers: []corev1.Container{
 						{
 							Name:  "search-algorithm",
 							Image: constants.DefaultSearchAlgorithmImage,
+							SecurityContext: &corev1.SecurityContext{
+								AllowPrivilegeEscalation: ptr.To(false),
+								Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+							},
 							Ports: []corev1.ContainerPort{
 								{
 									ContainerPort: constants.SearchAlgorithmServicePort,
