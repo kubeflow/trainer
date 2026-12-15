@@ -54,8 +54,11 @@ echo "Upgrade Kubeflow Trainer to this build"
 KIND=${KIND} CLUSTER_TYPE=cpu INSTALL_METHOD=kustomize UPGRADE_TEST=true ./hack/e2e-setup-cluster.sh
 
 echo "Resume the TrainJobs on this build"
-${GINKGO} -v --label-filter=post-upgrade ./test/e2e-upgrade || (
-  kubectl logs -n ${NAMESPACE} deploy/kubeflow-trainer-controller-manager --tail 200 &&
-    kubectl get trainjob,jobset -n upgrade-e2e -o yaml &&
-    exit 1
-)
+status=0
+${GINKGO} -v --label-filter=post-upgrade ./test/e2e-upgrade || status=$?
+if [ "${status}" -ne 0 ]; then
+  kubectl logs -n "${NAMESPACE}" deploy/kubeflow-trainer-controller-manager --tail 200 || true
+  kubectl get trainjob,jobset -n upgrade-e2e -o yaml || true
+fi
+kubectl delete namespace upgrade-e2e --ignore-not-found --wait=false || exit 1
+exit "${status}"

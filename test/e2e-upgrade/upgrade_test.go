@@ -17,6 +17,7 @@ limitations under the License.
 package e2eupgrade
 
 import (
+	"testing"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -62,6 +63,28 @@ func suspendedTrainJobs() []*trainer.TrainJob {
 	}
 }
 
+func TestSuspendedTrainJobs(t *testing.T) {
+	want := map[string]struct {
+		runtime string
+		trainer *trainer.Trainer
+	}{
+		"torch-no-trainer": {runtime: "torch-distributed"},
+		"deepspeed": {
+			runtime: "deepspeed-distributed",
+			trainer: &trainer.Trainer{NumNodes: ptr.To(int32(2)), Command: []string{"echo", "resumed"}},
+		},
+	}
+	g := gomega.NewWithT(t)
+	for _, job := range suspendedTrainJobs() {
+		g.Expect(want).To(gomega.HaveKey(job.Name))
+		g.Expect(job.Spec.Suspend).To(gomega.Equal(ptr.To(true)))
+		g.Expect(job.Spec.RuntimeRef.Name).To(gomega.Equal(want[job.Name].runtime))
+		g.Expect(job.Spec.Trainer).To(gomega.Equal(want[job.Name].trainer))
+		delete(want, job.Name)
+	}
+	g.Expect(want).To(gomega.BeEmpty())
+}
+
 var _ = ginkgo.Describe("TrainJob upgrade", func() {
 	ginkgo.It("creates suspended TrainJobs on the previous release", ginkgo.Label("pre-upgrade"), func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
@@ -81,11 +104,6 @@ var _ = ginkgo.Describe("TrainJob upgrade", func() {
 	})
 
 	ginkgo.It("resumes the TrainJobs after the upgrade and runs them to completion", ginkgo.Label("post-upgrade"), func() {
-		ginkgo.DeferCleanup(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
-			gomega.Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, ns))).To(gomega.Succeed())
-		})
-
 		trainJobs := suspendedTrainJobs()
 		for _, trainJob := range trainJobs {
 			ginkgo.By("Resume TrainJob " + trainJob.Name)
