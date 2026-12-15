@@ -202,9 +202,14 @@ func (v *Volcano) Build(ctx context.Context, info *runtime.Info, trainJob *train
 	}
 
 	if volcanoSpec.NetworkTopology != nil {
-		pg.Spec.WithNetworkTopology(volcanov1beta1ac.NetworkTopologySpec().
-			WithMode(volcanoSpec.NetworkTopology.Mode).
-			WithHighestTierAllowed(ptr.Deref(volcanoSpec.NetworkTopology.HighestTierAllowed, 1)))
+		// HighestTierAllowed is left to CRD/kubebuilder defaulting when unset; do not
+		// invent a Go-side default here (see #4100).
+		networkTopology := volcanov1beta1ac.NetworkTopologySpec().
+			WithMode(volcanoSpec.NetworkTopology.Mode)
+		if volcanoSpec.NetworkTopology.HighestTierAllowed != nil {
+			networkTopology = networkTopology.WithHighestTierAllowed(*volcanoSpec.NetworkTopology.HighestTierAllowed)
+		}
+		pg.Spec.WithNetworkTopology(networkTopology)
 	}
 
 	pg.WithOwnerReferences(metav1ac.OwnerReference().
