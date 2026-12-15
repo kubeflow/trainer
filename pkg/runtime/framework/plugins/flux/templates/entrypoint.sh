@@ -72,31 +72,38 @@ mv /tmp/flux-view.sh ${viewbase}/flux-view.sh
 cfg="${configroot}/etc/flux/config"
 command="$@"
 
+# A setup step that fails has to stop the pod: continuing would run the training
+# command against an incomplete Flux configuration and still exit zero.
+fail() {
+    echo "❌ $1" >&2
+    exit 1
+}
+
 # Copy mounted curve to expected location
 curvepath=/mnt/flux/config/etc/curve/curve.cert
-cp /curve/curve.cert ${curvepath}
+cp /curve/curve.cert ${curvepath} || fail "failed to copy the curve certificate to ${curvepath}"
 
 # Remove group and other read
-chmod o-r ${curvepath}
-chmod g-r ${curvepath}
-chown -R ${fluxuid} ${curvepath}
+chmod o-r ${curvepath} || fail "failed to remove other read access from ${curvepath}"
+chmod g-r ${curvepath} || fail "failed to remove group read access from ${curvepath}"
+chown -R ${fluxuid} ${curvepath} || fail "failed to change the owner of ${curvepath}"
 
 # Generate host resources
-hosts=$(cat ${configroot}/etc/flux/system/hostlist)
-flux R encode --hosts=${hosts} %s > /tmp/R
-mv /tmp/R ${configroot}/etc/flux/system/R
+hosts=$(cat ${configroot}/etc/flux/system/hostlist) || fail "failed to read the hostlist at ${configroot}/etc/flux/system/hostlist"
+flux R encode --hosts=${hosts} %s > /tmp/R || fail "failed to generate the Flux resource spec from the hostlist"
+mv /tmp/R ${configroot}/etc/flux/system/R || fail "failed to install the Flux resource spec"
 
 # Put the state directory in /var/lib on shared view
 export STATE_DIR=${configroot}/var/lib/flux
 export FLUX_OUTPUT_DIR=/tmp/fluxout
-mkdir -p ${STATE_DIR} ${FLUX_OUTPUT_DIR}
+mkdir -p ${STATE_DIR} ${FLUX_OUTPUT_DIR} || fail "failed to create the Flux state directories"
 
 # Main host <name>-0 and the fully qualified domain name
 mainHost="%s"
 workdir=$(pwd)
 
 # Make cron.d directory
-mkdir -p ${configroot}/etc/flux/system/cron.d
+mkdir -p ${configroot}/etc/flux/system/cron.d || fail "failed to create the Flux cron directory"
 brokerOptions="-Scron.directory=${configroot}/etc/flux/system/cron.d \
   -Stbon.fanout=256 \
   -Srundir=${configroot}/run/flux  \

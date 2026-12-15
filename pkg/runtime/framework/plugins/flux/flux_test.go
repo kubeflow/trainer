@@ -830,3 +830,104 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 		})
 	}
 }
+
+// TestEntrypointFailsWhenSetupFails covers the setup steps that run before the
+// execution branch. A broken Flux configuration has to stop the pod instead of
+// running the training command against an incomplete setup and exiting zero.
+func TestEntrypointFailsWhenSetupFails(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
+	}
+
+	const (
+		setupMarker  = "# Variables we can use again"
+		branchMarker = "# Start flux with the original entrypoint"
+	)
+
+	testCases := map[string]struct {
+		writeCurve bool
+		fluxStub   string
+	}{
+		"resource spec generation fails": {
+			writeCurve: true,
+			fluxStub:   "#!/bin/bash\nif [ \"$1\" = \"R\" ]; then echo 'hostlist parse error' >&2; exit 1; fi\nexit 0\n",
+		},
+		"curve certificate is missing": {
+			writeCurve: false,
+			fluxStub:   "#!/bin/bash\nexit 0\n",
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+			cli := utiltesting.NewClientBuilder().Build()
+			p, err := New(ctx, cli, nil, nil)
+			if err != nil {
+				t.Fatalf("Failed to initialize Flux plugin: %v", err)
+			}
+
+			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+			info := &runtime.Info{
+				RuntimePolicy: runtime.RuntimePolicy{
+					MLPolicySource: &trainer.MLPolicySource{
+						Flux: &trainer.FluxMLPolicySource{NumProcPerNode: ptr.To(int32(1))},
+					},
+				},
+			}
+			script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
+
+			setup := script[strings.Index(script, setupMarker):strings.Index(script, branchMarker)]
+
+			dir := t.TempDir()
+			binDir := filepath.Join(dir, "bin")
+			for _, path := range []string{binDir, filepath.Join(dir, "config", "etc", "flux", "system"), filepath.Join(dir, "config", "etc", "curve"), filepath.Join(dir, "software"), filepath.Join(dir, "opt", "software")} {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatalf("Failed to create %s: %v", path, err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "config", "etc", "flux", "system", "hostlist"), []byte("test-job-node-0\n"), 0o644); err != nil {
+				t.Fatalf("Failed to write hostlist: %v", err)
+			}
+			if tc.writeCurve {
+				if err := os.WriteFile(filepath.Join(dir, "curve.cert"), []byte("cert\n"), 0o644); err != nil {
+					t.Fatalf("Failed to write curve cert: %v", err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(binDir, "flux"), []byte(tc.fluxStub), 0o755); err != nil {
+				t.Fatalf("Failed to write flux stub: %v", err)
+			}
+
+			setup = strings.ReplaceAll(setup, "cp /curve/curve.cert ", "cp "+filepath.Join(dir, "curve.cert")+" ")
+			setup = strings.ReplaceAll(setup, "/mnt/flux", dir)
+
+			harness := strings.Join([]string{
+				"#!/bin/bash",
+				"viewbase=" + dir,
+				"configroot=" + dir + "/config",
+				"fluxuid=$(id -u)",
+				setup,
+				"echo SETUP_COMPLETED",
+			}, "\n")
+			harnessPath := filepath.Join(dir, "setup.sh")
+			if err := os.WriteFile(harnessPath, []byte(harness), 0o755); err != nil {
+				t.Fatalf("Failed to write harness: %v", err)
+			}
+
+			cmd := exec.Command(bashPath, harnessPath)
+			cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			exitErr, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("Expected the setup to stop the script with a non-zero status, got err=%v output:\n%s", err, out)
+			}
+			if code := exitErr.ExitCode(); code != 1 {
+				t.Errorf("Expected exit status 1, got %d. Output:\n%s", code, out)
+			}
+			if strings.Contains(string(out), "SETUP_COMPLETED") {
+				t.Errorf("Setup continued past the failure. Output:\n%s", out)
+			}
+		})
+	}
+}
