@@ -25,6 +25,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
@@ -248,6 +249,10 @@ func (r *TrainJobReconciler) resumePending(ctx context.Context, trainJob *traine
 	jobSet := &jobsetv1alpha2.JobSet{}
 	key := client.ObjectKeyFromObject(trainJob)
 	if err := r.client.Get(ctx, key, jobSet); err != nil {
+		if apierrors.IsNotFound(err) {
+			// No JobSet could still be resuming, so the deadline keeps running.
+			return false
+		}
 		ctrl.LoggerFrom(ctx).Error(err, "Failed to confirm JobSet resume", "jobSet", key)
 		// The original reconciliation error already triggers a retry.
 		return true

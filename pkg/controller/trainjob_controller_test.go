@@ -417,6 +417,52 @@ func TestDeadlineAfterRejectedResume(t *testing.T) {
 	check(90*time.Second, nil, 45*time.Second, false)
 }
 
+func TestDeadlineAfterResumeWithoutJobSet(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := clocktesting.NewFakeClock(start)
+	// Created suspended, so its JobSet was never created, then resumed.
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "resume").
+		UID("trainjob-uid").
+		RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+		CreationTimestamp(metav1.NewTime(start.Add(-time.Hour))).
+		ActiveDeadlineSeconds(60).
+		Suspend(false).
+		Conditions(metav1.Condition{Type: trainer.TrainJobSuspended, Status: metav1.ConditionTrue, Reason: trainer.TrainJobSuspendedReason}).
+		Obj()
+	key := client.ObjectKeyFromObject(trainJob)
+	cli := utiltesting.NewClientBuilder().WithObjects(trainJob).WithStatusSubresource(trainJob).Build()
+	fr := &fakeRuntime{newObjectsErr: errors.New("building objects failed")}
+	r := &TrainJobReconciler{
+		client:   cli,
+		clock:    clock,
+		recorder: events.NewFakeRecorder(10),
+		runtimes: map[string]jobruntimes.Runtime{jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef): fr},
+	}
+	reconcile := func(elapsed time.Duration) *trainer.TrainJob {
+		t.Helper()
+		clock.SetTime(start.Add(elapsed))
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); !errors.Is(err, fr.newObjectsErr) {
+			t.Fatalf("at %v: got error %v, want %v", elapsed, err, fr.newObjectsErr)
+		}
+		got := &trainer.TrainJob{}
+		if err := cli.Get(ctx, key, got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// The resume starts the deadline even though NewObjects keeps failing.
+	if got := reconcile(0); meta.IsStatusConditionTrue(got.Status.Conditions, trainer.TrainJobFailed) ||
+		!meta.IsStatusConditionFalse(got.Status.Conditions, trainer.TrainJobSuspended) {
+		t.Fatalf("after resume: unexpected conditions: %+v", got.Status.Conditions)
+	}
+	got := reconcile(61 * time.Second)
+	if cond := meta.FindStatusCondition(got.Status.Conditions, trainer.TrainJobFailed); cond == nil ||
+		cond.Status != metav1.ConditionTrue || cond.Reason != trainer.TrainJobDeadlineExceededReason {
+		t.Fatalf("after the deadline: unexpected conditions: %+v", got.Status.Conditions)
+	}
+}
+
 // fakeRuntime is a minimal jobruntimes.Runtime stub that records whether NewObjects and
 // DeleteObjects were invoked, without needing a real TrainingRuntime/ClusterTrainingRuntime
 // or plugin registry. newObjectsErr/deleteObjectsErr let tests exercise error propagation
