@@ -123,6 +123,22 @@ var _ = ginkgo.Describe("TrainingRuntime marker validations and defaulting", gin
 						Obj()
 				},
 				gomega.Succeed()),
+			ginkgo.Entry("Should fail to create trainingRuntime with two replicatedJobs labeled as the trainer ancestor",
+				func() *trainer.TrainingRuntime {
+					runtime := testingutil.MakeTrainingRuntimeWrapper(ns.Name, "runtime").Obj()
+					rJobs := runtime.Spec.Template.Spec.ReplicatedJobs
+					for i := range rJobs {
+						if rJobs[i].Name == constants.Node {
+							rJobs[i].Template.Labels = map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer}
+							second := rJobs[i].DeepCopy()
+							second.Name = "node-2"
+							runtime.Spec.Template.Spec.ReplicatedJobs = append(rJobs, *second)
+							break
+						}
+					}
+					return runtime
+				},
+				gomega.MatchError(gomega.ContainSubstring("must be set on only one replicatedJob"))),
 			ginkgo.Entry("Should fail to create trainingRuntime with both MPI and Torch runtimes",
 				func() *trainer.TrainingRuntime {
 					runtime := testingutil.MakeTrainingRuntimeWrapper(ns.Name, "runtime").Obj()

@@ -18,6 +18,7 @@ package webhooks
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -188,6 +189,62 @@ func TestValidateReplicatedJobs(t *testing.T) {
 			gotErr := validateReplicatedJobs(tc.rJobs)
 			if diff := cmp.Diff(tc.wantError, gotErr, cmpopts.IgnoreFields(field.Error{}, "Detail", "BadValue")); len(diff) != 0 {
 				t.Errorf("validateReplicateJobs() mismatch (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestValidateTrainerAncestor(t *testing.T) {
+	// withSecondTrainerRJob adds a copy of the trainer replicatedJob with the name node-2.
+	withSecondTrainerRJob := func(obj *trainer.TrainingRuntime) *trainer.TrainingRuntime {
+		for _, rJob := range obj.Spec.Template.Spec.ReplicatedJobs {
+			if rJob.Template.Labels[constants.LabelTrainJobAncestor] == constants.AncestorTrainer {
+				second := rJob.DeepCopy()
+				second.Name = "node-2"
+				obj.Spec.Template.Spec.ReplicatedJobs = append(obj.Spec.Template.Spec.ReplicatedJobs, *second)
+				break
+			}
+		}
+		return obj
+	}
+	secondTrainerLabelPath := field.NewPath("spec", "template", "spec", "replicatedJobs").Index(3).
+		Child("template", "metadata", "labels").Key(constants.LabelTrainJobAncestor)
+
+	cases := map[string]struct {
+		oldObj    *trainer.TrainingRuntime
+		newObj    *trainer.TrainingRuntime
+		wantError field.ErrorList
+	}{
+		"one trainer replicatedJob": {
+			newObj: testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj(),
+		},
+		"two trainer replicatedJobs": {
+			newObj: withSecondTrainerRJob(testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj()),
+			wantError: field.ErrorList{
+				field.Invalid(secondTrainerLabelPath, constants.AncestorTrainer, fmt.Sprintf(rJobTrainerDupErrorMsg, constants.Node)),
+			},
+		},
+		"update that adds a second trainer replicatedJob": {
+			oldObj: testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj(),
+			newObj: withSecondTrainerRJob(testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj()),
+			wantError: field.ErrorList{
+				field.Invalid(secondTrainerLabelPath, constants.AncestorTrainer, fmt.Sprintf(rJobTrainerDupErrorMsg, constants.Node)),
+			},
+		},
+		"update of a runtime that already has two trainer replicatedJobs": {
+			oldObj: withSecondTrainerRJob(testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj()),
+			newObj: withSecondTrainerRJob(testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Label("foo", "bar").Obj()),
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var oldSpec *trainer.TrainingRuntimeSpec
+			if tc.oldObj != nil {
+				oldSpec = &tc.oldObj.Spec
+			}
+			gotErr := validateTrainerAncestor(&tc.newObj.Spec, oldSpec)
+			if diff := cmp.Diff(tc.wantError, gotErr); len(diff) != 0 {
+				t.Errorf("validateTrainerAncestor() mismatch (-want,+got):\n%s", diff)
 			}
 		})
 	}
