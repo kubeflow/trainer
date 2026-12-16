@@ -31,6 +31,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -2154,6 +2155,65 @@ func TestGetAlgorithmServiceName(t *testing.T) {
 	longSvcName := optimizationjob.GetAlgorithmServiceName(longJob)
 	if len(longSvcName) > 63 {
 		t.Errorf("GetAlgorithmServiceName should not exceed 63 characters, got length %d: %q", len(longSvcName), longSvcName)
+	}
+}
+
+func TestCacheByObject(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := trainer.AddToScheme(scheme); err != nil {
+		t.Fatalf("failed to add to scheme: %v", err)
+	}
+	r := &OptimizationJobReconciler{Scheme: scheme}
+	optJob := &trainer.OptimizationJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-optjob", Namespace: "default", UID: types.UID("12345")},
+	}
+	deploy, err := r.constructAlgorithmDeployment(optJob)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	svc, err := r.constructAlgorithmService(optJob)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	selectors := make(map[string]labels.Selector)
+	for obj, opts := range CacheByObject() {
+		selectors[fmt.Sprintf("%T", obj)] = opts.Label
+	}
+	if diff := cmp.Diff([]string{"*v1.Deployment", "*v1.Service"}, sets.List(sets.KeySet(selectors))); diff != "" {
+		t.Fatalf("cached types mismatch (-want +got):\n%s", diff)
+	}
+
+	cases := map[string]struct {
+		objType   string
+		objLabels map[string]string
+		wantMatch bool
+	}{
+		"search algorithm Deployment created by the controller": {
+			objType:   "*v1.Deployment",
+			objLabels: deploy.Labels,
+			wantMatch: true,
+		},
+		"search algorithm Service created by the controller": {
+			objType:   "*v1.Service",
+			objLabels: svc.Labels,
+			wantMatch: true,
+		},
+		"unrelated Deployment": {
+			objType:   "*v1.Deployment",
+			objLabels: map[string]string{"app": "unrelated"},
+		},
+		"unrelated Service": {
+			objType:   "*v1.Service",
+			objLabels: map[string]string{"app": "unrelated"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := selectors[tc.objType].Matches(labels.Set(tc.objLabels)); got != tc.wantMatch {
+				t.Errorf("selector %q matches %v = %v, want %v", selectors[tc.objType], tc.objLabels, got, tc.wantMatch)
+			}
+		})
 	}
 }
 
