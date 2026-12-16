@@ -396,17 +396,17 @@ func GetNumGPUPerNode(res *corev1.ResourceRequirements) int {
 	if res == nil {
 		return 0
 	}
-	if gpuCount, found := numGPU(res.Requests); found {
+	gpuCount, fractional := numGPU(res.Requests)
+	if gpuCount > 0 || fractional {
 		return gpuCount
 	}
-	gpuCount, _ := numGPU(res.Limits)
+	gpuCount, _ = numGPU(res.Limits)
 	return gpuCount
 }
 
 // numGPU returns the integer GPU quantity in the resource list. The bool
-// indicates whether a GPU resource was present, independently of whether its
-// quantity is a supported integer. Fractional GPU quantities are unsupported
-// by this helper and return zero rather than being rounded up.
+// indicates whether the GPU quantity is fractional. Fractional GPU quantities
+// are unsupported and return zero rather than being rounded up.
 func numGPU(resourcePerNode corev1.ResourceList) (int, bool) {
 	for resName, resQ := range resourcePerNode {
 		if strings.Contains(strings.ToLower(resName.String()), "gpu") {
@@ -414,7 +414,7 @@ func numGPU(resourcePerNode corev1.ResourceList) (int, bool) {
 			if resQ.CmpInt64(value) != 0 {
 				return 0, true
 			}
-			return int(value), true
+			return int(value), false
 		}
 	}
 	return 0, false
