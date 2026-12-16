@@ -1180,10 +1180,36 @@ func TestGetNumGPUPerNode(t *testing.T) {
 			},
 			want: 4,
 		},
+		"integer limit with decimal representation": {
+			res: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{gpuResource: resource.MustParse("2.0")},
+			},
+			want: 2,
+		},
+		"integer limit with milli representation": {
+			res: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{gpuResource: resource.MustParse("2000m")},
+			},
+			want: 2,
+		},
+		"zero request falls back to a positive limit for another GPU resource": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("0")},
+				Limits:   corev1.ResourceList{"amd.com/gpu": resource.MustParse("2")},
+			},
+			want: 2,
+		},
 		"fractional request does not fall back to limit": {
 			res: &corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{gpuResource: resource.MustParse("500m")},
 				Limits:   corev1.ResourceList{gpuResource: resource.MustParse("1")},
+			},
+			want: 0,
+		},
+		"fractional request does not fall back to another GPU resource limit": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("500m")},
+				Limits:   corev1.ResourceList{"amd.com/gpu": resource.MustParse("2")},
 			},
 			want: 0,
 		},
