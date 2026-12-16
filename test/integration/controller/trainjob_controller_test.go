@@ -30,6 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
@@ -39,7 +41,6 @@ import (
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
-	jobsetplugin "github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset"
 	jobsetplgconsts "github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset/constants"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 	"github.com/kubeflow/trainer/v2/test/integration/framework"
@@ -376,18 +377,67 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 					g.Expect(k8sClient.Update(ctx, trainJob)).Should(gomega.Succeed())
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 
-				ginkgo.By("The JobSet should be resumed by the trainer-mutable field manager, with the rest unchanged")
+				ginkgo.By("The JobSet should be resumed by the JobSet update field manager, with the rest unchanged")
 				gomega.Eventually(func(g gomega.Gomega) {
 					jobSet := &jobsetv1alpha2.JobSet{}
 					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
 					g.Expect(jobSet).Should(gomega.BeComparableTo(createdJobSet(false), util.IgnoreObjectMetadata))
-					ownsSuspend := false
-					for _, m := range jobSet.ManagedFields {
-						if m.Manager == jobsetplugin.MutableFieldManager && m.FieldsV1 != nil {
-							ownsSuspend = strings.Contains(m.FieldsV1.GetRawString(), `"f:suspend"`)
+					g.Expect(ownedFields(jobSet, constants.JobSetUpdateFieldManager)).Should(gomega.ContainSubstring(`"f:suspend"`))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+			ginkgo.It("Should update only the mutable fields of a JobSet that already exists", func() {
+				ginkgo.By("Creating a JobSet as an older Trainer would have, with another image, a label and a node selector")
+				oldJobSet := testingutil.MakeJobSetWrapper(ns.Name, trainJobKey.Name).
+					Suspend(true).
+					Label("old", "label").
+					Replicas(1, constants.Node, constants.DatasetInitializer, constants.ModelInitializer).
+					Container(constants.Node, constants.Node, "old:image", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+					NodeSelector(constants.Node, map[string]string{"old": "selector"}).
+					Obj()
+				content, err := apiruntime.DefaultUnstructuredConverter.ToUnstructured(oldJobSet)
+				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
+				delete(content, "status")
+				unstructured.RemoveNestedField(content, "metadata", "creationTimestamp")
+				gomega.Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: content}),
+					client.FieldOwner(constants.FieldManager), client.ForceOwnership)).Should(gomega.Succeed())
+
+				ginkgo.By("Creating TrainingRuntime and suspended TrainJob")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Only the mutable fields should be updated, including the removal of the ones set at creation")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(jobSet.Labels).Should(gomega.Equal(map[string]string{"testingKey": "testingVal"}))
+					g.Expect(jobSet.Annotations).Should(gomega.Equal(map[string]string{"testingKey": "testingVal"}))
+					node := jobSet.Spec.ReplicatedJobs[slices.IndexFunc(jobSet.Spec.ReplicatedJobs, func(r jobsetv1alpha2.ReplicatedJob) bool {
+						return r.Name == constants.Node
+					})].Template.Spec.Template
+					g.Expect(node.Labels).Should(gomega.HaveKeyWithValue(schedulerpluginsv1alpha1.PodGroupLabel, trainJobKey.Name))
+					g.Expect(node.Spec.NodeSelector).Should(gomega.BeEmpty())
+					g.Expect(node.Spec.Containers[0].Image).Should(gomega.Equal("old:image"))
+					g.Expect(ownedFields(jobSet, constants.FieldManager)).ShouldNot(gomega.ContainSubstring(`"f:suspend"`))
+					g.Expect(ownedFields(jobSet, constants.JobSetUpdateFieldManager)).Should(gomega.ContainSubstring(`"f:suspend"`))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Resuming the TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					trainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, trainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("The JobSet should be resumed with the image it was created with")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(ptr.Deref(jobSet.Spec.Suspend, true)).Should(gomega.BeFalse())
+					for _, rJob := range jobSet.Spec.ReplicatedJobs {
+						if rJob.Name == constants.Node {
+							g.Expect(rJob.Template.Spec.Template.Spec.Containers[0].Image).Should(gomega.Equal("old:image"))
 						}
 					}
-					g.Expect(ownsSuspend).Should(gomega.BeTrue())
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 			})
 			ginkgo.It("Should propagate terminationGracePeriodSeconds from RuntimePatches to JobSet pods", func() {
@@ -3896,3 +3946,14 @@ alpha-node-0-1.alpha slots=8
 		})
 	})
 })
+
+// ownedFields returns the fields the field manager owns in the object, in the FieldsV1 format.
+func ownedFields(obj client.Object, manager string) string {
+	var fields strings.Builder
+	for _, m := range obj.GetManagedFields() {
+		if m.Manager == manager && m.FieldsV1 != nil {
+			fields.WriteString(m.FieldsV1.GetRawString())
+		}
+	}
+	return fields.String()
+}

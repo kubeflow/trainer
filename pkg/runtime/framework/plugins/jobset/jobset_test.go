@@ -17,6 +17,7 @@ limitations under the License.
 package jobset
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -39,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
@@ -4460,7 +4462,23 @@ func TestBuild(t *testing.T) {
 			var cancel func()
 			ctx, cancel = context.WithCancel(ctx)
 			t.Cleanup(cancel)
-			cli := utiltesting.NewClientBuilder().WithObjects(tc.objs...).Build()
+			// Build applies an existing JobSet itself: record those applies.
+			var applied []apiruntime.Object
+			var fieldManagers []string
+			cli := utiltesting.NewClientBuilder().WithObjects(tc.objs...).WithInterceptorFuncs(interceptor.Funcs{
+				Apply: func(ctx context.Context, c client.WithWatch, obj apiruntime.ApplyConfiguration, opts ...client.ApplyOption) error {
+					applyOpts := &client.ApplyOptions{}
+					applyOpts.ApplyOptions(opts)
+					// The fake client writes the result back into obj: record a copy.
+					typed, err := utiltesting.ToObject(c.Scheme(), obj)
+					if err != nil {
+						return err
+					}
+					applied = append(applied, typed...)
+					fieldManagers = append(fieldManagers, applyOpts.FieldManager)
+					return c.Apply(ctx, obj, opts...)
+				},
+			}).Build()
 			p, err := New(ctx, cli, nil, nil)
 			if err != nil {
 				t.Fatalf("Failed to initialize JobSet plugin: %v", err)
@@ -4477,22 +4495,20 @@ func TestBuild(t *testing.T) {
 			if tc.wantError != nil {
 				return
 			}
-			wantFieldManager := ""
-			if len(tc.objs) > 0 {
-				wantFieldManager = MutableFieldManager
-			}
-			for i, obj := range objs {
-				fieldManager := ""
-				if o, ok := obj.(*runtime.FieldManagerApply); ok {
-					fieldManager, objs[i] = o.FieldManager, o.ApplyConfiguration
-				}
-				if fieldManager != wantFieldManager {
-					t.Errorf("Unexpected field manager from Build: want %q, got %q", wantFieldManager, fieldManager)
+			for _, fieldManager := range fieldManagers {
+				if fieldManager != constants.JobSetUpdateFieldManager {
+					t.Errorf("Unexpected field manager: want %q, got %q", constants.JobSetUpdateFieldManager, fieldManager)
 				}
 			}
 			typedObjs, err := utiltesting.ToObject(cli.Scheme(), objs...)
 			if err != nil {
 				t.Fatalf("Failed to convert objects: %v", err)
+			}
+			if len(tc.objs) > 0 {
+				if len(typedObjs) != 0 {
+					t.Errorf("Build returned objects for an existing JobSet: %v", typedObjs)
+				}
+				typedObjs = applied
 			}
 			if diff := cmp.Diff(tc.wantObjs, typedObjs,
 				cmpopts.SortSlices(func(a, b string) bool { return a < b }),
@@ -4507,6 +4523,92 @@ func TestBuild(t *testing.T) {
 				}),
 			); len(diff) != 0 {
 				t.Errorf("Unexpected objects from Build (-want, +got): %s", diff)
+			}
+		})
+	}
+}
+
+func TestHandOverMutableFields(t *testing.T) {
+	const (
+		createdFields = `{"f:metadata":{"f:labels":{"f:team":{}},"f:ownerReferences":{}},` +
+			`"f:spec":{"f:suspend":{},"f:replicatedJobs":{"k:{\"name\":\"node\"}":{".":{},"f:name":{},"f:template":{"f:spec":{"f:template":{` +
+			`"f:metadata":{"f:labels":{"f:queue":{}}},` +
+			`"f:spec":{"f:nodeSelector":{},"f:containers":{"k:{\"name\":\"node\"}":{"f:image":{},"f:env":{}}}}}}}}}}}`
+		lockedFields = `{"f:metadata":{"f:ownerReferences":{}},` +
+			`"f:spec":{"f:replicatedJobs":{"k:{\"name\":\"node\"}":{".":{},"f:name":{},"f:template":{"f:spec":{"f:template":{` +
+			`"f:spec":{"f:containers":{"k:{\"name\":\"node\"}":{"f:image":{},"f:env":{}}}}}}}}}}}`
+		mutableFields = `{"f:metadata":{"f:labels":{"f:team":{}}},` +
+			`"f:spec":{"f:suspend":{},"f:replicatedJobs":{"k:{\"name\":\"node\"}":{"f:template":{"f:spec":{"f:template":{` +
+			`"f:metadata":{"f:labels":{"f:queue":{}}},"f:spec":{"f:nodeSelector":{}}}}}}}}}`
+		updaterFields = `{"f:spec":{"f:replicatedJobs":{"k:{\"name\":\"node\"}":{".":{},"f:name":{},"f:template":{"f:spec":{"f:template":{` +
+			`"f:spec":{"f:tolerations":{}}}}}}}}}`
+	)
+	entry := func(manager, fields string) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{
+			Manager:    manager,
+			Operation:  metav1.ManagedFieldsOperationApply,
+			APIVersion: jobsetv1alpha2.GroupVersion.String(),
+			FieldsType: "FieldsV1",
+			FieldsV1:   metav1.NewFieldsV1(fields),
+		}
+	}
+	union := func(a, b string) string {
+		sa, sb := &fieldpath.Set{}, &fieldpath.Set{}
+		if err := sa.FromJSON(strings.NewReader(a)); err != nil {
+			t.Fatal(err)
+		}
+		if err := sb.FromJSON(strings.NewReader(b)); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := sa.Union(sb).ToJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	cases := map[string]struct {
+		entries     []metav1.ManagedFieldsEntry
+		want        []metav1.ManagedFieldsEntry
+		wantChanged bool
+	}{
+		"no entry of the creating field manager": {
+			entries: []metav1.ManagedFieldsEntry{entry("kueue", mutableFields)},
+		},
+		"the creating field manager owns no mutable field": {
+			entries: []metav1.ManagedFieldsEntry{entry(constants.FieldManager, lockedFields)},
+		},
+		"mutable fields set at creation move to a new update entry": {
+			entries:     []metav1.ManagedFieldsEntry{entry(constants.FieldManager, createdFields)},
+			want:        []metav1.ManagedFieldsEntry{entry(constants.FieldManager, lockedFields), entry(constants.JobSetUpdateFieldManager, mutableFields)},
+			wantChanged: true,
+		},
+		"mutable fields set at creation join the existing update entry": {
+			entries: []metav1.ManagedFieldsEntry{
+				entry(constants.FieldManager, createdFields),
+				entry(constants.JobSetUpdateFieldManager, updaterFields),
+			},
+			want: []metav1.ManagedFieldsEntry{
+				entry(constants.FieldManager, lockedFields),
+				entry(constants.JobSetUpdateFieldManager, union(updaterFields, mutableFields)),
+			},
+			wantChanged: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, changed, err := handOverMutableFields(tc.entries)
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if changed != tc.wantChanged {
+				t.Errorf("Unexpected changed: want %v, got %v", tc.wantChanged, changed)
+			}
+			if diff := cmp.Diff(tc.want, got, cmp.Comparer(func(a, b *metav1.FieldsV1) bool {
+				sa, sb := &fieldpath.Set{}, &fieldpath.Set{}
+				return sa.FromJSON(bytes.NewReader(a.GetRawBytes())) == nil &&
+					sb.FromJSON(bytes.NewReader(b.GetRawBytes())) == nil && sa.Equals(sb)
+			})); len(diff) != 0 {
+				t.Errorf("Unexpected managed fields (-want, +got): %s", diff)
 			}
 		})
 	}
