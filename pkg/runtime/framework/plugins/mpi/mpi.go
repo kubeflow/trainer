@@ -29,6 +29,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -300,15 +302,32 @@ func (m *MPI) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.T
 	var objects []apiruntime.ApplyConfiguration
 
 	// SSHAuthSecret is immutable.
-	if err := m.client.Get(ctx, client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}, &corev1.Secret{}); err != nil {
-		if client.IgnoreNotFound(err) != nil {
+	secretKey := client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}
+	secretObj := &corev1.Secret{}
+	if err := m.client.Get(ctx, secretKey, secretObj); err != nil {
+		if !apierrors.IsNotFound(err) {
 			return nil, err
 		}
-		secret, err := m.buildSSHAuthSecret(trainJob)
-		if err != nil {
-			return nil, fmt.Errorf("failed to build SSH Auth secret: %w", err)
+		foundUncached := false
+		if uncached := runtime.UncachedReader(m.client); uncached != nil {
+			if uncachedErr := uncached.Get(ctx, secretKey, secretObj); uncachedErr == nil {
+				foundUncached = true
+				if owner := metav1.GetControllerOf(secretObj); owner != nil && owner.UID == trainJob.UID {
+					if patchErr := runtime.EnsureTrainJobLabel(ctx, m.client, secretObj, trainJob.Name); patchErr != nil {
+						return nil, fmt.Errorf("labeling SSH Auth secret: %w", patchErr)
+					}
+				}
+			} else if !apierrors.IsNotFound(uncachedErr) {
+				return nil, uncachedErr
+			}
 		}
-		objects = append(objects, secret)
+		if !foundUncached {
+			secret, err := m.buildSSHAuthSecret(trainJob)
+			if err != nil {
+				return nil, fmt.Errorf("failed to build SSH Auth secret: %w", err)
+			}
+			objects = append(objects, secret)
+		}
 	}
 	return append(objects, m.buildHostFileConfigMap(info, trainJob)), nil
 }

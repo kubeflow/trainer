@@ -49,6 +49,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/config"
 	"github.com/kubeflow/trainer/v2/pkg/controller"
 	"github.com/kubeflow/trainer/v2/pkg/features"
+	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	runtimecore "github.com/kubeflow/trainer/v2/pkg/runtime/core"
 	"github.com/kubeflow/trainer/v2/pkg/util/cert"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
@@ -142,7 +143,7 @@ func (f *Framework) RunManager(cfg *rest.Config, startControllers bool) (context
 	err = client.IgnoreAlreadyExists(k8sClient.Create(ctx, webhookSecret))
 	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
 
-	runtimes, err := runtimecore.New(ctx, mgr.GetClient(), mgr.GetFieldIndexer(), testingutil.DefaultTestConfiguration())
+	runtimes, err := runtimecore.New(ctx, runtime.WithAPIReader(mgr.GetClient(), mgr.GetAPIReader()), mgr.GetFieldIndexer(), testingutil.DefaultTestConfiguration())
 	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
 	gomega.ExpectWithOffset(1, runtimes).NotTo(gomega.BeNil())
 
