@@ -67,6 +67,46 @@ class TestModelIntegration:
                     "expected_error": Exception,
                 },
             ),
+            # Public Kaggle model test
+            pytest.param(
+                "Kaggle - Public model",
+                "kaggle",
+                {
+                    "storage_uri": (
+                        "kaggle://models/google/bert/tensorFlow2/"
+                        "uncased-l-12-h-768-a-12"
+                    ),
+                    "access_token": os.getenv("KAGGLE_API_TOKEN"),
+                    "expected_files": [
+                        "assets",
+                        "keras_metadata.pb",
+                        "saved_model.pb",
+                        "variables",
+                    ],
+                    "expected_error": None,
+                },
+                marks=pytest.mark.skipif(
+                    not os.getenv("KAGGLE_API_TOKEN"),
+                    reason="KAGGLE_API_TOKEN not set",
+                ),
+            ),
+            pytest.param(
+                "Kaggle - Invalid model",
+                "kaggle",
+                {
+                    "storage_uri": (
+                        "kaggle://models/invalid/nonexistent-model/"
+                        "tensorFlow2/default"
+                    ),
+                    "access_token": os.getenv("KAGGLE_API_TOKEN"),
+                    "expected_files": None,
+                    "expected_error": Exception,
+                },
+                marks=pytest.mark.skipif(
+                    not os.getenv("KAGGLE_API_TOKEN"),
+                    reason="KAGGLE_API_TOKEN not set",
+                ),
+            ),
         ],
     )
     def test_model_download(self, test_name, provider, test_case):

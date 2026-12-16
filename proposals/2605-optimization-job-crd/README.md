@@ -9,12 +9,12 @@
 
 1. [Background & Motivation](#1-background--motivation)
 2. [User Stories](#2-user-stories)
-3. [Goals by Phase](#3-goals-by-phase)
-4. [Non-Goals](#4-non-goals)
+3. [Goals](#3-goals)
+4. [Non-Goals / Future Iterations](#4-non-goals--future-iterations)
 5. [Phase 1 API Design (v1alpha1)](#5-phase-1-api-design-v1alpha1)
 6. [Sample YAML (Phase 1)](#6-sample-yaml-phase-1)
 7. [Reconciliation & Architecture (Phase 1)](#7-reconciliation--architecture-phase-1)
-8. [Open Discussions](#8-open-discussions)
+8. [Design Decisions & Open Discussions](#8-design-decisions--open-discussions)
 9. [Phase 2: Kubeflow SDK Integration](#9-phase-2-kubeflow-sdk-integration)
 10. [Implementation History](#10-implementation-history)
 11. [Alternatives](#11-alternatives)
@@ -400,10 +400,10 @@ status:
 ## 7. Reconciliation & Architecture (Phase 1)
 
 
+### 7.1 Feature Gate & Prerequisites
 
-### 7.1 Prerequisites
-
-- TrainJob Feature Flag (Hard Dependency): The unified `TrainJob` API feature flag MUST be enabled in the cluster/controller environment.
+- **Feature Gate:** The `OptimizationJob` API is guarded by the `OptimizationJob` feature gate, which is alpha and disabled by default. When the gate is disabled, the `OptimizationJob` controller is not registered and the validating webhook rejects the creation of new `OptimizationJob` objects. Updates and deletions are still allowed, so existing `OptimizationJobs` can be removed after the gate is disabled. The CRD and RBAC are installed regardless of the gate.
+- **TrainJobStatus (Hard Dependency):** The `OptimizationJob` feature gate requires the `TrainJobStatus` feature gate from [KEP-2779](https://github.com/kubeflow/trainer/tree/master/proposals/2779-trainjob-progress), because trials report their objective metrics through the TrainJob status server. The controller manager fails at startup when `OptimizationJob` is enabled while `TrainJobStatus` is disabled.
 
 
 
@@ -590,24 +590,24 @@ is produced by the exact same internal spec builder that `train()` uses, so runt
 initializers, and custom trainers behave identically for training and for trials.
 
 Per the 2026-12-02 call decision, the existing lifecycle methods gain a job-type argument
-instead of optimization-specific twins. A `JobType` enum (`JobType.TRAIN`,
-`JobType.OPTIMIZATION`) is added, defaulting to `JobType.TRAIN` everywhere so all existing
+instead of optimization-specific twins. A `JobType` enum (`JobType.TRAINJOB`,
+`JobType.OPTIMIZATION`) is added, defaulting to `JobType.TRAINJOB` everywhere so all existing
 call sites keep working unchanged:
 
 
 | Method                                                                                        | Behavior                                                                                       |
 | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `optimize(...) -> str`                                                                        | Create the OptimizationJob, return its generated name.                                         |
-| `get_job(name, *, job_type=JobType.TRAIN)`                                                    | With `JobType.OPTIMIZATION`: read the CR, map `status.conditions` to `Created`/`Complete`/`Failed`. |
-| `list_jobs(*, job_type=JobType.TRAIN)`                                                        | With `JobType.OPTIMIZATION`: list OptimizationJobs in the namespace.                           |
-| `wait_for_job_status(name, status={...}, timeout, polling_interval, callbacks, *, job_type=JobType.TRAIN)` | Poll until a desired status; raise on unexpected `Failed`.                        |
-| `delete_job(name, *, job_type=JobType.TRAIN)`                                                 | Delete the CR.                                                                                 |
-| `get_job_events(name, *, job_type=JobType.TRAIN)`                                             | With `JobType.OPTIMIZATION`: events for the OptimizationJob and its TrainJobs.                 |
+| `get_job(name, *, job_type=JobType.TRAINJOB)`                                                    | With `JobType.OPTIMIZATION`: read the CR, map `status.conditions` to `Created`/`Complete`/`Failed`. |
+| `list_jobs(*, job_type=JobType.TRAINJOB)`                                                        | With `JobType.OPTIMIZATION`: list OptimizationJobs in the namespace.                           |
+| `wait_for_job_status(name, status={...}, timeout, polling_interval, callbacks, *, job_type=JobType.TRAINJOB)` | Poll until a desired status; raise on unexpected `Failed`.                        |
+| `delete_job(name, *, job_type=JobType.TRAINJOB)`                                                 | Delete the CR.                                                                                 |
+| `get_job_events(name, *, job_type=JobType.TRAINJOB)`                                             | With `JobType.OPTIMIZATION`: events for the OptimizationJob and its TrainJobs.                 |
 | `get_optimization_results(name)`                                                              | Read `status.result` (trainJobName + parameter assignments).                                   |
 
 
 Because trials are plain `TrainJob` resources, every trial is individually accessible through
-the same methods with the default `JobType.TRAIN` (`get_job()`, `get_job_logs()`,
+the same methods with the default `JobType.TRAINJOB` (`get_job()`, `get_job_logs()`,
 `get_job_events()`) — no Trial-specific SDK surface is needed. `get_job_logs()` keeps its
 TrainJob-only signature: logs always come from a trial's `TrainJob`, with the best trial's
 name available from `get_optimization_results()`.
@@ -809,6 +809,7 @@ plain dictionaries in the interim.
 - **2026-08-09:** Added Phase 2 Kubeflow SDK integration design (`TrainerClient().optimize()`).
 - **2026-10-30:** Aligned Phase 1 text with the merged controller (env vars only, `seed`) and clarified Phase 2 status/failure/backend semantics, casing, and metric reporting via `update_trainjob_status()`.
 - **2026-12-09:** Applied the 2026-12-02 SDK call decisions: `job_type` argument on shared lifecycle methods, `get_optimization_results()` rename, Phase 1 search-space validation against the `CustomTrainer` function signature (`func_args` ignored for tuning), `CustomTrainer`-only Phase 1 scope, and uppercase parameter environment variables per #4545.
+- **2026-12-16:** Renamed `JobType.TRAIN` to `JobType.TRAINJOB`.
 
 
 

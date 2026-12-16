@@ -62,6 +62,10 @@ helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
 > If you manage the CRDs out-of-band (previously via Helm's `--skip-crds` flag), set `--set crds.enabled=false` to skip
 > installing them with the chart.
 
+> [!NOTE]
+> Setting `dataCache.enabled=true` also installs LeaderWorkerSet as a chart dependency.
+> If LeaderWorkerSet is already installed in the cluster, add `--set dataCache.lws.install=false`.
+
 ### Install with ClusterTrainingRuntimes
 
 You can enable the default ClusterTrainingRuntimes together with the control plane in a single
@@ -98,6 +102,19 @@ helm uninstall [RELEASE_NAME]
 ```
 
 This removes all the Kubernetes resources associated with the chart and deletes the release, except for the `crds`, those will have to be removed manually.
+The CRDs are kept through the `helm.sh/resource-policy: keep` annotation (`crds.keep`, enabled by default), because deleting
+them would also delete every TrainJob and runtime in the cluster. To remove them with the release instead, set `crds.keep=false`
+on the release (for example with `helm upgrade --reuse-values --set crds.keep=false`) before uninstalling.
+
+Reinstalling the chart with the same release name and namespace adopts the kept CRDs, so they do not have to be removed first.
+Installing it under a different release name or namespace fails Helm's ownership check on the kept CRDs; either pass
+`--take-ownership` to `helm install` (Helm 3.17+), or point the CRDs at the new release before installing:
+
+```shell
+kubectl annotate crd trainjobs.trainer.kubeflow.org trainingruntimes.trainer.kubeflow.org \
+  clustertrainingruntimes.trainer.kubeflow.org optimizationjobs.trainer.kubeflow.org \
+  meta.helm.sh/release-name=[RELEASE_NAME] meta.helm.sh/release-namespace=[NAMESPACE] --overwrite
+```
 
 See [helm uninstall](https://helm.sh/docs/helm/helm_uninstall) for command documentation.
 
@@ -110,6 +127,70 @@ manager:
   podAnnotations:
     traffic.sidecar.istio.io/excludeInboundPorts: "9443"
 ```
+
+### High availability
+
+Running more than one manager replica keeps `TrainJob`/`TrainingRuntime` admission available
+through routine disruptions such as node drains, autoscaler scale-down, or preemption. Since
+the webhooks default to `failurePolicy: Fail`, any moment with no Ready manager pod rejects all
+TrainJob and TrainingRuntime creates and updates, so the following settings matter once you run
+more than one replica:
+
+- `manager.affinity` is empty by default. To spread replicas across nodes, set a soft
+  (preferred) pod anti-affinity. It is a scheduling preference only, so it never blocks a pod
+  from being scheduled, including on a single-node cluster:
+
+```yaml
+  manager:
+    replicas: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: kubeflow-trainer
+                  app.kubernetes.io/instance: <release-name>
+                  app.kubernetes.io/component: manager
+```
+
+  Replace `<release-name>` with your Helm release name, so the rule only matches this
+  release's manager pods.
+
+- `manager.topologySpreadConstraints` is empty by default. Use it for stricter control over how
+  replicas spread across nodes or zones, for example:
+
+  ```yaml
+  manager:
+    replicas: 2
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: kubeflow-trainer
+            app.kubernetes.io/instance: <release-name>
+            app.kubernetes.io/component: manager
+  ```
+
+- `manager.podDisruptionBudget` is disabled by default. Use it with `manager.replicas` of 2 or
+  more, since a PodDisruptionBudget on a single replica blocks voluntary node drains:
+
+  ```yaml
+  manager:
+    replicas: 2
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+  ```
+
+- `manager.priorityClassName` is empty by default. Set it to an existing `PriorityClass` to
+  protect the manager from preemption, for example on clusters where it would otherwise run
+  at default priority alongside higher-priority GPU training workloads. The chart does not
+  create the `PriorityClass` itself.
 
 {{ template "chart.valuesSection" . }}
 

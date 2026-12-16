@@ -18,11 +18,14 @@ package controller
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
+	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +34,7 @@ import (
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	jobsetconsts "sigs.k8s.io/jobset/pkg/constants"
 	schedulerpluginsv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
+	volcanov1beta1 "volcano.sh/apis/pkg/apis/scheduling/v1beta1"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
@@ -79,6 +83,9 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 
 		ginkgo.AfterEach(func() {
 			gomega.Expect(k8sClient.DeleteAllOf(ctx, &trainer.TrainJob{}, client.InNamespace(ns.Name))).Should(gomega.Succeed())
+			// ClusterTrainingRuntimes are cluster-scoped, so they must be cleaned up explicitly
+			// to avoid leaking between tests.
+			gomega.Expect(k8sClient.DeleteAllOf(ctx, &trainer.ClusterTrainingRuntime{})).Should(gomega.Succeed())
 		})
 
 		ginkgo.BeforeEach(func() {
@@ -176,6 +183,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 								}...,
 							).
 							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 					pg := &schedulerpluginsv1alpha1.PodGroup{}
@@ -294,6 +302,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 							).
 							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							NodeSelector(constants.Node, updatedSelector).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 					pg := &schedulerpluginsv1alpha1.PodGroup{}
@@ -387,6 +396,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 							Container(constants.ModelInitializer, constants.ModelInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
 							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							TerminationGracePeriodSeconds(constants.Node, gracePeriod).
+							TrainJobStatus(constants.Node, ns.Name, graceJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -473,6 +483,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 									},
 								}...,
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -1042,8 +1053,295 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 									},
 								}...,
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+		})
+
+		ginkgo.Context("Integration tests for Dynamic Resource Allocation", func() {
+			// torchRuntimeSpec returns the Torch runtime spec used by the DRA tests: the node
+			// container only requests CPU and memory.
+			torchRuntimeSpec := func() *testingutil.TrainingRuntimeSpecWrapper {
+				return testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").Spec).
+					WithMLPolicy(
+						testingutil.MakeMLPolicyWrapper().
+							WithNumNodes(100).
+							WithMLPolicySource(*testingutil.MakeMLPolicySourceWrapper().
+								TorchPolicy().
+								Obj(),
+							).
+							Obj(),
+					).
+					Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests)
+			}
+			// draPatch returns a runtimePatch that adds Pod-level claims and a container claim to
+			// the given replicated job and container.
+			draPatch := func(rJob, container string, podClaims []corev1.PodResourceClaim, containerClaims []corev1.ResourceClaim) trainer.RuntimePatch {
+				return trainer.RuntimePatch{
+					Manager: "acme.io/manager",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: rJob,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													ResourceClaims: podClaims,
+													Containers: []trainer.ContainerPatch{{
+														Name:      container,
+														Resources: &corev1.ResourceRequirements{Claims: containerClaims},
+													}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}
+			}
+			// newTrainJob returns a TrainJob with the given resourceClaimsPerNode and runtimePatches.
+			newTrainJob := func(claims []trainer.TrainerResourceClaim, patches ...trainer.RuntimePatch) *trainer.TrainJob {
+				return testingutil.MakeTrainJobWrapper(ns.Name, "alpha").
+					RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "alpha").
+					Trainer(
+						testingutil.MakeTrainJobTrainerWrapper().
+							Container("test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							ResourceClaimsPerNode(claims...).
+							Obj()).
+					RuntimePatches(patches).
+					Obj()
+			}
+			// baseJobSet returns the JobSet expected for newTrainJob before any DRA claims are applied.
+			// PET_NPROC_PER_NODE falls back to the CPU count since no GPU resource is requested.
+			baseJobSet := func() *testingutil.JobSetWrapper {
+				return testingutil.MakeJobSetWrapper(ns.Name, trainJobKey.Name).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), trainJobKey.Name, string(trainJob.UID)).
+					Suspend(false).
+					Replicas(1, constants.Node, constants.DatasetInitializer, constants.ModelInitializer).
+					Parallelism(1, constants.DatasetInitializer, constants.ModelInitializer).
+					Completions(1, constants.DatasetInitializer, constants.ModelInitializer).
+					NumNodes(100).
+					Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+					ContainerTrainerPorts([]corev1.ContainerPort{{ContainerPort: constants.ContainerTrainerPort, Protocol: "TCP"}}).
+					Env(constants.Node, constants.Node,
+						[]corev1.EnvVar{
+							{
+								Name:  constants.TorchEnvNumNodes,
+								Value: "100",
+							},
+							{
+								Name:  constants.TorchEnvNumProcPerNode,
+								Value: "1",
+							},
+							{
+								Name: constants.TorchEnvNodeRank,
+								ValueFrom: &corev1.EnvVarSource{
+									FieldRef: &corev1.ObjectFieldSelector{
+										FieldPath: constants.JobCompletionIndexFieldPath,
+									},
+								},
+							},
+							{
+								Name:  constants.TorchEnvMasterAddr,
+								Value: fmt.Sprintf("alpha-%s-0-0.alpha", constants.Node),
+							},
+							{
+								Name:  constants.TorchEnvMasterPort,
+								Value: fmt.Sprintf("%d", constants.ContainerTrainerPort),
+							},
+						}...,
+					).
+					TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name)
+			}
+			gpuTemplateA := corev1.PodResourceClaim{Name: "gpu", ResourceClaimTemplateName: ptr.To("template-a")}
+			gpuTemplateB := corev1.PodResourceClaim{Name: "gpu", ResourceClaimTemplateName: ptr.To("template-b")}
+			nicTemplate := corev1.PodResourceClaim{Name: "nic", ResourceClaimTemplateName: ptr.To("nic-template")}
+			dataTemplate := corev1.PodResourceClaim{Name: "data", ResourceClaimTemplateName: ptr.To("data-template")}
+			gpuClaim := corev1.ResourceClaim{Name: "gpu"}
+			nicClaim := corev1.ResourceClaim{Name: "nic"}
+			dataClaim := corev1.ResourceClaim{Name: "data"}
+			gpuPerNodeB := []trainer.TrainerResourceClaim{{Name: "gpu", ResourceClaimTemplateName: "template-b"}}
+			gpuPerNodeA := []trainer.TrainerResourceClaim{{Name: "gpu", ResourceClaimTemplateName: "template-a"}}
+
+			ginkgo.DescribeTable("Merging DRA claims into the JobSet",
+				func(runtimeSpec func() *testingutil.TrainingRuntimeSpecWrapper, job func() *trainer.TrainJob, want func(*testingutil.JobSetWrapper) *testingutil.JobSetWrapper) {
+					ginkgo.By("Creating Torch TrainingRuntime and TrainJob")
+					trainingRuntime = testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").
+						RuntimeSpec(runtimeSpec().Obj()).
+						Obj()
+					gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+					gomega.Eventually(func(g gomega.Gomega) {
+						g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+					trainJob = job()
+					trainJobKey = client.ObjectKeyFromObject(trainJob)
+					gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+					ginkgo.By("Checking the claims on the JobSet")
+					gomega.Eventually(func(g gomega.Gomega) {
+						jobSet := &jobsetv1alpha2.JobSet{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+						g.Expect(jobSet).Should(gomega.BeComparableTo(want(baseJobSet()).Obj(), util.IgnoreObjectMetadata))
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				},
+				ginkgo.Entry("empty resourceClaimsPerNode adds no DRA fields",
+					torchRuntimeSpec,
+					func() *trainer.TrainJob { return newTrainJob(nil) },
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper { return j },
+				),
+				ginkgo.Entry("resourceClaimsPerNode adds the claim to the node Pod and node container only",
+					torchRuntimeSpec,
+					func() *trainer.TrainJob { return newTrainJob(gpuPerNodeA) },
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, gpuTemplateA).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim)
+					},
+				),
+				ginkgo.Entry("runtimePatches add a claim to the patched job and container",
+					torchRuntimeSpec,
+					func() *trainer.TrainJob {
+						return newTrainJob(nil, draPatch(constants.Node, constants.Node, []corev1.PodResourceClaim{nicTemplate}, []corev1.ResourceClaim{nicClaim}))
+					},
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, nicTemplate).
+							ContainerResourceClaims(constants.Node, constants.Node, nicClaim)
+					},
+				),
+				ginkgo.Entry("runtime template claims reach the JobSet",
+					func() *testingutil.TrainingRuntimeSpecWrapper {
+						return torchRuntimeSpec().
+							PodResourceClaims(constants.Node, gpuTemplateA).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim)
+					},
+					func() *trainer.TrainJob { return newTrainJob(nil) },
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, gpuTemplateA).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim)
+					},
+				),
+				ginkgo.Entry("resourceClaimsPerNode and runtimePatches with distinct claims are merged",
+					torchRuntimeSpec,
+					func() *trainer.TrainJob {
+						return newTrainJob(gpuPerNodeA, draPatch(constants.Node, constants.Node, []corev1.PodResourceClaim{nicTemplate}, []corev1.ResourceClaim{nicClaim}))
+					},
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, nicTemplate, gpuTemplateA).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim, nicClaim)
+					},
+				),
+				ginkgo.Entry("resourceClaimsPerNode and runtimePatches on different jobs are merged",
+					torchRuntimeSpec,
+					func() *trainer.TrainJob {
+						return newTrainJob(gpuPerNodeA, draPatch(constants.DatasetInitializer, constants.DatasetInitializer, []corev1.PodResourceClaim{dataTemplate}, []corev1.ResourceClaim{dataClaim}))
+					},
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, gpuTemplateA).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim).
+							PodResourceClaims(constants.DatasetInitializer, dataTemplate).
+							ContainerResourceClaims(constants.DatasetInitializer, constants.DatasetInitializer, dataClaim)
+					},
+				),
+				ginkgo.Entry("runtimePatches container claim consumes a runtime template Pod claim",
+					func() *testingutil.TrainingRuntimeSpecWrapper {
+						return torchRuntimeSpec().PodResourceClaims(constants.Node, gpuTemplateA)
+					},
+					func() *trainer.TrainJob {
+						return newTrainJob(nil, draPatch(constants.Node, constants.Node, nil, []corev1.ResourceClaim{gpuClaim}))
+					},
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, gpuTemplateA).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim)
+					},
+				),
+				ginkgo.Entry("resourceClaimsPerNode and runtimePatches define the same claim: resourceClaimsPerNode wins",
+					torchRuntimeSpec,
+					func() *trainer.TrainJob {
+						return newTrainJob(gpuPerNodeB, draPatch(constants.Node, constants.Node, []corev1.PodResourceClaim{gpuTemplateA}, []corev1.ResourceClaim{gpuClaim}))
+					},
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, gpuTemplateB).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim)
+					},
+				),
+				ginkgo.Entry("runtime template and resourceClaimsPerNode define the same claim: resourceClaimsPerNode wins",
+					func() *testingutil.TrainingRuntimeSpecWrapper {
+						return torchRuntimeSpec().
+							PodResourceClaims(constants.Node, gpuTemplateA).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim)
+					},
+					func() *trainer.TrainJob { return newTrainJob(gpuPerNodeB) },
+					func(j *testingutil.JobSetWrapper) *testingutil.JobSetWrapper {
+						return j.PodResourceClaims(constants.Node, gpuTemplateB).
+							ContainerResourceClaims(constants.Node, constants.Node, gpuClaim)
+					},
+				),
+			)
+
+			ginkgo.It("Should wire resourceClaimsPerNode into both launcher and node Pods when the MPI launcher runs as a node", func() {
+				ginkgo.By("Creating OpenMPI TrainingRuntime with runLauncherAsNode and TrainJob")
+				spec := testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").Spec).
+					LauncherReplica().
+					Replicas(1, constants.Launcher).
+					WithMLPolicy(
+						testingutil.MakeMLPolicyWrapper().
+							WithNumNodes(1).
+							WithMLPolicySource(*testingutil.MakeMLPolicySourceWrapper().
+								MPIPolicy(ptr.To[int32](8), trainer.MPIImplementationOpenMPI, ptr.To("/root/.ssh"), ptr.To(true)).
+								Obj(),
+							).
+							Obj(),
+					).
+					Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+					Obj()
+				// With runLauncherAsNode the launcher carries the trainer ancestor label, as in the
+				// deepspeed and mlx runtimes, and the node job is matched by name.
+				for i := range spec.Template.Spec.ReplicatedJobs {
+					rJob := &spec.Template.Spec.ReplicatedJobs[i]
+					switch rJob.Name {
+					case constants.Launcher:
+						rJob.Template.Labels = map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer}
+					case constants.Node:
+						delete(rJob.Template.Labels, constants.LabelTrainJobAncestor)
+					}
+				}
+				trainingRuntime = testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").RuntimeSpec(spec).Obj()
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				trainJob = testingutil.MakeTrainJobWrapper(ns.Name, "alpha").
+					RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "alpha").
+					Trainer(
+						testingutil.MakeTrainJobTrainerWrapper().
+							NumNodes(2).
+							NumProcPerNode(8).
+							Container("test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							ResourceClaimsPerNode(gpuPerNodeA...).
+							Obj()).
+					Obj()
+				trainJobKey = client.ObjectKeyFromObject(trainJob)
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that both the launcher and node Pods request the claim and their training containers consume it")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					for _, rJobName := range []string{constants.Launcher, constants.Node} {
+						idx := slices.IndexFunc(jobSet.Spec.ReplicatedJobs, func(rJob jobsetv1alpha2.ReplicatedJob) bool { return rJob.Name == rJobName })
+						g.Expect(idx).ShouldNot(gomega.Equal(-1), "replicatedJob %s", rJobName)
+						podSpec := jobSet.Spec.ReplicatedJobs[idx].Template.Spec.Template.Spec
+						g.Expect(podSpec.ResourceClaims).Should(gomega.BeComparableTo([]corev1.PodResourceClaim{gpuTemplateA}), "pod resourceClaims of %s", rJobName)
+						cIdx := slices.IndexFunc(podSpec.Containers, func(c corev1.Container) bool { return c.Name == constants.Node })
+						g.Expect(cIdx).ShouldNot(gomega.Equal(-1), "node container of %s", rJobName)
+						g.Expect(podSpec.Containers[cIdx].Resources.Claims).Should(gomega.BeComparableTo([]corev1.ResourceClaim{gpuClaim}), "container claims of %s", rJobName)
+						g.Expect(podSpec.Containers[cIdx].Image).Should(gomega.Equal("test:trainjob"))
+					}
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 			})
 		})
@@ -1095,7 +1393,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 									).
 									Obj(),
 							).
-							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							Container(constants.Node, constants.Node, "test:runtime", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							Obj()).
 					Obj()
 				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
@@ -1125,6 +1423,8 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 							Completions(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Launcher).
 							NumNodes(2).
 							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							// The MPI plugin sets the TrainJob image on the launcher and the nodes.
+							Container(constants.Launcher, constants.Node, "test:trainjob", []string{"mpirun"}, []string{"echo.sh"}, nil).
 							Volumes(constants.Launcher,
 								corev1.Volume{
 									Name: constants.MPISSHAuthVolumeName,
@@ -1220,7 +1520,24 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 									Name:  constants.OpenMPIEnvKeyRSHArgs,
 									Value: constants.OpenMPIEnvDefaultValueRSHArgs,
 								},
+								corev1.EnvVar{
+									Name:  constants.PRTEEnvHostFileLocation,
+									Value: fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName),
+								},
+								corev1.EnvVar{
+									Name:  constants.PRTEEnvKeepFQDNHostNames,
+									Value: "false",
+								},
+								corev1.EnvVar{
+									Name:  constants.PRTEEnvDefaultSlots,
+									Value: "8",
+								},
+								corev1.EnvVar{
+									Name:  constants.PRTEEnvKeySSHArgs,
+									Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+								},
 							).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Env(constants.Node, constants.Node,
 								corev1.EnvVar{
 									Name:  "TRAIN_JOB",
@@ -1690,7 +2007,7 @@ alpha-node-0-1.alpha slots=8
 									).
 									Obj(),
 							).
-							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							Container(constants.Node, constants.Node, "test:runtime", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							Obj()).
 					Obj()
 				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
@@ -1731,6 +2048,7 @@ alpha-node-0-1.alpha slots=8
 								},
 							).
 							ContainerTrainerPorts([]corev1.ContainerPort{{Protocol: corev1.ProtocolTCP, ContainerPort: constants.ContainerTrainerPort}}).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -2013,7 +2331,7 @@ alpha-node-0-1.alpha slots=8
 									).
 									Obj(),
 							).
-							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							Container(constants.Node, constants.Node, "test:runtime", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							Obj()).
 					Obj()
 				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
@@ -2058,6 +2376,7 @@ alpha-node-0-1.alpha slots=8
 								},
 							).
 							ContainerTrainerPorts([]corev1.ContainerPort{{Protocol: corev1.ProtocolTCP, ContainerPort: constants.ContainerTrainerPort}}).
+							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
 							Obj(),
 						util.IgnoreObjectMetadata))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
@@ -2356,7 +2675,7 @@ alpha-node-0-1.alpha slots=8
 									).
 									Obj(),
 							).
-							Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							Container(constants.Node, constants.Node, "test:runtime", []string{"trainjob"}, []string{"trainjob"}, resRequests).
 							Obj(),
 					).
 					Obj()
@@ -2767,7 +3086,750 @@ alpha-node-0-1.alpha slots=8
 					g.Expect(cm.Data).Should(gomega.HaveKey("runtime"))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 			})
+
+			ginkgo.It("Should validate an updated TrainJob against the snapshot and not the current TrainingRuntime", func() {
+				ginkgo.By("Creating the TrainingRuntime and a suspended TrainJob with a dataset initializer")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Waiting for the runtime snapshot to be created")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{
+						Name:      trainJob.Name + "-runtime-snapshot",
+						Namespace: trainJob.Namespace,
+					}, &corev1.ConfigMap{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Removing the dataset initializer volumeMount to make the live runtime invalid for this TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotRuntime := &trainer.TrainingRuntime{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), gotRuntime)).Should(gomega.Succeed())
+					for i := range gotRuntime.Spec.Template.Spec.ReplicatedJobs {
+						rJob := &gotRuntime.Spec.Template.Spec.ReplicatedJobs[i]
+						if rJob.Name != constants.DatasetInitializer {
+							continue
+						}
+						containers := rJob.Template.Spec.Template.Spec.Containers
+						for j := range containers {
+							if containers[j].Name == constants.DatasetInitializer {
+								containers[j].VolumeMounts = nil
+							}
+						}
+					}
+					g.Expect(k8sClient.Update(ctx, gotRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Resuming the TrainJob should succeed using the runtime snapshot")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					gotTrainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Verifying the JobSet is resumed")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(*jobSet.Spec.Suspend).Should(gomega.BeFalse())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+
+			ginkgo.It("Should validate an updated TrainJob against the snapshot and not the current ClusterTrainingRuntime", func() {
+				ginkgo.By("Creating the ClusterTrainingRuntime and a suspended TrainJob with a dataset initializer")
+				clusterTrainingRuntime := testingutil.MakeClusterTrainingRuntimeWrapper(trainJob.Spec.RuntimeRef.Name).Obj()
+				gomega.Expect(k8sClient.Create(ctx, clusterTrainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(clusterTrainingRuntime), clusterTrainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				trainJob.Spec.RuntimeRef.Kind = ptr.To(trainer.ClusterTrainingRuntimeKind)
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Waiting for the runtime snapshot to be created")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{
+						Name:      trainJob.Name + "-runtime-snapshot",
+						Namespace: trainJob.Namespace,
+					}, &corev1.ConfigMap{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Removing the dataset initializer volumeMount to make the live runtime invalid for this TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotRuntime := &trainer.ClusterTrainingRuntime{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(clusterTrainingRuntime), gotRuntime)).Should(gomega.Succeed())
+					for i := range gotRuntime.Spec.Template.Spec.ReplicatedJobs {
+						rJob := &gotRuntime.Spec.Template.Spec.ReplicatedJobs[i]
+						if rJob.Name != constants.DatasetInitializer {
+							continue
+						}
+						containers := rJob.Template.Spec.Template.Spec.Containers
+						for j := range containers {
+							if containers[j].Name == constants.DatasetInitializer {
+								containers[j].VolumeMounts = nil
+							}
+						}
+					}
+					g.Expect(k8sClient.Update(ctx, gotRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Resuming the TrainJob should succeed using the runtime snapshot")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					gotTrainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Verifying the JobSet is resumed")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(*jobSet.Spec.Suspend).Should(gomega.BeFalse())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+
+			ginkgo.It("Should validate an updated TrainJob against the snapshot after the TrainingRuntime is deleted", func() {
+				ginkgo.By("Creating the TrainingRuntime and a suspended TrainJob with a dataset initializer")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Waiting for the runtime snapshot to be created")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{
+						Name:      trainJob.Name + "-runtime-snapshot",
+						Namespace: trainJob.Namespace,
+					}, &corev1.ConfigMap{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Deleting the referenced TrainingRuntime")
+				gomega.Expect(k8sClient.Delete(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), &trainer.TrainingRuntime{})).Should(testingutil.BeNotFoundError())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Resuming the TrainJob should succeed using the runtime snapshot")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					gotTrainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Verifying the JobSet is resumed")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(*jobSet.Spec.Suspend).Should(gomega.BeFalse())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+
+			ginkgo.It("Should validate an updated TrainJob against the snapshot after the ClusterTrainingRuntime is deleted", func() {
+				ginkgo.By("Creating the ClusterTrainingRuntime and a suspended TrainJob with a dataset initializer")
+				clusterTrainingRuntime := testingutil.MakeClusterTrainingRuntimeWrapper(trainJob.Spec.RuntimeRef.Name).Obj()
+				gomega.Expect(k8sClient.Create(ctx, clusterTrainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(clusterTrainingRuntime), clusterTrainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				trainJob.Spec.RuntimeRef.Kind = ptr.To(trainer.ClusterTrainingRuntimeKind)
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Waiting for the runtime snapshot to be created")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{
+						Name:      trainJob.Name + "-runtime-snapshot",
+						Namespace: trainJob.Namespace,
+					}, &corev1.ConfigMap{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Deleting the referenced ClusterTrainingRuntime")
+				gomega.Expect(k8sClient.Delete(ctx, clusterTrainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(clusterTrainingRuntime), &trainer.ClusterTrainingRuntime{})).Should(testingutil.BeNotFoundError())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Resuming the TrainJob should succeed using the runtime snapshot")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					gotTrainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Verifying the JobSet is resumed")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(*jobSet.Spec.Suspend).Should(gomega.BeFalse())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
 		})
 
+		ginkgo.Context("Integration tests for the Volcano PodGroupPolicy", func() {
+			ginkgo.BeforeEach(func() {
+				trainJob = testingutil.MakeTrainJobWrapper(ns.Name, "alpha").
+					RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "alpha").
+					Trainer(
+						testingutil.MakeTrainJobTrainerWrapper().
+							Container("test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							Obj()).
+					Obj()
+				trainJobKey = client.ObjectKeyFromObject(trainJob)
+
+				trainingRuntime = testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").
+					RuntimeSpec(
+						testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").Spec).
+							PodGroupPolicyVolcano(&trainer.VolcanoPodGroupPolicySource{}).
+							Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+							Obj()).
+					Obj()
+			})
+
+			ginkgo.It("Should delete the PodGroup when the TrainJob is suspended, and recreate it on resume", func() {
+				ginkgo.By("Creating TrainingRuntime and TrainJob")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Checking if JobSet and PodGroup are created")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &jobsetv1alpha2.JobSet{})).Should(gomega.Succeed())
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Suspending the TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					gotTrainJob.Spec.Suspend = ptr.To(true)
+					g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the PodGroup is deleted and does not come back while suspended")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(testingutil.BeNotFoundError())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Consistently(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(testingutil.BeNotFoundError())
+				}, util.ConsistentDuration, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Resuming the TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					gotTrainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the PodGroup is recreated")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+
+			ginkgo.It("Should delete the PodGroup when the TrainJob reaches the Complete condition", func() {
+				ginkgo.By("Creating TrainingRuntime and TrainJob")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Checking if JobSet and PodGroup are created")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &jobsetv1alpha2.JobSet{})).Should(gomega.Succeed())
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Updating the JobSet conditions to successful completion")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					meta.SetStatusCondition(&jobSet.Status.Conditions, metav1.Condition{
+						Type:    string(jobsetv1alpha2.JobSetCompleted),
+						Reason:  jobsetconsts.AllJobsCompletedReason,
+						Message: jobsetconsts.AllJobsCompletedMessage,
+						Status:  metav1.ConditionTrue,
+					})
+					g.Expect(k8sClient.Status().Update(ctx, jobSet)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the TrainJob has the Complete condition and the PodGroup is deleted")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					g.Expect(meta.IsStatusConditionTrue(gotTrainJob.Status.Conditions, trainer.TrainJobComplete)).Should(gomega.BeTrue())
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(testingutil.BeNotFoundError())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+
+			ginkgo.It("Should delete the PodGroup when the TrainJob reaches the Failed condition", func() {
+				ginkgo.By("Creating TrainingRuntime and TrainJob")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Checking if JobSet and PodGroup are created")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &jobsetv1alpha2.JobSet{})).Should(gomega.Succeed())
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Updating the JobSet conditions to failed")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					meta.SetStatusCondition(&jobSet.Status.Conditions, metav1.Condition{
+						Type:    string(jobsetv1alpha2.JobSetFailed),
+						Reason:  jobsetconsts.FailedJobsReason,
+						Message: jobsetconsts.FailedJobsMessage,
+						Status:  metav1.ConditionTrue,
+					})
+					g.Expect(k8sClient.Status().Update(ctx, jobSet)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the TrainJob has the Failed condition and the PodGroup is deleted")
+				gomega.Eventually(func(g gomega.Gomega) {
+					gotTrainJob := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+					g.Expect(meta.IsStatusConditionTrue(gotTrainJob.Status.Conditions, trainer.TrainJobFailed)).Should(gomega.BeTrue())
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &volcanov1beta1.PodGroup{})).Should(testingutil.BeNotFoundError())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+		})
+
+		ginkgo.Context("Integration tests for the Workload-Aware Scheduling", func() {
+			// getSchedulingObjects returns the Workloads and PodGroups controlled by the TrainJob.
+			getSchedulingObjects := func(g gomega.Gomega) ([]schedulingv1beta1.Workload, []schedulingv1beta1.PodGroup) {
+				gotTrainJob := &trainer.TrainJob{}
+				g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+				var workloadList schedulingv1beta1.WorkloadList
+				g.Expect(k8sClient.List(ctx, &workloadList, client.InNamespace(ns.Name))).Should(gomega.Succeed())
+				var podGroupList schedulingv1beta1.PodGroupList
+				g.Expect(k8sClient.List(ctx, &podGroupList, client.InNamespace(ns.Name))).Should(gomega.Succeed())
+				var workloads []schedulingv1beta1.Workload
+				for _, workload := range workloadList.Items {
+					if metav1.IsControlledBy(&workload, gotTrainJob) {
+						workloads = append(workloads, workload)
+					}
+				}
+				var podGroups []schedulingv1beta1.PodGroup
+				for _, podGroup := range podGroupList.Items {
+					if metav1.IsControlledBy(&podGroup, gotTrainJob) {
+						podGroups = append(podGroups, podGroup)
+					}
+				}
+				return workloads, podGroups
+			}
+			// expectSchedulingObjectsDeleted checks that the controller deleted the Workloads and
+			// PodGroups of the TrainJob. envtest runs no kube-controller-manager to remove the
+			// scheduling.k8s.io/podgroup-protection finalizer, so the test removes it after the
+			// controller has requested the PodGroup deletion.
+			expectSchedulingObjectsDeleted := func(g gomega.Gomega) {
+				workloads, podGroups := getSchedulingObjects(g)
+				g.Expect(workloads).Should(gomega.BeEmpty())
+				for i := range podGroups {
+					g.Expect(podGroups[i].DeletionTimestamp).ShouldNot(gomega.BeNil())
+					if len(podGroups[i].Finalizers) > 0 {
+						podGroups[i].Finalizers = nil
+						g.Expect(k8sClient.Update(ctx, &podGroups[i])).Should(gomega.Succeed())
+					}
+				}
+				g.Expect(podGroups).Should(gomega.BeEmpty())
+			}
+
+			// getReplicatedJobPodGroups returns the TrainJob JobSet and the PodGroup that each of its
+			// ReplicatedJobs is assigned to through the Pod schedulingGroup.
+			getReplicatedJobPodGroups := func(g gomega.Gomega) (*jobsetv1alpha2.JobSet, map[string]schedulingv1beta1.PodGroup) {
+				jobSet := &jobsetv1alpha2.JobSet{}
+				g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+				_, podGroups := getSchedulingObjects(g)
+				podGroupsByName := make(map[string]schedulingv1beta1.PodGroup, len(podGroups))
+				for _, podGroup := range podGroups {
+					podGroupsByName[podGroup.Name] = podGroup
+				}
+				rJobPodGroups := make(map[string]schedulingv1beta1.PodGroup, len(jobSet.Spec.ReplicatedJobs))
+				for _, rJob := range jobSet.Spec.ReplicatedJobs {
+					schedulingGroup := rJob.Template.Spec.Template.Spec.SchedulingGroup
+					g.Expect(schedulingGroup).ShouldNot(gomega.BeNil(), "ReplicatedJob %s", rJob.Name)
+					podGroup, ok := podGroupsByName[ptr.Deref(schedulingGroup.PodGroupName, "")]
+					g.Expect(ok).Should(gomega.BeTrue(), "PodGroup of ReplicatedJob %s", rJob.Name)
+					rJobPodGroups[rJob.Name] = podGroup
+				}
+				return jobSet, rJobPodGroups
+			}
+			// replicatedJobPodCount returns the number of Pods of a single Job of the ReplicatedJob.
+			replicatedJobPodCount := func(jobSet *jobsetv1alpha2.JobSet, rJobName string) int32 {
+				for _, rJob := range jobSet.Spec.ReplicatedJobs {
+					if rJob.Name == rJobName {
+						return ptr.Deref(rJob.Template.Spec.Parallelism, 1)
+					}
+				}
+				return 0
+			}
+			// createTrainingRuntimeAndTrainJob creates the TrainingRuntime of the context and the TrainJob.
+			createTrainingRuntimeAndTrainJob := func() {
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+			}
+
+			ginkgo.BeforeEach(func() {
+				trainJob = testingutil.MakeTrainJobWrapper(ns.Name, "alpha").
+					RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "alpha").
+					Trainer(
+						testingutil.MakeTrainJobTrainerWrapper().
+							NumNodes(2).
+							Container("test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							Obj()).
+					Obj()
+				trainJobKey = client.ObjectKeyFromObject(trainJob)
+			})
+
+			ginkgo.Context("TrainJob-level (Level 1) scheduling", func() {
+				ginkgo.BeforeEach(func() {
+					trainingRuntime = testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").
+						RuntimeSpec(
+							testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").Spec).
+								Scheduling(&trainer.TrainingRuntimeScheduling{}).
+								Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+								Obj()).
+						Obj()
+				})
+
+				ginkgo.It("Should create the Workload and the PodGroup (Level 1), and assign the TrainJob Pods to the PodGroup", func() {
+					ginkgo.By("Creating TrainingRuntime and TrainJob")
+					createTrainingRuntimeAndTrainJob()
+
+					ginkgo.By("Checking that the TrainJob-level Workload and PodGroup are created")
+					gomega.Eventually(func(g gomega.Gomega) {
+						jobSet := &jobsetv1alpha2.JobSet{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+						// The TrainJob-level gang covers every Pod of the TrainJob.
+						var wantMinCount int32
+						for _, rJob := range jobSet.Spec.ReplicatedJobs {
+							wantMinCount += rJob.Replicas * ptr.Deref(rJob.Template.Spec.Parallelism, 1)
+						}
+
+						workloads, podGroups := getSchedulingObjects(g)
+						g.Expect(workloads).Should(gomega.HaveLen(1))
+						g.Expect(workloads[0].Spec.PodGroupTemplates).Should(gomega.HaveLen(1))
+						template := workloads[0].Spec.PodGroupTemplates[0]
+						g.Expect(template.SchedulingPolicy.Gang).ShouldNot(gomega.BeNil())
+						g.Expect(template.SchedulingPolicy.Gang.MinCount).Should(gomega.Equal(wantMinCount))
+
+						g.Expect(podGroups).Should(gomega.HaveLen(1))
+						podGroup := podGroups[0]
+						g.Expect(podGroup.Spec.WorkloadRef).ShouldNot(gomega.BeNil())
+						g.Expect(podGroup.Spec.WorkloadRef.WorkloadName).Should(gomega.Equal(workloads[0].Name))
+						g.Expect(podGroup.Spec.WorkloadRef.TemplateName).Should(gomega.Equal(template.Name))
+						g.Expect(podGroup.Spec.SchedulingPolicy.Gang).ShouldNot(gomega.BeNil())
+						g.Expect(podGroup.Spec.SchedulingPolicy.Gang.MinCount).Should(gomega.Equal(wantMinCount))
+
+						// Every Pod of the TrainJob is assigned to the TrainJob-level PodGroup.
+						for _, rJob := range jobSet.Spec.ReplicatedJobs {
+							schedulingGroup := rJob.Template.Spec.Template.Spec.SchedulingGroup
+							g.Expect(schedulingGroup).ShouldNot(gomega.BeNil(), "ReplicatedJob %s", rJob.Name)
+							g.Expect(schedulingGroup.PodGroupName).Should(gomega.Equal(ptr.To(podGroup.Name)), "ReplicatedJob %s", rJob.Name)
+						}
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				})
+
+				ginkgo.It("Should delete the Workload and the PodGroup when the TrainJob is suspended, and recreate them on resume", func() {
+					ginkgo.By("Creating TrainingRuntime and TrainJob")
+					createTrainingRuntimeAndTrainJob()
+
+					ginkgo.By("Checking that the Workload and the PodGroup are created")
+					gomega.Eventually(func(g gomega.Gomega) {
+						workloads, podGroups := getSchedulingObjects(g)
+						g.Expect(workloads).Should(gomega.HaveLen(1))
+						g.Expect(podGroups).Should(gomega.HaveLen(1))
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Suspending the TrainJob")
+					gomega.Eventually(func(g gomega.Gomega) {
+						gotTrainJob := &trainer.TrainJob{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+						gotTrainJob.Spec.Suspend = ptr.To(true)
+						g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Checking that the Workload and the PodGroup are deleted and do not come back while suspended")
+					gomega.Eventually(expectSchedulingObjectsDeleted, util.Timeout, util.Interval).Should(gomega.Succeed())
+					gomega.Consistently(func(g gomega.Gomega) {
+						workloads, podGroups := getSchedulingObjects(g)
+						g.Expect(workloads).Should(gomega.BeEmpty())
+						g.Expect(podGroups).Should(gomega.BeEmpty())
+					}, util.ConsistentDuration, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Resuming the TrainJob")
+					gomega.Eventually(func(g gomega.Gomega) {
+						gotTrainJob := &trainer.TrainJob{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+						gotTrainJob.Spec.Suspend = ptr.To(false)
+						g.Expect(k8sClient.Update(ctx, gotTrainJob)).Should(gomega.Succeed())
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Checking that the Workload and the PodGroup are recreated")
+					gomega.Eventually(func(g gomega.Gomega) {
+						workloads, podGroups := getSchedulingObjects(g)
+						g.Expect(workloads).Should(gomega.HaveLen(1))
+						g.Expect(podGroups).Should(gomega.HaveLen(1))
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				})
+
+				ginkgo.It("Should delete the Workload and the PodGroup when the TrainJob reaches the Complete condition", func() {
+					ginkgo.By("Creating TrainingRuntime and TrainJob")
+					createTrainingRuntimeAndTrainJob()
+
+					ginkgo.By("Checking that the Workload and the PodGroup are created")
+					gomega.Eventually(func(g gomega.Gomega) {
+						workloads, podGroups := getSchedulingObjects(g)
+						g.Expect(workloads).Should(gomega.HaveLen(1))
+						g.Expect(podGroups).Should(gomega.HaveLen(1))
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Updating the JobSet conditions to successful completion")
+					gomega.Eventually(func(g gomega.Gomega) {
+						jobSet := &jobsetv1alpha2.JobSet{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+						meta.SetStatusCondition(&jobSet.Status.Conditions, metav1.Condition{
+							Type:    string(jobsetv1alpha2.JobSetCompleted),
+							Reason:  jobsetconsts.AllJobsCompletedReason,
+							Message: jobsetconsts.AllJobsCompletedMessage,
+							Status:  metav1.ConditionTrue,
+						})
+						g.Expect(k8sClient.Status().Update(ctx, jobSet)).Should(gomega.Succeed())
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Checking that the TrainJob has the Complete condition and the Workload and the PodGroup are deleted")
+					gomega.Eventually(func(g gomega.Gomega) {
+						gotTrainJob := &trainer.TrainJob{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+						g.Expect(meta.IsStatusConditionTrue(gotTrainJob.Status.Conditions, trainer.TrainJobComplete)).Should(gomega.BeTrue())
+						expectSchedulingObjectsDeleted(g)
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				})
+
+				ginkgo.It("Should delete the Workload and the PodGroup when the TrainJob reaches the Failed condition", func() {
+					ginkgo.By("Creating TrainingRuntime and TrainJob")
+					createTrainingRuntimeAndTrainJob()
+
+					ginkgo.By("Checking that the Workload and the PodGroup are created")
+					gomega.Eventually(func(g gomega.Gomega) {
+						workloads, podGroups := getSchedulingObjects(g)
+						g.Expect(workloads).Should(gomega.HaveLen(1))
+						g.Expect(podGroups).Should(gomega.HaveLen(1))
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Updating the JobSet conditions to failed")
+					gomega.Eventually(func(g gomega.Gomega) {
+						jobSet := &jobsetv1alpha2.JobSet{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+						meta.SetStatusCondition(&jobSet.Status.Conditions, metav1.Condition{
+							Type:    string(jobsetv1alpha2.JobSetFailed),
+							Reason:  jobsetconsts.FailedJobsReason,
+							Message: jobsetconsts.FailedJobsMessage,
+							Status:  metav1.ConditionTrue,
+						})
+						g.Expect(k8sClient.Status().Update(ctx, jobSet)).Should(gomega.Succeed())
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+					ginkgo.By("Checking that the TrainJob has the Failed condition and the Workload and the PodGroup are deleted")
+					gomega.Eventually(func(g gomega.Gomega) {
+						gotTrainJob := &trainer.TrainJob{}
+						g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+						g.Expect(meta.IsStatusConditionTrue(gotTrainJob.Status.Conditions, trainer.TrainJobFailed)).Should(gomega.BeTrue())
+						expectSchedulingObjectsDeleted(g)
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				})
+			})
+
+			ginkgo.Context("ReplicatedJob-level (Level 2) scheduling", func() {
+				ginkgo.Context("Runtime with the MPI launcher depending on the nodes", func() {
+					ginkgo.BeforeEach(func() {
+						trainingRuntime = testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").
+							RuntimeSpec(
+								testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").Spec).
+									LauncherReplica().
+									DependsOn(constants.Launcher, jobsetv1alpha2.DependsOn{Name: constants.Node, Status: jobsetv1alpha2.DependencyReady}).
+									WithMLPolicy(
+										testingutil.MakeMLPolicyWrapper().
+											WithNumNodes(1).
+											WithMLPolicySource(*testingutil.MakeMLPolicySourceWrapper().
+												MPIPolicy(ptr.To[int32](8), trainer.MPIImplementationOpenMPI, ptr.To("/root/.ssh"), ptr.To(false)).
+												Obj(),
+											).
+											Obj(),
+									).
+									Scheduling(&trainer.TrainingRuntimeScheduling{
+										ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+											{
+												TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer},
+												SchedulingPolicy: &schedulingv1alpha3.WorkloadCompositePodGroupSchedulingPolicy{
+													Basic: &schedulingv1alpha3.WorkloadCompositePodGroupBasicSchedulingPolicy{},
+												},
+											},
+											{
+												TargetReplicatedJobs: []string{constants.Launcher, constants.Node},
+												SchedulingPolicy: &schedulingv1alpha3.WorkloadCompositePodGroupSchedulingPolicy{
+													Gang: &schedulingv1alpha3.WorkloadCompositePodGroupGangSchedulingPolicy{},
+												},
+											},
+										},
+									}).
+									Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+									Obj()).
+							Obj()
+					})
+
+					ginkgo.It("Should create a ReplicatedJob gang (Level 2) for the MPI launcher and nodes that excludes the launcher from minCount", func() {
+						ginkgo.By("Creating TrainingRuntime and TrainJob")
+						createTrainingRuntimeAndTrainJob()
+
+						ginkgo.By("Checking that the launcher and the nodes share a gang PodGroup sized to the node Pods")
+						gomega.Eventually(func(g gomega.Gomega) {
+							jobSet, rJobPodGroups := getReplicatedJobPodGroups(g)
+							workloads, podGroups := getSchedulingObjects(g)
+							g.Expect(workloads).Should(gomega.HaveLen(1))
+							g.Expect(workloads[0].Spec.PodGroupTemplates).Should(gomega.HaveLen(2))
+							g.Expect(podGroups).Should(gomega.HaveLen(2))
+
+							trainerPodGroup := rJobPodGroups[constants.Node]
+							g.Expect(rJobPodGroups[constants.Launcher].Name).Should(gomega.Equal(trainerPodGroup.Name))
+							g.Expect(trainerPodGroup.Spec.SchedulingPolicy.Gang).ShouldNot(gomega.BeNil())
+							// The launcher depends on the nodes, so only the node Pods count towards minCount.
+							g.Expect(trainerPodGroup.Spec.SchedulingPolicy.Gang.MinCount).Should(gomega.Equal(replicatedJobPodCount(jobSet, constants.Node)))
+
+							initializerPodGroup := rJobPodGroups[constants.DatasetInitializer]
+							g.Expect(rJobPodGroups[constants.ModelInitializer].Name).Should(gomega.Equal(initializerPodGroup.Name))
+							g.Expect(initializerPodGroup.Name).ShouldNot(gomega.Equal(trainerPodGroup.Name))
+							g.Expect(initializerPodGroup.Spec.SchedulingPolicy.Basic).ShouldNot(gomega.BeNil())
+						}, util.Timeout, util.Interval).Should(gomega.Succeed())
+					})
+				})
+
+				ginkgo.Context("Runtime with the trainer nodes depending on the initializers", func() {
+					ginkgo.BeforeEach(func() {
+						trainingRuntime = testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").
+							RuntimeSpec(
+								testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").Spec).
+									DependsOn(constants.Node,
+										jobsetv1alpha2.DependsOn{Name: constants.DatasetInitializer, Status: jobsetv1alpha2.DependencyComplete},
+										jobsetv1alpha2.DependsOn{Name: constants.ModelInitializer, Status: jobsetv1alpha2.DependencyComplete},
+									).
+									Scheduling(&trainer.TrainingRuntimeScheduling{
+										ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+											{
+												TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer},
+												SchedulingPolicy: &schedulingv1alpha3.WorkloadCompositePodGroupSchedulingPolicy{
+													Basic: &schedulingv1alpha3.WorkloadCompositePodGroupBasicSchedulingPolicy{},
+												},
+											},
+											{
+												TargetReplicatedJobs: []string{constants.Node},
+												SchedulingPolicy: &schedulingv1alpha3.WorkloadCompositePodGroupSchedulingPolicy{
+													Gang: &schedulingv1alpha3.WorkloadCompositePodGroupGangSchedulingPolicy{},
+												},
+											},
+										},
+									}).
+									Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+									Obj()).
+							Obj()
+					})
+
+					ginkgo.It("Should create a basic PodGroup for the initializers and a gang PodGroup for the trainer nodes", func() {
+						ginkgo.By("Creating TrainingRuntime and TrainJob")
+						createTrainingRuntimeAndTrainJob()
+
+						ginkgo.By("Checking that the initializers share a basic PodGroup and the nodes form a gang")
+						gomega.Eventually(func(g gomega.Gomega) {
+							jobSet, rJobPodGroups := getReplicatedJobPodGroups(g)
+							workloads, podGroups := getSchedulingObjects(g)
+							g.Expect(workloads).Should(gomega.HaveLen(1))
+							g.Expect(workloads[0].Spec.PodGroupTemplates).Should(gomega.HaveLen(2))
+							g.Expect(podGroups).Should(gomega.HaveLen(2))
+
+							initializerPodGroup := rJobPodGroups[constants.DatasetInitializer]
+							g.Expect(rJobPodGroups[constants.ModelInitializer].Name).Should(gomega.Equal(initializerPodGroup.Name))
+							g.Expect(initializerPodGroup.Spec.SchedulingPolicy.Basic).ShouldNot(gomega.BeNil())
+							g.Expect(initializerPodGroup.Spec.SchedulingPolicy.Gang).Should(gomega.BeNil())
+
+							trainerPodGroup := rJobPodGroups[constants.Node]
+							g.Expect(trainerPodGroup.Name).ShouldNot(gomega.Equal(initializerPodGroup.Name))
+							g.Expect(trainerPodGroup.Spec.SchedulingPolicy.Gang).ShouldNot(gomega.BeNil())
+							g.Expect(trainerPodGroup.Spec.SchedulingPolicy.Gang.MinCount).Should(gomega.Equal(replicatedJobPodCount(jobSet, constants.Node)))
+						}, util.Timeout, util.Interval).Should(gomega.Succeed())
+					})
+				})
+			})
+
+			ginkgo.Context("Job-level (Level 3) scheduling", func() {
+				ginkgo.BeforeEach(func() {
+					trainingRuntime = testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").
+						RuntimeSpec(
+							testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha").Spec).
+								PodResourceClaims(constants.Node, corev1.PodResourceClaim{Name: "tpu-slice", ResourceClaimTemplateName: ptr.To("tpu-slice-template")}).
+								Scheduling(&trainer.TrainingRuntimeScheduling{
+									ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+										{
+											TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer},
+											SchedulingPolicy: &schedulingv1alpha3.WorkloadCompositePodGroupSchedulingPolicy{
+												Basic: &schedulingv1alpha3.WorkloadCompositePodGroupBasicSchedulingPolicy{},
+											},
+										},
+										{
+											TargetReplicatedJobs: []string{constants.Node},
+											Job: &trainer.JobScheduling{
+												ResourceClaims: []schedulingv1alpha3.WorkloadPodGroupResourceClaim{{
+													Name:                      "tpu-slice",
+													ResourceClaimTemplateName: ptr.To("tpu-slice-template"),
+												}},
+											},
+										},
+									},
+								}).
+								Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+								Obj()).
+						Obj()
+				})
+
+				ginkgo.It("Should create a Job-level PodGroup with the shared DRA ResourceClaims", func() {
+					ginkgo.By("Creating TrainingRuntime and TrainJob")
+					createTrainingRuntimeAndTrainJob()
+
+					ginkgo.By("Checking that the node Job has its own gang PodGroup with the shared ResourceClaims")
+					gomega.Eventually(func(g gomega.Gomega) {
+						jobSet, rJobPodGroups := getReplicatedJobPodGroups(g)
+						workloads, podGroups := getSchedulingObjects(g)
+						g.Expect(workloads).Should(gomega.HaveLen(1))
+						g.Expect(workloads[0].Spec.PodGroupTemplates).Should(gomega.HaveLen(2))
+						g.Expect(podGroups).Should(gomega.HaveLen(2))
+
+						trainerPodGroup := rJobPodGroups[constants.Node]
+						g.Expect(trainerPodGroup.Name).ShouldNot(gomega.Equal(rJobPodGroups[constants.DatasetInitializer].Name))
+						g.Expect(trainerPodGroup.Spec.SchedulingPolicy.Gang).ShouldNot(gomega.BeNil())
+						// The Job-level gang size is the number of Pods of a single Job.
+						g.Expect(trainerPodGroup.Spec.SchedulingPolicy.Gang.MinCount).Should(gomega.Equal(replicatedJobPodCount(jobSet, constants.Node)))
+						g.Expect(trainerPodGroup.Spec.ResourceClaims).Should(gomega.Equal([]schedulingv1beta1.PodGroupResourceClaim{{
+							Name:                      "tpu-slice",
+							ResourceClaimTemplateName: ptr.To("tpu-slice-template"),
+						}}))
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				})
+			})
+		})
 	})
 })

@@ -18,6 +18,13 @@ This section contains guides for running distributed training workloads with var
 Distributed PyTorch training with FSDP, DDP, and more
 ::::
 
+::::{grid-item-card} PyTorch FSDP
+:link: pytorch-fsdp
+:link-type: doc
+
+Fine-tune T5 with FSDP and the Kubeflow SDK
+::::
+
 ::::{grid-item-card} PyTorch on AMD ROCm
 :link: pytorch-rocm
 :link-type: doc
@@ -65,6 +72,13 @@ Megatron-Core with Tensor Parallelism for large transformers
 :link-type: doc
 
 Training on Apple Silicon with MLX framework
+::::
+
+::::{grid-item-card} MPI
+:link: mpi
+:link-type: doc
+
+MPI runtimes for DeepSpeed, MLX and custom images
 ::::
 
 ::::{grid-item-card} Flux
@@ -118,6 +132,20 @@ Monitor training progress and custom metrics in TrainJob status
 
 :::::
 
+## Hyperparameter Optimization
+
+:::::{grid} 1 1 2 2
+:gutter: 3
+
+::::{grid-item-card} Hyperparameter Optimization
+:link: optimizationjob
+:link-type: doc
+
+Tune TrainJob hyperparameters with OptimizationJob
+::::
+
+:::::
+
 ## Local Development
 
 :::::{grid} 1 1 2 2
@@ -160,6 +188,7 @@ Run training jobs as local processes for quick iteration
 :maxdepth: 2
 
 pytorch
+pytorch-fsdp
 pytorch-rocm
 jax
 jax-tpu
@@ -167,8 +196,10 @@ deepspeed
 mlx
 xgboost
 megatron
+mpi
 flux
 trainjob-progress
+optimizationjob
 data-cache
 builtin-trainer/index
 local-execution/index

@@ -1,7 +1,7 @@
 # JAX Guide
 
-This guide describes how to use TrainJob to train or fine-tune AI models with
-[JAX](https://jax.readthedocs.io/).
+This guide describes how to run [JAX](https://jax.readthedocs.io/) on Kubernetes with TrainJob to
+train or fine-tune AI models.
 
 ---
 
@@ -142,6 +142,9 @@ The jax-distributed runtime injects environment variables such as
 | `JAX_NUM_PROCESSES` | Total number of JAX processes |
 | `JAX_PROCESS_ID` | Global process index (0-based) |
 | `JAX_COORDINATOR_ADDRESS` | Address of the coordinator (process 0) |
+
+These environment variables are not injected when the trainer runs with multiple replicas
+(e.g. [multi-slice TPU](jax-tpu.md#multi-slice-tpu)).
 
 ---
 

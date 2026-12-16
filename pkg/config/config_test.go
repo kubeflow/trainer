@@ -21,6 +21,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	componentconfigv1alpha1 "k8s.io/component-base/config/v1alpha1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimeconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -78,8 +80,8 @@ apiVersion: config.trainer.kubeflow.org/v1alpha1
 kind: Configuration
 certManagement:
   enable: true
-  webhookServiceName: custom-webhook-service
-  webhookSecretName: custom-webhook-secret
+  serviceName: custom-webhook-service
+  secretName: custom-webhook-secret
 `), os.FileMode(0600)); err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +199,8 @@ controller:
     TrainingRuntime.trainer.kubeflow.org: 1
 certManagement:
   enable: true
-  webhookServiceName: kubeflow-trainer-controller-manager
-  webhookSecretName: kubeflow-trainer-webhook-cert
+  serviceName: kubeflow-trainer-controller-manager
+  secretName: kubeflow-trainer-webhook-cert
 clientConnection:
   qps: 50
   burst: 100
@@ -272,9 +274,9 @@ this is not: valid: yaml: content
 	}
 
 	defaultCertManagement := &configapi.CertManagement{
-		Enable:             ptr.To(true),
-		WebhookServiceName: "kubeflow-trainer-controller-manager",
-		WebhookSecretName:  "kubeflow-trainer-webhook-cert",
+		Enable:      ptr.To(true),
+		ServiceName: "kubeflow-trainer-controller-manager",
+		SecretName:  "kubeflow-trainer-webhook-cert",
 	}
 
 	defaultClientConnection := &configapi.ClientConnection{
@@ -295,6 +297,7 @@ this is not: valid: yaml: content
 	defaultMetrics := configapi.ControllerMetrics{
 		BindAddress:   ":8443",
 		SecureServing: ptr.To(true),
+		Auth:          &configapi.MetricsAuthConfig{Enabled: ptr.To(false)},
 	}
 
 	defaultHealth := configapi.ControllerHealth{
@@ -303,11 +306,14 @@ this is not: valid: yaml: content
 		LivenessEndpointName:   "healthz",
 	}
 
+	// When SecureServing is true the built-in metrics server is disabled (BindAddress="0")
+	// and a manual TLS server is started later in setupManagerComponents.
 	defaultOptions := ctrl.Options{
 		HealthProbeBindAddress: ":8081",
+		ReadinessEndpointName:  "/readyz",
+		LivenessEndpointName:   "/healthz",
 		Metrics: metricsserver.Options{
-			BindAddress:   ":8443",
-			SecureServing: true,
+			BindAddress: "0",
 		},
 		WebhookServer: &webhook.DefaultServer{
 			Options: webhook.Options{
@@ -321,6 +327,7 @@ this is not: valid: yaml: content
 		cmpopts.IgnoreUnexported(ctrl.Options{}, webhook.DefaultServer{}, net.ListenConfig{}),
 		cmpopts.IgnoreFields(ctrl.Options{}, "Scheme", "Logger", "Cache"),
 		cmpopts.IgnoreFields(runtimeconfig.Controller{}, "Logger"),
+		cmpopts.IgnoreFields(client.Options{}, "Log"),
 		cmpopts.IgnoreFields(metricsserver.Options{}, "TLSOpts"),
 		cmpopts.IgnoreFields(webhook.Options{}, "TLSOpts"),
 	}
@@ -385,6 +392,7 @@ this is not: valid: yaml: content
 				Metrics: configapi.ControllerMetrics{
 					BindAddress:   ":9443",
 					SecureServing: ptr.To(true),
+					Auth:          &configapi.MetricsAuthConfig{Enabled: ptr.To(false)},
 				},
 				Health: configapi.ControllerHealth{
 					HealthProbeBindAddress: ":8082",
@@ -400,9 +408,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8082",
+				ReadinessEndpointName:  "/readyz",
+				LivenessEndpointName:   "/healthz",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":9443",
-					SecureServing: true,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -434,9 +443,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
+				ReadinessEndpointName:  "/readyz",
+				LivenessEndpointName:   "/healthz",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":8443",
-					SecureServing: true,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -473,9 +483,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
+				ReadinessEndpointName:  "/readyz",
+				LivenessEndpointName:   "/healthz",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":8443",
-					SecureServing: true,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -502,9 +513,9 @@ this is not: valid: yaml: content
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
 				CertManagement: &configapi.CertManagement{
-					Enable:             ptr.To(true),
-					WebhookServiceName: "custom-webhook-service",
-					WebhookSecretName:  "custom-webhook-secret",
+					Enable:      ptr.To(true),
+					ServiceName: "custom-webhook-service",
+					SecretName:  "custom-webhook-secret",
 				},
 			},
 			wantOptions: defaultOptions,
@@ -520,9 +531,9 @@ this is not: valid: yaml: content
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
 				CertManagement: &configapi.CertManagement{
-					Enable:             ptr.To(false),
-					WebhookServiceName: "kubeflow-trainer-controller-manager",
-					WebhookSecretName:  "kubeflow-trainer-webhook-cert",
+					Enable:      ptr.To(false),
+					ServiceName: "kubeflow-trainer-controller-manager",
+					SecretName:  "kubeflow-trainer-webhook-cert",
 				},
 			},
 			wantOptions: defaultOptions,
@@ -536,6 +547,7 @@ this is not: valid: yaml: content
 				Metrics: configapi.ControllerMetrics{
 					BindAddress:   ":8080",
 					SecureServing: ptr.To(false),
+					Auth:          &configapi.MetricsAuthConfig{Enabled: ptr.To(false)},
 				},
 				Health:           defaultHealth,
 				CertManagement:   defaultCertManagement,
@@ -544,9 +556,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
+				ReadinessEndpointName:  "/readyz",
+				LivenessEndpointName:   "/healthz",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":8080",
-					SecureServing: false,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -572,9 +585,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
+				ReadinessEndpointName:  "/readyz",
+				LivenessEndpointName:   "/healthz",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":8443",
-					SecureServing: true,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -602,9 +616,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
+				ReadinessEndpointName:  "/readyz",
+				LivenessEndpointName:   "/healthz",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":8443",
-					SecureServing: true,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -631,9 +646,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":9090",
+				ReadinessEndpointName:  "/ready",
+				LivenessEndpointName:   "/alive",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":8443",
-					SecureServing: true,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -678,9 +694,10 @@ this is not: valid: yaml: content
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
+				ReadinessEndpointName:  "/readyz",
+				LivenessEndpointName:   "/healthz",
 				Metrics: metricsserver.Options{
-					BindAddress:   ":8443",
-					SecureServing: true,
+					BindAddress: "0",
 				},
 				WebhookServer: &webhook.DefaultServer{
 					Options: webhook.Options{
@@ -747,6 +764,34 @@ this is not: valid: yaml: content
 			}
 			if diff := cmp.Diff(tc.wantOptions, options, ctrlOptsCmpOpts...); diff != "" {
 				t.Errorf("Unexpected options (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestHealthEndpointPath(t *testing.T) {
+	testcases := map[string]struct {
+		endpointName string
+		want         string
+	}{
+		"name without leading slash": {
+			endpointName: "readyz",
+			want:         "/readyz",
+		},
+		"name with leading slash": {
+			endpointName: "/readyz",
+			want:         "/readyz",
+		},
+		"empty name is left to controller-runtime defaulting": {
+			endpointName: "",
+			want:         "",
+		},
+	}
+
+	for name, tc := range testcases {
+		t.Run(name, func(t *testing.T) {
+			if got := healthEndpointPath(tc.endpointName); got != tc.want {
+				t.Errorf("healthEndpointPath(%q) = %q, want %q", tc.endpointName, got, tc.want)
 			}
 		})
 	}
@@ -931,10 +976,18 @@ tls:
     - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
     - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
 `)
+	curvePreferencesConfig := writeConfig("curve-preferences.yaml", `
+tls:
+  curvePreferences: [29, 23]
+`)
 	unknownConfig := writeConfig("unknown.yaml", `
 tls:
   minVersion: "1.3"
   cipherSuites: ["TLS_NOT_A_REAL_SUITE"]
+`)
+	unknownCurveConfig := writeConfig("unknown-curve.yaml", `
+tls:
+  curvePreferences: [9999]
 `)
 
 	testcases := map[string]struct {
@@ -942,6 +995,9 @@ tls:
 		wantNextProtos   []string
 		wantMinVersion   uint16
 		wantCipherSuites []uint16
+		wantCurvePrefs   []tls.CurveID
+		wantLoadErr      bool
+		wantLoadErrText  string
 	}{
 		"HTTP/2 is disabled by default": {
 			configFile:     "",
@@ -964,27 +1020,52 @@ tls:
 				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 			},
 		},
-		"unrecognized cipher suite is dropped without clobbering other settings": {
-			configFile:     unknownConfig,
+		"curvePreferences are resolved to their IDs": {
+			configFile:     curvePreferencesConfig,
 			wantNextProtos: []string{"http/1.1"},
-			wantMinVersion: tls.VersionTLS13,
+			wantCurvePrefs: []tls.CurveID{tls.X25519, tls.CurveP256},
+		},
+		"unrecognized cipher suite fails configuration loading": {
+			configFile:      unknownConfig,
+			wantLoadErr:     true,
+			wantLoadErrText: "tls.cipherSuites[0]",
+		},
+		"unsupported curve ID fails configuration loading": {
+			configFile:      unknownCurveConfig,
+			wantLoadErr:     true,
+			wantLoadErrText: "tls.curvePreferences",
 		},
 	}
 
 	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
 			options, _, err := Load(testScheme, tc.configFile)
+			if tc.wantLoadErr {
+				if err == nil {
+					t.Fatal("Expected load error, got nil")
+				}
+				if tc.wantLoadErrText != "" && !strings.Contains(err.Error(), tc.wantLoadErrText) {
+					t.Errorf("Load() error %q does not contain %q", err, tc.wantLoadErrText)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Unexpected error: %v", err)
 			}
 
-			if len(options.Metrics.TLSOpts) == 0 {
-				t.Fatal("Expected TLSOpts to be set")
+			// TLS options from the config file are applied to the webhook server.
+			// The metrics server receives its TLS config via tlsconfig.Apply inside
+			// SetupServer, called after certs are guaranteed present.
+			webhookSrv, ok := options.WebhookServer.(*webhook.DefaultServer)
+			if !ok {
+				t.Fatal("Expected WebhookServer to be a *webhook.DefaultServer")
+			}
+			if len(webhookSrv.Options.TLSOpts) == 0 {
+				t.Fatal("Expected TLSOpts to be set on the webhook server")
 			}
 
-			// The webhook server must resolve TLS identically to the metrics server.
 			got := &tls.Config{}
-			for _, apply := range options.Metrics.TLSOpts {
+			for _, apply := range webhookSrv.Options.TLSOpts {
 				apply(got)
 			}
 
@@ -996,6 +1077,9 @@ tls:
 			}
 			if diff := cmp.Diff(tc.wantCipherSuites, got.CipherSuites, cmpopts.EquateEmpty()); len(diff) != 0 {
 				t.Errorf("Unexpected CipherSuites (-want,+got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantCurvePrefs, got.CurvePreferences, cmpopts.EquateEmpty()); len(diff) != 0 {
+				t.Errorf("Unexpected CurvePreferences (-want,+got):\n%s", diff)
 			}
 		})
 	}

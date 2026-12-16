@@ -14,7 +14,6 @@
 
 name: Feature Request
 description: Suggest an idea for Kubeflow Trainer
-labels: ["kind/feature", "needs-triage"]
 body:
   - type: markdown
     attributes:
