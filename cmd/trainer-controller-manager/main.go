@@ -113,6 +113,8 @@ func main() {
 	restCfg := ctrl.GetConfigOrDie()
 	config.ApplyClientConnection(restCfg, &cfg)
 
+	options.Cache.ByObject = controller.CacheByObject()
+
 	setupLog.Info("Creating manager", "qps", restCfg.QPS, "burst", restCfg.Burst)
 	mgr, err := ctrl.NewManager(restCfg, options)
 	if err != nil {

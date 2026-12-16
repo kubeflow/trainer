@@ -35,12 +35,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlpkg "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -611,6 +613,21 @@ func (r *OptimizationJobReconciler) SetupWithManager(mgr ctrl.Manager, options c
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Complete(r)
+}
+
+// CacheByObject limits the manager cache for Deployments and Services to the
+// search algorithm ones this controller creates. Owns() only filters events,
+// so without this the cache holds every Deployment and Service in the cluster.
+// Cached reads of these types do not see objects without the label, so checks
+// for name collisions or ownership must use the APIReader.
+func CacheByObject() map[client.Object]cache.ByObject {
+	selector := labels.SelectorFromSet(labels.Set{
+		constants.OptimizationJobComponentLabel: constants.SearchAlgorithmComponent,
+	})
+	return map[client.Object]cache.ByObject{
+		&appsv1.Deployment{}: {Label: selector},
+		&corev1.Service{}:    {Label: selector},
+	}
 }
 
 func isJobCompleted(optJob *trainer.OptimizationJob) bool {
