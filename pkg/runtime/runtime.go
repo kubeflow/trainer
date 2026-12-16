@@ -410,8 +410,8 @@ func GetNumGPUPerNode(res *corev1.ResourceRequirements) int {
 func numGPU(resourcePerNode corev1.ResourceList) (int, bool) {
 	for resName, resQ := range resourcePerNode {
 		if strings.Contains(strings.ToLower(resName.String()), "gpu") {
-			value, isInteger := resQ.AsInt64()
-			if !isInteger {
+			value := resQ.Value()
+			if resQ.CmpInt64(value) != 0 {
 				return 0, true
 			}
 			return int(value), true
