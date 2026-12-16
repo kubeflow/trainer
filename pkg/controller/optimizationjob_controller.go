@@ -317,10 +317,8 @@ func (r *OptimizationJobReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// 3. Ignore completed jobs and trigger cleanup
 	if isJobCompleted(optJob) {
 		r.clearTrialExpectations(req.NamespacedName)
-		// Always attempt both cleanups so a single failed trial deletion does not
-		// leave the algorithm Deployment/Service behind.
 		return ctrl.Result{}, stderrors.Join(
-			r.cleanupActiveTrials(ctx, optJob, trainJobs),
+			r.cleanupActiveTrials(ctx, trainJobs),
 			r.cleanupAlgorithmService(ctx, optJob),
 		)
 	}
@@ -490,15 +488,14 @@ func (r *OptimizationJobReconciler) cleanupAlgorithmService(ctx context.Context,
 }
 
 // cleanupActiveTrials deletes the trial TrainJobs that are still running once the
-// OptimizationJob has reached a terminal state. Without this, a job that stops on a
-// failed trial leaves its sibling trials running and holding pods and accelerators
-// until the OptimizationJob itself is garbage collected.
-func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, optJob *trainer.OptimizationJob, trainJobs []trainer.TrainJob) error {
+// OptimizationJob has reached a terminal state.
+func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, trainJobs []trainer.TrainJob) error {
 	log := ctrl.LoggerFrom(ctx)
 	var errs []error
+	deleted := 0
 	for i := range trainJobs {
 		tj := &trainJobs[i]
-		if trainjob.IsTrainJobFinished(tj) {
+		if trainjob.IsTrainJobFinished(tj) || !tj.DeletionTimestamp.IsZero() {
 			continue
 		}
 		if err := client.IgnoreNotFound(r.Delete(ctx, tj, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
@@ -506,9 +503,10 @@ func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, opt
 			errs = append(errs, err)
 			continue
 		}
-		log.Info("Deleted active trial TrainJob during OptimizationJob cleanup", "trainJob", tj.Name)
-		r.Recorder.Eventf(optJob, nil, corev1.EventTypeNormal, "TrialTrainJobDeleted", "Cleanup",
-			"Deleted active trial TrainJob %q during OptimizationJob cleanup", tj.Name)
+		deleted++
+	}
+	if deleted > 0 {
+		log.Info("Deleted active trial TrainJobs during OptimizationJob cleanup", "count", deleted)
 	}
 	return stderrors.Join(errs...)
 }

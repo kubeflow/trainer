@@ -2627,6 +2627,13 @@ func TestCleanupActiveTrials(t *testing.T) {
 		}
 	}
 	activeTrial := func(name string) *trainer.TrainJob { return trial(name, nil) }
+	deletingTrial := func(name string) *trainer.TrainJob {
+		tj := trial(name, nil)
+		now := metav1.Now()
+		tj.DeletionTimestamp = &now
+		tj.Finalizers = []string{"trainer.kubeflow.org/test-hold"}
+		return tj
+	}
 	finishedTrial := func(name string) *trainer.TrainJob {
 		return trial(name, []metav1.Condition{{Type: trainer.TrainJobComplete, Status: metav1.ConditionTrue}})
 	}
@@ -2636,8 +2643,15 @@ func TestCleanupActiveTrials(t *testing.T) {
 		failDelete   sets.Set[string]
 		wantDeleted  sets.Set[string]
 		wantRetained sets.Set[string]
+		wantNoCall   sets.Set[string]
 		wantErr      bool
 	}{
+		"skips trials that are already being deleted": {
+			trials:       []*trainer.TrainJob{deletingTrial("tj-deleting"), activeTrial("tj-active")},
+			wantDeleted:  sets.New("tj-active"),
+			wantRetained: sets.New("tj-deleting"),
+			wantNoCall:   sets.New("tj-deleting"),
+		},
 		"deletes running trials and keeps finished ones": {
 			trials:       []*trainer.TrainJob{activeTrial("tj-active"), finishedTrial("tj-done")},
 			wantDeleted:  sets.New("tj-active"),
@@ -2669,14 +2683,6 @@ func TestCleanupActiveTrials(t *testing.T) {
 			testScheme := runtime.NewScheme()
 			_ = trainer.AddToScheme(testScheme)
 
-			optJob := &trainer.OptimizationJob{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-optjob",
-					Namespace: metav1.NamespaceDefault,
-					UID:       "test-uid-123",
-				},
-			}
-
 			var initObjs []client.Object
 			var trials []trainer.TrainJob
 			for _, tj := range tc.trials {
@@ -2690,8 +2696,10 @@ func TestCleanupActiveTrials(t *testing.T) {
 				WithObjects(initObjs...).
 				Build()
 
+			deleteCalls := sets.New[string]()
 			cli = interceptor.NewClient(cli, interceptor.Funcs{
 				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					deleteCalls.Insert(obj.GetName())
 					if tj, ok := obj.(*trainer.TrainJob); ok && tc.failDelete.Has(tj.Name) {
 						return fmt.Errorf("simulated Delete error for %q", tj.Name)
 					}
@@ -2706,7 +2714,7 @@ func TestCleanupActiveTrials(t *testing.T) {
 				Log:      ctrl.Log.WithName("optimizationjob-controller"),
 			}
 
-			err := r.cleanupActiveTrials(ctx, optJob, trials)
+			err := r.cleanupActiveTrials(ctx, trials)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("cleanupActiveTrials() error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -2722,6 +2730,11 @@ func TestCleanupActiveTrials(t *testing.T) {
 				var got trainer.TrainJob
 				if err := cli.Get(ctx, types.NamespacedName{Name: trialName, Namespace: metav1.NamespaceDefault}, &got); err != nil {
 					t.Errorf("expected TrainJob %q to be retained, got err: %v", trialName, err)
+				}
+			}
+			for trialName := range tc.wantNoCall {
+				if deleteCalls.Has(trialName) {
+					t.Errorf("expected no Delete call for TrainJob %q", trialName)
 				}
 			}
 		})
