@@ -1277,6 +1277,61 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 
 	optJobKey := types.NamespacedName{Name: "test-optjob", Namespace: "default"}
 
+	failedJobWithRunningTrial := func() []client.Object {
+		return []client.Object{
+			&trainer.OptimizationJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-optjob",
+					Namespace: metav1.NamespaceDefault,
+					UID:       types.UID("test-uid-123"),
+				},
+				Spec: trainer.OptimizationJobSpec{
+					NumTrials:      2,
+					ParallelTrials: 2,
+					SearchAlgorithm: &trainer.SearchAlgorithm{
+						Random: &trainer.RandomAlgorithm{},
+					},
+				},
+				Status: &trainer.OptimizationJobStatus{
+					Conditions: []metav1.Condition{
+						{Type: constants.OptimizationJobFailed, Status: metav1.ConditionTrue},
+					},
+				},
+			},
+			&trainer.TrainJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "failed-trial",
+					Namespace: "default",
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.OptimizationJobKind,
+						Name:       "test-optjob",
+						UID:        "test-uid-123",
+						Controller: ptr.To(true),
+					}},
+				},
+				Status: trainer.TrainJobStatus{
+					Conditions: []metav1.Condition{
+						{Type: trainer.TrainJobFailed, Status: metav1.ConditionTrue},
+					},
+				},
+			},
+			&trainer.TrainJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "running-trial",
+					Namespace: "default",
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.OptimizationJobKind,
+						Name:       "test-optjob",
+						UID:        "test-uid-123",
+						Controller: ptr.To(true),
+					}},
+				},
+			},
+		}
+	}
+
 	cases := map[string]struct {
 		objs                  []client.Object
 		omitOptJob            bool
@@ -1290,6 +1345,7 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 		wantRequestNumber     *int32
 		wantPendingTrials     int
 		wantTrainJobs         *int
+		failDelete            sets.Set[string]
 		wantServiceDeleted    bool
 		wantDeploymentDeleted bool
 	}{
@@ -1469,59 +1525,16 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 			wantPendingTrials: 0,
 		},
 		"failed job deletes running trials and algorithm resources": {
-			objs: []client.Object{
-				&trainer.OptimizationJob{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-optjob",
-						Namespace: metav1.NamespaceDefault,
-						UID:       types.UID("test-uid-123"),
-					},
-					Spec: trainer.OptimizationJobSpec{
-						NumTrials:      2,
-						ParallelTrials: 2,
-						SearchAlgorithm: &trainer.SearchAlgorithm{
-							Random: &trainer.RandomAlgorithm{},
-						},
-					},
-					Status: &trainer.OptimizationJobStatus{
-						Conditions: []metav1.Condition{
-							{Type: constants.OptimizationJobFailed, Status: metav1.ConditionTrue},
-						},
-					},
-				},
-				&trainer.TrainJob{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "failed-trial",
-						Namespace: "default",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion: trainer.GroupVersion.String(),
-							Kind:       trainer.OptimizationJobKind,
-							Name:       "test-optjob",
-							UID:        "test-uid-123",
-							Controller: ptr.To(true),
-						}},
-					},
-					Status: trainer.TrainJobStatus{
-						Conditions: []metav1.Condition{
-							{Type: trainer.TrainJobFailed, Status: metav1.ConditionTrue},
-						},
-					},
-				},
-				&trainer.TrainJob{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "running-trial",
-						Namespace: "default",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion: trainer.GroupVersion.String(),
-							Kind:       trainer.OptimizationJobKind,
-							Name:       "test-optjob",
-							UID:        "test-uid-123",
-							Controller: ptr.To(true),
-						}},
-					},
-				},
-			},
+			objs:                  failedJobWithRunningTrial(),
 			wantTrainJobs:         ptr.To(1),
+			wantServiceDeleted:    true,
+			wantDeploymentDeleted: true,
+		},
+		"failed trial deletion returns an error and still cleans up algorithm resources": {
+			objs:                  failedJobWithRunningTrial(),
+			failDelete:            sets.New("running-trial"),
+			wantErr:               true,
+			wantTrainJobs:         ptr.To(2),
 			wantServiceDeleted:    true,
 			wantDeploymentDeleted: true,
 		},
@@ -1577,6 +1590,12 @@ func TestReconcileTrialCreationExpectations(t *testing.T) {
 						tjList.Items = filtered
 					}
 					return nil
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if tj, ok := obj.(*trainer.TrainJob); ok && tc.failDelete.Has(tj.Name) {
+						return fmt.Errorf("simulated Delete error for %q", tj.Name)
+					}
+					return c.Delete(ctx, obj, opts...)
 				},
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 					if _, ok := obj.(*trainer.TrainJob); ok {
@@ -2714,7 +2733,13 @@ func TestCleanupActiveTrials(t *testing.T) {
 				Log:      ctrl.Log.WithName("optimizationjob-controller"),
 			}
 
-			err := r.cleanupActiveTrials(ctx, trials)
+			optJob := &trainer.OptimizationJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-optjob", Namespace: metav1.NamespaceDefault, UID: "test-uid-123"},
+				Status: &trainer.OptimizationJobStatus{Conditions: []metav1.Condition{
+					{Type: constants.OptimizationJobFailed, Status: metav1.ConditionTrue, Reason: "TrialFailed"},
+				}},
+			}
+			err := r.cleanupActiveTrials(ctx, optJob, trials)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("cleanupActiveTrials() error = %v, wantErr %v", err, tc.wantErr)
 			}

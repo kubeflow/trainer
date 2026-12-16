@@ -318,7 +318,7 @@ func (r *OptimizationJobReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if isJobCompleted(optJob) {
 		r.clearTrialExpectations(req.NamespacedName)
 		return ctrl.Result{}, stderrors.Join(
-			r.cleanupActiveTrials(ctx, trainJobs),
+			r.cleanupActiveTrials(ctx, optJob, trainJobs),
 			r.cleanupAlgorithmService(ctx, optJob),
 		)
 	}
@@ -489,7 +489,7 @@ func (r *OptimizationJobReconciler) cleanupAlgorithmService(ctx context.Context,
 
 // cleanupActiveTrials deletes the trial TrainJobs that are still running once the
 // OptimizationJob has reached a terminal state.
-func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, trainJobs []trainer.TrainJob) error {
+func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, optJob *trainer.OptimizationJob, trainJobs []trainer.TrainJob) error {
 	log := ctrl.LoggerFrom(ctx)
 	var errs []error
 	deleted := 0
@@ -506,7 +506,7 @@ func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, tra
 		deleted++
 	}
 	if deleted > 0 {
-		log.Info("Deleted active trial TrainJobs during OptimizationJob cleanup", "count", deleted)
+		log.Info("Deleted active trial TrainJobs during OptimizationJob cleanup", "count", deleted, "reason", terminalReason(optJob))
 	}
 	return stderrors.Join(errs...)
 }
@@ -638,6 +638,18 @@ func (r *OptimizationJobReconciler) SetupWithManager(mgr ctrl.Manager, options c
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Complete(r)
+}
+
+func terminalReason(optJob *trainer.OptimizationJob) string {
+	if optJob == nil || optJob.Status == nil {
+		return ""
+	}
+	for _, condType := range []string{constants.OptimizationJobFailed, constants.OptimizationJobComplete} {
+		if cond := meta.FindStatusCondition(optJob.Status.Conditions, condType); cond != nil && cond.Status == metav1.ConditionTrue {
+			return cond.Reason
+		}
+	}
+	return ""
 }
 
 func isJobCompleted(optJob *trainer.OptimizationJob) bool {
