@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -245,6 +246,9 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 	// Validate volumeMounts and tolerations introduced by runtime patches.
 	allErrs = append(allErrs, validateRuntimePatchesPodSpec(jobSetSpec, runtimePatchesPath, newObj)...)
 
+	// Validate that runtime patches do not add the trainer ancestor label to a second replicatedJob.
+	allErrs = append(allErrs, validateTrainerAncestorPatches(jobSetSpec, oldObj, newObj)...)
+
 	// numNodes is the total number of nodes across all trainer replicas, so it must be
 	// divisible by replicas to have the same number of nodes in every replicated Job.
 	if trainerReplicas := runtime.TrainerReplicas(info); trainerReplicas > 1 {
@@ -271,6 +275,48 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 	}
 
 	return nil, allErrs
+}
+
+// validateTrainerAncestorPatches rejects runtime patches that set the trainer ancestor label
+// when the patched runtime ends up with that label on more than one replicatedJob, because the
+// runtime plugins only configure the first one. An update that leaves runtimePatches unchanged
+// is skipped, so a TrainJob created before this check stays updatable (e.g. suspend).
+func validateTrainerAncestorPatches(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, oldObj, newObj *trainer.TrainJob) field.ErrorList {
+	if len(newObj.Spec.RuntimePatches) == 0 ||
+		(oldObj != nil && equality.Semantic.DeepEqual(oldObj.Spec.RuntimePatches, newObj.Spec.RuntimePatches)) {
+		return nil
+	}
+	var trainerRJobNames []string
+	for _, rJob := range jobSetSpec.ReplicatedJobs {
+		if rJob.Template != nil && rJob.Template.ObjectMetaApplyConfiguration != nil &&
+			rJob.Template.Labels[constants.LabelTrainJobAncestor] == constants.AncestorTrainer {
+			trainerRJobNames = append(trainerRJobNames, ptr.Deref(rJob.Name, ""))
+		}
+	}
+	if len(trainerRJobNames) <= 1 {
+		return nil
+	}
+	var allErrs field.ErrorList
+	for i, patch := range newObj.Spec.RuntimePatches {
+		if patch.TrainingRuntimeSpec == nil || patch.TrainingRuntimeSpec.Template == nil ||
+			patch.TrainingRuntimeSpec.Template.Spec == nil {
+			continue
+		}
+		for j, rJobPatch := range patch.TrainingRuntimeSpec.Template.Spec.ReplicatedJobs {
+			if rJobPatch.Template == nil || rJobPatch.Template.Metadata == nil ||
+				rJobPatch.Template.Metadata.Labels[constants.LabelTrainJobAncestor] != constants.AncestorTrainer {
+				continue
+			}
+			allErrs = append(allErrs, field.Invalid(
+				runtimePatchesPath.Index(i).Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(j).
+					Child("template", "metadata", "labels").Key(constants.LabelTrainJobAncestor),
+				constants.AncestorTrainer,
+				fmt.Sprintf("must be set on only one replicatedJob, after the patches are applied it is set on the replicatedJobs %s",
+					strings.Join(trainerRJobNames, ", ")),
+			))
+		}
+	}
+	return allErrs
 }
 
 // validateRuntimePatchesPodSpec validates volumeMounts and tolerations introduced by each runtime patch.

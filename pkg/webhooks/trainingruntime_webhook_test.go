@@ -224,6 +224,16 @@ func TestValidateTrainerAncestor(t *testing.T) {
 				field.Invalid(secondTrainerLabelPath, constants.AncestorTrainer, fmt.Sprintf(rJobTrainerDupErrorMsg, constants.Node)),
 			},
 		},
+		"two trainer replicatedJobs when the first one has an empty name": {
+			newObj: func() *trainer.TrainingRuntime {
+				obj := withSecondTrainerRJob(testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj())
+				obj.Spec.Template.Spec.ReplicatedJobs[2].Name = ""
+				return obj
+			}(),
+			wantError: field.ErrorList{
+				field.Invalid(secondTrainerLabelPath, constants.AncestorTrainer, fmt.Sprintf(rJobTrainerDupErrorMsg, "")),
+			},
+		},
 		"update that adds a second trainer replicatedJob": {
 			oldObj: testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj(),
 			newObj: withSecondTrainerRJob(testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj()),

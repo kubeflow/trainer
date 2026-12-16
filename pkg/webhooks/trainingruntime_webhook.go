@@ -166,19 +166,19 @@ func validateTrainerAncestor(newSpec, oldSpec *trainer.TrainingRuntimeSpec) fiel
 	}
 	rJobsPath := field.NewPath("spec", "template", "spec", "replicatedJobs")
 	var allErrs field.ErrorList
-	var trainerRJobName string
+	trainerRJobIdx := -1
 	for idx, rJob := range newSpec.Template.Spec.ReplicatedJobs {
 		if rJob.Template.Labels[constants.LabelTrainJobAncestor] != constants.AncestorTrainer {
 			continue
 		}
-		if trainerRJobName == "" {
-			trainerRJobName = rJob.Name
+		if trainerRJobIdx == -1 {
+			trainerRJobIdx = idx
 			continue
 		}
 		allErrs = append(allErrs, field.Invalid(
 			rJobsPath.Index(idx).Child("template", "metadata", "labels").Key(constants.LabelTrainJobAncestor),
 			constants.AncestorTrainer,
-			fmt.Sprintf(rJobTrainerDupErrorMsg, trainerRJobName),
+			fmt.Sprintf(rJobTrainerDupErrorMsg, newSpec.Template.Spec.ReplicatedJobs[trainerRJobIdx].Name),
 		))
 	}
 	return allErrs
