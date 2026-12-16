@@ -1150,6 +1150,24 @@ func TestGetNumGPUPerNode(t *testing.T) {
 			},
 			want: 2,
 		},
+		"integer request with decimal representation": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("2.0")},
+			},
+			want: 2,
+		},
+		"integer request with milli representation": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("2000m")},
+			},
+			want: 2,
+		},
+		"fractional decimal request is not rounded": {
+			res: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{gpuResource: resource.MustParse("1.5")},
+			},
+			want: 0,
+		},
 		"fractional request is not rounded": {
 			res: &corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{gpuResource: resource.MustParse("500m")},
