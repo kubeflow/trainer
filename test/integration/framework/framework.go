@@ -46,6 +46,7 @@ import (
 	volcanov1beta1 "volcano.sh/apis/pkg/apis/scheduling/v1beta1"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/config"
 	"github.com/kubeflow/trainer/v2/pkg/controller"
 	"github.com/kubeflow/trainer/v2/pkg/features"
 	runtimecore "github.com/kubeflow/trainer/v2/pkg/runtime/core"
@@ -57,7 +58,13 @@ import (
 type Framework struct {
 	testEnv          *envtest.Environment
 	cancel           context.CancelFunc
+	cachedClient     client.Client
 	SuggestionClient controller.SearchAlgorithmClient
+}
+
+// CachedClient returns the controller-manager cache-backed client.
+func (f *Framework) CachedClient() client.Client {
+	return f.cachedClient
 }
 
 func (f *Framework) Init() *rest.Config {
@@ -98,8 +105,11 @@ func (f *Framework) RunManager(cfg *rest.Config, startControllers bool) (context
 
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
+	cacheOpts, err := config.CacheOptions()
+	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
 	mgr, err := ctrl.NewManager(cfg, manager.Options{
 		Scheme: scheme.Scheme,
+		Cache:  cacheOpts,
 		Metrics: metricsserver.Options{
 			BindAddress: "0", // disable metrics to avoid conflicts between packages.
 		},
@@ -111,6 +121,7 @@ func (f *Framework) RunManager(cfg *rest.Config, startControllers bool) (context
 			}),
 	})
 	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred(), "failed to create manager")
+	f.cachedClient = mgr.GetClient()
 
 	// Feature gates exercised by the integration suites. TrainJobStatus is Beta (enabled by default).
 	gomega.ExpectWithOffset(1, utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{
