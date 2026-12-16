@@ -19,6 +19,7 @@ package controller
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/onsi/ginkgo/v2"
@@ -38,6 +39,7 @@ import (
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
+	jobsetplugin "github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset"
 	jobsetplgconsts "github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset/constants"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 	"github.com/kubeflow/trainer/v2/test/integration/framework"
@@ -226,6 +228,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+				createdPatches := trainJob.DeepCopy().Spec.RuntimePatches
 
 				ginkgo.By("Checking if JobSet and PodGroup are created")
 				gomega.Eventually(func(g gomega.Gomega) {
@@ -325,6 +328,66 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
 					trainJob.Spec.Trainer.Image = ptr.To("new-image")
 					g.Expect(k8sClient.Update(ctx, trainJob)).Should(testingutil.BeInvalidError())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				// The JobSet as it was created, without the node selector patch.
+				createdJobSet := func(suspend bool) *jobsetv1alpha2.JobSet {
+					return testingutil.MakeJobSetWrapper(ns.Name, trainJobKey.Name).
+						ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), trainJobKey.Name, string(trainJob.UID)).
+						Suspend(suspend).
+						Label("testingKey", "testingVal").
+						Annotation("testingKey", "testingVal").
+						PodLabel(schedulerpluginsv1alpha1.PodGroupLabel, trainJobKey.Name).
+						Replicas(1, constants.Node, constants.DatasetInitializer, constants.ModelInitializer).
+						Parallelism(1, constants.DatasetInitializer, constants.ModelInitializer).
+						Completions(1, constants.DatasetInitializer, constants.ModelInitializer).
+						NumNodes(100).
+						Container(constants.DatasetInitializer, constants.DatasetInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+						Env(constants.DatasetInitializer, constants.DatasetInitializer,
+							[]corev1.EnvVar{{Name: jobsetplgconsts.InitializerEnvStorageUri, Value: "hf://trainjob-dataset"}}...,
+						).
+						Container(constants.ModelInitializer, constants.ModelInitializer, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+						Env(constants.ModelInitializer, constants.ModelInitializer,
+							[]corev1.EnvVar{{Name: jobsetplgconsts.InitializerEnvStorageUri, Value: "hf://trainjob-model"}}...,
+						).
+						Container(constants.Node, constants.Node, "test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+						TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
+						Obj()
+				}
+
+				ginkgo.By("Restoring the runtime patches the TrainJob was created with, as Kueue does when it evicts a TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					trainJob.Spec.RuntimePatches = createdPatches
+					g.Expect(k8sClient.Update(ctx, trainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("The node selector added while suspended should be removed")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(jobSet).Should(gomega.BeComparableTo(createdJobSet(true), util.IgnoreObjectMetadata))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Resuming the TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					trainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, trainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("The JobSet should be resumed by the trainer-mutable field manager, with the rest unchanged")
+				gomega.Eventually(func(g gomega.Gomega) {
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(jobSet).Should(gomega.BeComparableTo(createdJobSet(false), util.IgnoreObjectMetadata))
+					ownsSuspend := false
+					for _, m := range jobSet.ManagedFields {
+						if m.Manager == jobsetplugin.MutableFieldManager && m.FieldsV1 != nil {
+							ownsSuspend = strings.Contains(m.FieldsV1.GetRawString(), `"f:suspend"`)
+						}
+					}
+					g.Expect(ownsSuspend).Should(gomega.BeTrue())
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 			})
 			ginkgo.It("Should propagate terminationGracePeriodSeconds from RuntimePatches to JobSet pods", func() {

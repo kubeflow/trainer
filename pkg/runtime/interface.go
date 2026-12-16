@@ -42,3 +42,10 @@ type Runtime interface {
 	EventHandlerRegistrars() []ReconcilerBuilder
 	ValidateObjects(ctx context.Context, old, new *trainer.TrainJob) (admission.Warnings, field.ErrorList)
 }
+
+// FieldManagerApply is an object to apply with its own server-side apply field
+// manager instead of the default "trainer" one.
+type FieldManagerApply struct {
+	runtime.ApplyConfiguration
+	FieldManager string
+}
