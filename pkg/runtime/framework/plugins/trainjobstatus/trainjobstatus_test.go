@@ -439,6 +439,9 @@ func TestBuild(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test-job-tls-config",
 						Namespace: metav1.NamespaceDefault,
+						Labels: map[string]string{
+							constants.LabelTrainJobName: "test-job",
+						},
 						OwnerReferences: []metav1.OwnerReference{
 							{
 								APIVersion:         trainer.GroupVersion.String(),

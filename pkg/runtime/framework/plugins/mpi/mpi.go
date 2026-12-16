@@ -331,6 +331,9 @@ func (m *MPI) buildSSHAuthSecret(trainJob *trainer.TrainJob) (*corev1ac.SecretAp
 		return nil, err
 	}
 	return corev1ac.Secret(sshAuthSecretName(trainJob.Name), trainJob.Namespace).
+		WithLabels(map[string]string{
+			constants.LabelTrainJobName: trainJob.Name,
+		}).
 		WithType(corev1.SecretTypeSSHAuth).
 		WithData(map[string][]byte{
 			corev1.SSHAuthPrivateKey:  privatePEM,
@@ -366,6 +369,9 @@ func (m *MPI) buildHostFileConfigMap(info *runtime.Info, trainJob *trainer.Train
 		}
 	}
 	return corev1ac.ConfigMap(fmt.Sprintf("%s%s", trainJob.Name, constants.MPIHostfileConfigMapSuffix), trainJob.Namespace).
+		WithLabels(map[string]string{
+			constants.LabelTrainJobName: trainJob.Name,
+		}).
 		WithData(map[string]string{
 			constants.MPIHostfileName: hostFile.String(),
 		}).

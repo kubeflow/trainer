@@ -329,6 +329,9 @@ func (f *Flux) buildInitScriptConfigMap(
 	configMapName := fmt.Sprintf("%s-flux-entrypoint", trainJob.Name)
 
 	cmApply := corev1ac.ConfigMap(configMapName, trainJob.Namespace).
+		WithLabels(map[string]string{
+			constants.LabelTrainJobName: trainJob.Name,
+		}).
 		WithOwnerReferences(metav1ac.OwnerReference().
 			WithAPIVersion(trainer.SchemeGroupVersion.String()).
 			WithKind(trainer.TrainJobKind).
@@ -536,6 +539,9 @@ func (f *Flux) buildCurveSecret(trainJob *trainer.TrainJob) (*corev1ac.SecretApp
 	curveSecretName := fmt.Sprintf("%s-flux-curve", trainJob.Name)
 
 	return corev1ac.Secret(curveSecretName, trainJob.Namespace).
+		WithLabels(map[string]string{
+			constants.LabelTrainJobName: trainJob.Name,
+		}).
 		WithData(map[string][]byte{
 			"curve.cert": []byte(curveContent),
 		}).
