@@ -334,13 +334,27 @@ class CacheInitializer(utils.DatasetProvider):
 
         except ApiException as e:
             logging.error(f"Cache cluster creation failed: {e}")
-            # Cleanup on failure
+            # Cleanup on failure. The LeaderWorkerSet is created before the
+            # Service, so a Service failure leaves it running unless it is
+            # deleted here as well.
             try:
                 core_v1.delete_namespaced_service_account(
                     name=f"{train_job_name}-cache", namespace=namespace
                 )
             except Exception as cleanup_error:
                 logging.error(f"Error cleaning up ServiceAccount: {cleanup_error}")
-            return
+            try:
+                custom_api.delete_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    name=f"{train_job_name}-cache",
+                )
+            except Exception as cleanup_error:
+                logging.error(f"Error cleaning up LeaderWorkerSet: {cleanup_error}")
+            # A failed initialization must fail the Job instead of returning as
+            # if the cache cluster had been created.
+            raise
 
         logging.info("Cache cluster creation completed")

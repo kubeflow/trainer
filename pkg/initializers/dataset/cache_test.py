@@ -329,6 +329,56 @@ def test_download_dataset_service_already_exists():
         mock_core_v1.delete_namespaced_service_account.assert_not_called()
 
 
+def test_download_dataset_service_failure_cleans_up_lws_and_raises():
+    """A Service that fails to create must not leave the LeaderWorkerSet behind,
+    and it must fail the initializer instead of returning successfully."""
+    cache_initializer_instance = CacheInitializer()
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "service-failure-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client"
+    ) as mock_client:
+        mock_core_v1 = MagicMock()
+        mock_custom_api = MagicMock()
+        mock_client.ApiClient.return_value = MagicMock()
+        mock_client.CoreV1Api.return_value = mock_core_v1
+        mock_client.CustomObjectsApi.return_value = mock_custom_api
+
+        mock_custom_api.get_namespaced_custom_object.return_value = {
+            "apiVersion": "trainer.kubeflow.org/v1alpha1",
+            "kind": "TrainJob",
+            "metadata": {"name": "service-failure-job", "uid": "test-uid"},
+        }
+        mock_core_v1.create_namespaced_service.side_effect = ApiException(
+            status=500, reason="Internal Server Error"
+        )
+
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
+
+        # The LeaderWorkerSet was created before the Service, so it is only
+        # cleaned up if the failure path deletes it.
+        mock_custom_api.delete_namespaced_custom_object.assert_called_once_with(
+            group="leaderworkerset.x-k8s.io",
+            version="v1",
+            namespace="test-namespace",
+            plural="leaderworkersets",
+            name="service-failure-job-cache",
+        )
+        mock_core_v1.delete_namespaced_service_account.assert_called_once()
+
+
 def test_download_dataset_service_account_already_exists():
     """ServiceAccount creation should be idempotent when it already exists."""
     cache_initializer_instance = CacheInitializer()
