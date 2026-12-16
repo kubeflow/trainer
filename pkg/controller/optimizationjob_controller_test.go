@@ -503,6 +503,7 @@ func TestReconcileOptimizationJob(t *testing.T) {
 		wantSvcDeleted        bool
 		wantFailureMessage    string
 		wantUntouched         []client.Object
+		wantAbsent            []client.Object
 	}{
 		"completed trial missing objective metric fails optimizationjob": {
 			getInitObjects: func() []client.Object {
@@ -1113,11 +1114,13 @@ func TestReconcileOptimizationJob(t *testing.T) {
 			getInitObjects: func() []client.Object { return []client.Object{getBaseOptJob(), foreignSvc} },
 			wantErr:        true,
 			wantUntouched:  []client.Object{foreignSvc},
+			wantAbsent:     []client.Object{&appsv1.Deployment{ObjectMeta: *foreignSvc.ObjectMeta.DeepCopy()}},
 		},
 		"does not take over a Deployment it does not control": {
 			getInitObjects: func() []client.Object { return []client.Object{getBaseOptJob(), foreignDeploy} },
 			wantErr:        true,
 			wantUntouched:  []client.Object{foreignDeploy},
+			wantAbsent:     []client.Object{&corev1.Service{ObjectMeta: *foreignDeploy.ObjectMeta.DeepCopy()}},
 		},
 	}
 
@@ -1218,6 +1221,12 @@ func TestReconcileOptimizationJob(t *testing.T) {
 				t.Errorf("Unexpected Reconcile() result (-want, +got):\n%s", diff)
 			}
 
+			for _, absent := range tc.wantAbsent {
+				got := absent.DeepCopyObject().(client.Object)
+				if err := baseCli.Get(ctx, client.ObjectKeyFromObject(absent), got); !apierrors.IsNotFound(err) {
+					t.Errorf("expected no %T %q, got error: %v", absent, absent.GetName(), err)
+				}
+			}
 			for _, want := range tc.wantUntouched {
 				got := want.DeepCopyObject().(client.Object)
 				if err := baseCli.Get(ctx, client.ObjectKeyFromObject(want), got); err != nil {

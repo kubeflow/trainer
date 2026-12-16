@@ -441,7 +441,9 @@ func (r *OptimizationJobReconciler) createAlgorithmServiceIfNecessary(ctx contex
 				return false, err
 			}
 			err = fmt.Errorf("%s %q already exists and is not controlled by this OptimizationJob", gvk.Kind, key.Name)
-			r.Recorder.Eventf(optJob, nil, corev1.EventTypeWarning, "AlgorithmServiceConflict", "Creating", "%s", err)
+			// Removing the object triggers no watch, so say how to skip the error backoff.
+			r.Recorder.Eventf(optJob, nil, corev1.EventTypeWarning, "AlgorithmServiceConflict", "Creating",
+				"%s. After removing it, edit the OptimizationJob (e.g. add an annotation) to retry at once", err)
 			return false, err
 		}
 	}
