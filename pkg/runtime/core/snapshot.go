@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/constants"
 )
 
 const (
@@ -115,6 +116,9 @@ func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *train
 
 	// Create ConfigMap ApplyConfiguration with runtime snapshot
 	cmAC := corev1ac.ConfigMap(trainJob.Name+runtimeSnapshotSuffix, trainJob.Namespace).
+		WithLabels(map[string]string{
+			constants.LabelTrainJobName: trainJob.Name,
+		}).
 		WithOwnerReferences(
 			metav1ac.OwnerReference().
 				WithAPIVersion(trainer.GroupVersion.String()).

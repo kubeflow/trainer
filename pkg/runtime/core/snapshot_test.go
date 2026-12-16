@@ -523,9 +523,12 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 				t.Fatalf("Failed to get created ConfigMap: %v", err)
 			}
 
-			// Verify owner reference
+			// Verify owner reference and TrainJob label
 			if len(cm.OwnerReferences) == 0 {
 				t.Fatal("ConfigMap should have owner reference")
+			}
+			if got := cm.Labels[constants.LabelTrainJobName]; got != tc.trainJob.Name {
+				t.Errorf("ConfigMap label %q = %q, want %q", constants.LabelTrainJobName, got, tc.trainJob.Name)
 			}
 
 			// Verify runtime data is stored correctly
