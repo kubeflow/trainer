@@ -1665,6 +1665,16 @@ func MakeConfigMapWrapper(name, ns string) *ConfigMapWrapper {
 	}
 }
 
+func (c *ConfigMapWrapper) WithLabels(labels map[string]string) *ConfigMapWrapper {
+	if c.Labels == nil {
+		c.Labels = make(map[string]string, len(labels))
+	}
+	for k, v := range labels {
+		c.Labels[k] = v
+	}
+	return c
+}
+
 func (c *ConfigMapWrapper) WithData(data map[string]string) *ConfigMapWrapper {
 	if c.Data == nil {
 		c.Data = make(map[string]string, len(data))
@@ -1708,6 +1718,16 @@ func MakeSecretWrapper(name, ns string) *SecretWrapper {
 			},
 		},
 	}
+}
+
+func (s *SecretWrapper) WithLabels(labels map[string]string) *SecretWrapper {
+	if s.Labels == nil {
+		s.Labels = make(map[string]string, len(labels))
+	}
+	for k, v := range labels {
+		s.Labels[k] = v
+	}
+	return s
 }
 
 func (s *SecretWrapper) WithType(t corev1.SecretType) *SecretWrapper {

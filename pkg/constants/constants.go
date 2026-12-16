@@ -40,6 +40,9 @@ const (
 	// trainer.kubeflow.org/trainjob-ancestor-step: trainer              - trainJob.spec.trainer
 	LabelTrainJobAncestor string = "trainer.kubeflow.org/trainjob-ancestor-step"
 
+	// LabelTrainJobName identifies child ConfigMaps and Secrets managed for a TrainJob.
+	LabelTrainJobName string = "trainer.kubeflow.org/trainjob-name"
+
 	// LabelSupport indicates support status for a runtime, e.g. "deprecated".
 	LabelSupport string = "trainer.kubeflow.org/support"
 
