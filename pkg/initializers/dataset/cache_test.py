@@ -449,6 +449,10 @@ def test_download_dataset_service_failure_does_not_create_lws():
 
         mock_custom_api.create_namespaced_custom_object.assert_not_called()
         mock_core_v1.delete_namespaced_service_account.assert_called_once()
+        # The rollback carries the UID the create returned, so it can only ever
+        # delete the ServiceAccount this attempt made.
+        mock_client.V1DeleteOptions.assert_called_once()
+        mock_client.V1Preconditions.assert_called_once_with(uid="sa-uid-123")
 
 
 def test_download_dataset_does_not_delete_preexisting_service_account():
