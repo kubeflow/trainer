@@ -15,6 +15,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from kubernetes import client
 from kubernetes.client.rest import ApiException
 
 import pkg.initializers.utils.utils as utils
@@ -330,8 +331,8 @@ def test_download_dataset_service_already_exists():
 
 
 def test_download_dataset_service_failure_cleans_up_lws_and_raises():
-    """A Service that fails to create must not leave the LeaderWorkerSet behind,
-    and it must fail the initializer instead of returning successfully."""
+    """A Service that fails to create must not leave the LeaderWorkerSet or the
+    Service behind, and it must fail the initializer instead of returning."""
     cache_initializer_instance = CacheInitializer()
     config = {
         "storage_uri": "cache://test_schema/test_table",
@@ -347,18 +348,27 @@ def test_download_dataset_service_failure_cleans_up_lws_and_raises():
     with patch(
         "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
     ), patch("pkg.initializers.dataset.cache.config"), patch(
-        "pkg.initializers.dataset.cache.client"
-    ) as mock_client:
+        "pkg.initializers.dataset.cache.client.ApiClient"
+    ), patch(
+        "pkg.initializers.dataset.cache.client.CoreV1Api"
+    ) as mock_core_v1_cls, patch(
+        "pkg.initializers.dataset.cache.client.CustomObjectsApi"
+    ) as mock_custom_api_cls:
         mock_core_v1 = MagicMock()
         mock_custom_api = MagicMock()
-        mock_client.ApiClient.return_value = MagicMock()
-        mock_client.CoreV1Api.return_value = mock_core_v1
-        mock_client.CustomObjectsApi.return_value = mock_custom_api
+        mock_core_v1_cls.return_value = mock_core_v1
+        mock_custom_api_cls.return_value = mock_custom_api
 
         mock_custom_api.get_namespaced_custom_object.return_value = {
             "apiVersion": "trainer.kubeflow.org/v1alpha1",
             "kind": "TrainJob",
             "metadata": {"name": "service-failure-job", "uid": "test-uid"},
+        }
+        mock_custom_api.create_namespaced_custom_object.return_value = {
+            "metadata": {
+                "name": "service-failure-job-cache",
+                "uid": "lws-uid-123",
+            }
         }
         mock_core_v1.create_namespaced_service.side_effect = ApiException(
             status=500, reason="Internal Server Error"
@@ -368,14 +378,66 @@ def test_download_dataset_service_failure_cleans_up_lws_and_raises():
             cache_initializer_instance.download_dataset()
 
         # The LeaderWorkerSet was created before the Service, so it is only
-        # cleaned up if the failure path deletes it.
-        mock_custom_api.delete_namespaced_custom_object.assert_called_once_with(
-            group="leaderworkerset.x-k8s.io",
-            version="v1",
-            namespace="test-namespace",
-            plural="leaderworkersets",
-            name="service-failure-job-cache",
+        # cleaned up if the failure path deletes it, and the delete carries the
+        # UID of the object this attempt created.
+        mock_custom_api.delete_namespaced_custom_object.assert_called_once()
+        delete_kwargs = mock_custom_api.delete_namespaced_custom_object.call_args.kwargs
+        assert delete_kwargs["group"] == "leaderworkerset.x-k8s.io"
+        assert delete_kwargs["version"] == "v1"
+        assert delete_kwargs["namespace"] == "test-namespace"
+        assert delete_kwargs["plural"] == "leaderworkersets"
+        assert delete_kwargs["name"] == "service-failure-job-cache"
+        assert isinstance(delete_kwargs["body"], client.V1DeleteOptions)
+        assert delete_kwargs["body"].preconditions.uid == "lws-uid-123"
+
+        mock_core_v1.delete_namespaced_service.assert_called_once_with(
+            name="service-failure-job-cache-service", namespace="test-namespace"
         )
+        mock_core_v1.delete_namespaced_service_account.assert_called_once()
+
+
+def test_download_dataset_lws_creation_failure_skips_lws_delete():
+    """When the LeaderWorkerSet itself was never created, cleanup must not try to
+    delete one, so a same-named object from an earlier attempt is left alone."""
+    cache_initializer_instance = CacheInitializer()
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "lws-failure-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client.ApiClient"
+    ), patch(
+        "pkg.initializers.dataset.cache.client.CoreV1Api"
+    ) as mock_core_v1_cls, patch(
+        "pkg.initializers.dataset.cache.client.CustomObjectsApi"
+    ) as mock_custom_api_cls:
+        mock_core_v1 = MagicMock()
+        mock_custom_api = MagicMock()
+        mock_core_v1_cls.return_value = mock_core_v1
+        mock_custom_api_cls.return_value = mock_custom_api
+
+        mock_custom_api.get_namespaced_custom_object.return_value = {
+            "apiVersion": "trainer.kubeflow.org/v1alpha1",
+            "kind": "TrainJob",
+            "metadata": {"name": "lws-failure-job", "uid": "test-uid"},
+        }
+        mock_custom_api.create_namespaced_custom_object.side_effect = ApiException(
+            status=409, reason="AlreadyExists"
+        )
+
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
+
+        mock_custom_api.delete_namespaced_custom_object.assert_not_called()
         mock_core_v1.delete_namespaced_service_account.assert_called_once()
 
 
