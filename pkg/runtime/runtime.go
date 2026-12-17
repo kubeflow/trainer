@@ -350,6 +350,37 @@ func ReplicatedJobReplicas(info *Info, rJobName string) int32 {
 	return constants.DefaultJobReplicas
 }
 
+// replicatedJobTemplateJobSpec returns the parallelism and completions set in the Job template
+// of the replicatedJob with the given name from the Info object. A value that is not set is nil.
+func replicatedJobTemplateJobSpec(info *Info, rJobName string) (parallelism, completions *int32) {
+	if jobSetSpec, ok := TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info); ok {
+		for _, rJob := range jobSetSpec.ReplicatedJobs {
+			if ptr.Deref(rJob.Name, "") == rJobName && rJob.Template != nil && rJob.Template.Spec != nil {
+				return rJob.Template.Spec.Parallelism, rJob.Template.Spec.Completions
+			}
+		}
+	}
+	return nil, nil
+}
+
+// IsTrainerPodSet returns true if the PodSet runs the trainer. Runtimes mark it with the trainer
+// ancestor label, except for MPI runtimes where the label is on the launcher and the trainer
+// is the PodSet named node.
+func IsTrainerPodSet(ps PodSet) bool {
+	return ptr.Deref(ps.Ancestor, "") == constants.AncestorTrainer || ps.Name == constants.Node
+}
+
+// EffectiveCompletions returns the completions of a replicated Job given the number of Pods it
+// runs. Completions follow the Pod count, except for a Job that is not the trainer and whose Pod
+// count equals the parallelism of its template: it keeps the completions of its template, so
+// an Indexed initializer processing 8 shards 2 at a time still runs all 8.
+func EffectiveCompletions(isTrainer bool, podsPerReplica int32, templateParallelism, templateCompletions *int32) int32 {
+	if !isTrainer && templateCompletions != nil && ptr.Deref(templateParallelism, 1) == podsPerReplica {
+		return *templateCompletions
+	}
+	return podsPerReplica
+}
+
 // MaxTrainJobNameLength returns the maximum allowed length of a TrainJob name across all
 // PodSets in the Info object for the given TrainJob.
 // If no PodSets are defined, it returns validation.DNS1035LabelMaxLength.
@@ -373,7 +404,8 @@ func MaxTrainJobNameLength(info *Info, trainJob *trainer.TrainJob) int {
 			}
 		}
 
-		completions := count / replicas
+		templateParallelism, templateCompletions := replicatedJobTemplateJobSpec(info, rJobName)
+		completions := EffectiveCompletions(IsTrainerPodSet(ps), count/replicas, templateParallelism, templateCompletions)
 		if completions < 1 {
 			completions = 1
 		}
