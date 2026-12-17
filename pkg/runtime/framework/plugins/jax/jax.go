@@ -50,13 +50,23 @@ func (j *Jax) Name() string {
 }
 
 func (j *Jax) Validate(_ context.Context, runtimeInfo *runtime.Info, _, newObj *trainer.TrainJob) (admission.Warnings, field.ErrorList) {
-	return nil, nil
+	if runtimeInfo == nil || runtimeInfo.RuntimePolicy.MLPolicySource == nil || runtimeInfo.RuntimePolicy.MLPolicySource.JAX == nil {
+		return nil, nil
+	}
+	return nil, runtime.ValidateTrainerPortTemplate(runtimeInfo, newObj)
 }
 
 func (j *Jax) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) error {
 	// Check if JAX MLPolicy is enabled
 	if info == nil || info.RuntimePolicy.MLPolicySource == nil || info.RuntimePolicy.MLPolicySource.JAX == nil {
 		return nil
+	}
+
+	// The coordinator port is shared by JAX_COORDINATOR_ADDRESS and the containerPort,
+	// so it is resolved once per TrainJob.
+	trainerPort, err := runtime.TrainerPort(trainJob)
+	if err != nil {
+		return err
 	}
 
 	// Find the trainer PodSet
@@ -98,12 +108,15 @@ func (j *Jax) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 						trainJob.Name,
 						constants.Node,
 						trainJob.Name,
-						constants.ContainerTrainerPort)),
+						trainerPort)),
 			)
 		}
 
-		// Add container port for the headless service (needed for pod-to-pod communication)
-		apply.UpsertPort(&trainerContainer.Ports, *corev1ac.ContainerPort().WithContainerPort(constants.ContainerTrainerPort))
+		// Add container port for the headless service (needed for pod-to-pod communication),
+		// migrating any port the runtime template declared for the upstream default.
+		if err := runtime.UpsertTrainerPort(&trainerContainer.Ports, trainerPort); err != nil {
+			return err
+		}
 	}
 
 	return nil

@@ -71,6 +71,26 @@ const (
 	// ContainerTrainerPort is the default port for the trainer nodes communication.
 	ContainerTrainerPort int32 = 29500
 
+	// TrainerPortAnnotation overrides the trainer rendezvous port per TrainJob.
+	// Value is either TrainerPortAuto or an integer in [TrainerPortMin, TrainerPortMax].
+	// Unset or blank means ContainerTrainerPort. The annotation is immutable after creation.
+	TrainerPortAnnotation string = "trainer.kubeflow.org/trainer-port"
+
+	// TrainerPortAuto requests a stable per-TrainJob port hashed into the trainer port range.
+	TrainerPortAuto string = "auto"
+
+	// TrainerPortMin and TrainerPortMax bound the explicit ports accepted by TrainerPortAnnotation,
+	// excluding privileged and out-of-range ports.
+	TrainerPortMin int32 = 1024
+	TrainerPortMax int32 = 65535
+
+	// TrainerPortRangeStart and TrainerPortRangeSize bound the per-TrainJob hashed ports chosen by
+	// TrainerPortAuto. The range stays below the default NodePort range (30000-32767) so
+	// host-network trainer pods do not compete with Services for the same numbers. Explicit ports
+	// are the user's responsibility and are only bounded by TrainerPortMin/TrainerPortMax.
+	TrainerPortRangeStart int32 = 20000
+	TrainerPortRangeSize  int32 = 10000
+
 	// PodGroupKind is the Kind name for the PodGroup.
 	PodGroupKind string = "PodGroup"
 
