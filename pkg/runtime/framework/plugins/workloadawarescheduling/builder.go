@@ -21,6 +21,7 @@ import (
 
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder"
 	"k8s.io/utils/ptr"
@@ -113,7 +114,7 @@ func newItem(name string, path *field.Path, minCount int32, priorityClassName st
 
 // minCount returns the gang size of a PodGroupTemplate for the given ReplicatedJobs, which is the
 // number of Pods of the ReplicatedJobs. The ReplicatedJobs which depend on another ReplicatedJob of
-// the same PodGroupTemplate are excluded.
+// the same PodGroupTemplate, directly or transitively, are excluded.
 func minCount(podSets runtime.PodSets, jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, rJobNames []string) int32 {
 	var podCount int32
 	for _, rJobName := range rJobNames {
@@ -123,9 +124,7 @@ func minCount(podSets runtime.PodSets, jobSetSpec *jobsetv1alpha2ac.JobSetSpecAp
 		}
 		replicas := int32(1)
 		if rJob := findReplicatedJob(jobSetSpec, rJobName); rJob != nil {
-			if slices.ContainsFunc(rJob.DependsOn, func(dep jobsetv1alpha2ac.DependsOnApplyConfiguration) bool {
-				return slices.Contains(rJobNames, ptr.Deref(dep.Name, ""))
-			}) {
+			if hasGroupDependency(jobSetSpec, rJobName, rJobNames) {
 				continue
 			}
 			replicas = ptr.Deref(rJob.Replicas, 1)
@@ -133,6 +132,33 @@ func minCount(podSets runtime.PodSets, jobSetSpec *jobsetv1alpha2ac.JobSetSpecAp
 		podCount += ptr.Deref(ps.Count, 1) * replicas
 	}
 	return podCount
+}
+
+// hasGroupDependency reports whether a prerequisite belongs to the same group,
+// including prerequisites reached through ReplicatedJobs in other groups.
+func hasGroupDependency(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, name string, group []string) bool {
+	pending := []string{name}
+	visited := sets.New[string]()
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visited.Has(current) {
+			continue
+		}
+		visited.Insert(current)
+		rJob := findReplicatedJob(jobSetSpec, current)
+		if rJob == nil {
+			continue
+		}
+		for _, dependency := range rJob.DependsOn {
+			dependencyName := ptr.Deref(dependency.Name, "")
+			if slices.Contains(group, dependencyName) {
+				return true
+			}
+			pending = append(pending, dependencyName)
+		}
+	}
+	return false
 }
 
 // priorityClassName returns the priorityClassName of the ReplicatedJob Pod template.
