@@ -274,6 +274,10 @@ test-e2e-setup-cluster-was: kind ## Setup Kind cluster with Workload-Aware Sched
 test-e2e: ginkgo ## Run Go e2e test.
 	$(GINKGO) -v ./test/e2e/...
 
+.PHONY: test-e2e-upgrade
+test-e2e-upgrade: kind ginkgo ## Run the upgrade e2e test from the last release to this build. (Set UPGRADE_FROM_VERSION to pick the release)
+	KIND=$(KIND) GINKGO=$(GINKGO) K8S_VERSION=$(K8S_VERSION) ./hack/e2e-upgrade.sh
+
 .PHONY: test-e2e-was
 test-e2e-was: ginkgo ## Run Go e2e WAS test.
 	$(GINKGO) -v ./test/e2e-was/...

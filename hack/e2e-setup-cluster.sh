@@ -32,6 +32,7 @@ setup_container_runtime
 # Configure variables.
 export CLUSTER_TYPE=${CLUSTER_TYPE:-"cpu"}
 INSTALL_METHOD=${INSTALL_METHOD:-kustomize}
+UPGRADE_TEST=${UPGRADE_TEST:-false}
 KIND=${KIND:-./bin/kind}
 KIND_NODE_VERSION=kindest/node:v${K8S_VERSION}
 NAMESPACE="kubeflow-system"
@@ -51,7 +52,8 @@ print_cluster_info() {
   kubectl cluster-info
   kubectl get nodes
   kubectl get pods -n ${NAMESPACE}
-  kubectl describe pod -n ${NAMESPACE}
+  # Debug output only: a Pod deleted mid-describe (e.g. after an upgrade) must not fail the run.
+  kubectl describe pod -n ${NAMESPACE} || true
 }
 
 # ==========================================
@@ -109,6 +111,9 @@ if [ "${CLUSTER_TYPE}" = "gpu" ]; then
   done
   kubectl get pods -n gpu-operator
   kubectl get nodes -o=custom-columns=NAME:.metadata.name,GPU:'.status.allocatable.nvidia\.com/gpu'
+elif [ "${UPGRADE_TEST}" = "true" ]; then
+  # hack/e2e-upgrade.sh creates the cluster and installs the last release first.
+  echo "Reuse existing Kind cluster ${CLUSTER_NAME}"
 else
   echo "Create Kind cluster"
   ${KIND} create cluster --name "${CLUSTER_NAME}" --image "${KIND_NODE_VERSION}"
@@ -148,22 +153,24 @@ ${CONTAINER_RUNTIME} build . -f cmd/trainer-controller-manager/Dockerfile -t ${C
 echo "Build DeepSpeed runtime image"
 ${CONTAINER_RUNTIME} build . -f cmd/runtimes/deepspeed/Dockerfile -t ${DEEPSPEED_RUNTIME_CI_IMAGE}
 
-echo "Pull JAX runtime image"
-${CONTAINER_RUNTIME} pull ${JAX_RUNTIME_IMAGE}
-
 echo "Load common Kubeflow Trainer and Runtime images into Kind"
 load_image_to_kind "${CONTROLLER_MANAGER_CI_IMAGE}" "${CLUSTER_NAME}"
 load_image_to_kind "${DEEPSPEED_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
-load_image_to_kind "${JAX_RUNTIME_IMAGE}" "${CLUSTER_NAME}"
 
-if [ "${CLUSTER_TYPE}" = "gpu" ]; then
+if [ "${UPGRADE_TEST}" = "true" ]; then
+  echo "Skip the other runtime images"
+elif [ "${CLUSTER_TYPE}" = "gpu" ]; then
   ${CONTAINER_RUNTIME} build . -f cmd/initializers/dataset/Dockerfile -t ${DATASET_INITIALIZER_CI_IMAGE}
   ${CONTAINER_RUNTIME} build . -f cmd/initializers/model/Dockerfile -t ${MODEL_INITIALIZER_CI_IMAGE}
   ${CONTAINER_RUNTIME} build . -f cmd/trainers/torchtune/Dockerfile -t ${TRAINER_CI_IMAGE}
   echo "Build MLX runtime image"
   ${CONTAINER_RUNTIME} build . -f cmd/runtimes/mlx/Dockerfile -t ${MLX_RUNTIME_CI_IMAGE}
 
+  echo "Pull JAX runtime image"
+  ${CONTAINER_RUNTIME} pull ${JAX_RUNTIME_IMAGE}
+
   echo "Load GPU runtime images into Kind"
+  load_image_to_kind "${JAX_RUNTIME_IMAGE}" "${CLUSTER_NAME}"
   load_image_to_kind "${DATASET_INITIALIZER_CI_IMAGE}" "${CLUSTER_NAME}"
   load_image_to_kind "${MODEL_INITIALIZER_CI_IMAGE}" "${CLUSTER_NAME}"
   load_image_to_kind "${TRAINER_CI_IMAGE}" "${CLUSTER_NAME}"
@@ -178,7 +185,11 @@ else
   echo "Pull Torch distributed runtime image"
   ${CONTAINER_RUNTIME} pull ${TORCH_DISTRIBUTED_IMAGE}
 
+  echo "Pull JAX runtime image"
+  ${CONTAINER_RUNTIME} pull ${JAX_RUNTIME_IMAGE}
+
   echo "Load CPU runtime images into Kind"
+  load_image_to_kind "${JAX_RUNTIME_IMAGE}" "${CLUSTER_NAME}"
   load_image_to_kind "${XGBOOST_RUNTIME_CI_IMAGE}" "${CLUSTER_NAME}"
   load_image_to_kind "${OPTUNA_SUGGESTION_IMAGE}" "${CLUSTER_NAME}"
   load_image_to_kind "${TORCH_DISTRIBUTED_IMAGE}" "${CLUSTER_NAME}"
@@ -213,8 +224,11 @@ EOF
   kubectl apply --server-side -k "${E2E_MANIFESTS_DIR}"
 
   echo "Wait for Kubeflow Trainer to be ready"
-  (kubectl wait deploy/kubeflow-trainer-controller-manager --for=condition=available -n ${NAMESPACE} --timeout ${TIMEOUT} &&
-    kubectl wait pods --for=condition=ready -n ${NAMESPACE} --timeout ${TIMEOUT} --all) ||
+  # rollout status, not wait --for=condition=available: on an upgrade the old
+  # Deployment is already available, and the old Pods must be gone before we go on.
+  # No `kubectl wait pods --all`: it can catch a terminating old Pod and time out.
+  (kubectl rollout status deploy/kubeflow-trainer-controller-manager -n ${NAMESPACE} --timeout ${TIMEOUT} &&
+    kubectl rollout status deploy/jobset-controller-manager -n ${NAMESPACE} --timeout ${TIMEOUT}) ||
     (
       echo "Failed to wait until Kubeflow Trainer is ready" &&
         kubectl get pods -n ${NAMESPACE} &&
@@ -246,6 +260,13 @@ EOF
     newTag: "${CI_IMAGE_TAG}"
 EOF
 
+  # Retry: right after an upgrade the webhook Service can still point at the old Pod.
+  if [ "${UPGRADE_TEST}" = "true" ]; then
+    for _ in 1 2 3 4 5; do
+      kubectl apply --server-side --dry-run=server -k "${E2E_RUNTIMES_DIR}" && break
+      sleep 10
+    done
+  fi
   kubectl apply --server-side -k "${E2E_RUNTIMES_DIR}" || (
     kubectl logs -n ${NAMESPACE} -l app.kubernetes.io/name=trainer &&
       print_cluster_info &&
