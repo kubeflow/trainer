@@ -2309,7 +2309,207 @@ test-job-node-0-1.test-job slots=8
 						},
 					).
 					Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+					TrainJobStatus(constants.Launcher, metav1.NamespaceDefault, "test-job").
 					Obj(),
+			},
+		},
+		"succeeded to build JobSet with OpenMPI launcher carrying trainer ancestor and runLauncherAsNode true": {
+			ObjCmpOpts: cmp.Options{
+				cmp.Comparer(testingutil.MPISecretDataComparer),
+			},
+			trainingRuntime: func() *trainer.TrainingRuntime {
+				rt := testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").
+					RuntimeSpec(
+						testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+							WithMLPolicy(
+								testingutil.MakeMLPolicyWrapper().
+									WithNumNodes(1).
+									WithMLPolicySource(*testingutil.MakeMLPolicySourceWrapper().
+										MPIPolicy(ptr.To[int32](1), trainer.MPIImplementationOpenMPI, ptr.To("/root/.ssh"), ptr.To(true)).
+										Obj(),
+									).
+									Obj(),
+							).
+							LauncherReplica().
+							Replicas(1, constants.Launcher).
+							Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+							Obj(),
+					).
+					Obj()
+				for i := range rt.Spec.Template.Spec.ReplicatedJobs {
+					rJob := &rt.Spec.Template.Spec.ReplicatedJobs[i]
+					switch rJob.Name {
+					case constants.Launcher:
+						rJob.Template.Labels = map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer}
+					case constants.Node:
+						rJob.Template.Labels = nil
+					}
+				}
+				return rt
+			}(),
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("uid").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				Trainer(
+					testingutil.MakeTrainJobTrainerWrapper().
+						NumNodes(3).
+						NumProcPerNode(4).
+						Obj(),
+				).
+				Obj(),
+			wantObjs: []runtime.Object{
+				testingutil.MakeConfigMapWrapper(fmt.Sprintf("test-job%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "uid").
+					WithData(map[string]string{
+						constants.MPIHostfileName: `test-job-launcher-0-0.test-job slots=4
+test-job-node-0-0.test-job slots=4
+test-job-node-0-1.test-job slots=4
+`,
+					}).
+					Obj(),
+				testingutil.MakeSecretWrapper(fmt.Sprintf("test-job%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "uid").
+					WithImmutable(true).
+					WithData(map[string][]byte{
+						corev1.SSHAuthPrivateKey:  []byte("EXIST"),
+						constants.MPISSHPublicKey: []byte("EXIST"),
+					}).
+					WithType(corev1.SecretTypeSSHAuth).
+					Obj(),
+				func() *jobsetv1alpha2.JobSet {
+					js := testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+						ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "uid").
+						LauncherReplica().
+						Replicas(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Launcher).
+						Parallelism(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Launcher).
+						Completions(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Launcher).
+						NumNodes(2).
+						Volumes(constants.Launcher,
+							corev1.Volume{
+								Name: constants.MPISSHAuthVolumeName,
+								VolumeSource: corev1.VolumeSource{
+									Secret: &corev1.SecretVolumeSource{
+										SecretName:  fmt.Sprintf("test-job%s", constants.MPISSHAuthSecretSuffix),
+										DefaultMode: ptr.To(constants.MPISSHAuthDefaultMode),
+										Items: []corev1.KeyToPath{
+											{
+												Key:  corev1.SSHAuthPrivateKey,
+												Path: constants.MPISSHPrivateKeyFile,
+												Mode: ptr.To(constants.MPISSHPrivateKeyFileMode),
+											},
+											{
+												Key:  constants.MPISSHPublicKey,
+												Path: constants.MPISSHPublicKeyFile,
+												Mode: ptr.To(constants.MPISSHPublicKeyFileMode),
+											},
+											{
+												Key:  constants.MPISSHPublicKey,
+												Path: constants.MPISSHAuthorizedKeys,
+												Mode: ptr.To(constants.MPISSHPublicKeyFileMode),
+											},
+										},
+									},
+								},
+							},
+							corev1.Volume{
+								Name: constants.MPIHostfileVolumeName,
+								VolumeSource: corev1.VolumeSource{
+									ConfigMap: &corev1.ConfigMapVolumeSource{
+										LocalObjectReference: corev1.LocalObjectReference{
+											Name: fmt.Sprintf("test-job%s", constants.MPIHostfileConfigMapSuffix),
+										},
+										Items: []corev1.KeyToPath{{
+											Key:  constants.MPIHostfileName,
+											Path: constants.MPIHostfileName,
+											Mode: ptr.To[int32](0444),
+										}},
+									},
+								},
+							},
+						).
+						Volumes(constants.Node,
+							corev1.Volume{
+								Name: constants.MPISSHAuthVolumeName,
+								VolumeSource: corev1.VolumeSource{
+									Secret: &corev1.SecretVolumeSource{
+										SecretName:  fmt.Sprintf("test-job%s", constants.MPISSHAuthSecretSuffix),
+										DefaultMode: ptr.To(constants.MPISSHAuthDefaultMode),
+										Items: []corev1.KeyToPath{
+											{
+												Key:  corev1.SSHAuthPrivateKey,
+												Path: constants.MPISSHPrivateKeyFile,
+												Mode: ptr.To(constants.MPISSHPrivateKeyFileMode),
+											},
+											{
+												Key:  constants.MPISSHPublicKey,
+												Path: constants.MPISSHPublicKeyFile,
+												Mode: ptr.To(constants.MPISSHPublicKeyFileMode),
+											},
+											{
+												Key:  constants.MPISSHPublicKey,
+												Path: constants.MPISSHAuthorizedKeys,
+												Mode: ptr.To(constants.MPISSHPublicKeyFileMode),
+											},
+										},
+									},
+								},
+							},
+						).
+						VolumeMounts(constants.Launcher, constants.Node,
+							corev1.VolumeMount{Name: constants.MPISSHAuthVolumeName, MountPath: "/root/.ssh"},
+							corev1.VolumeMount{Name: constants.MPIHostfileVolumeName, MountPath: constants.MPIHostfileDir},
+						).
+						VolumeMounts(constants.Node, constants.Node,
+							corev1.VolumeMount{Name: constants.MPISSHAuthVolumeName, MountPath: "/root/.ssh"},
+						).
+						Env(constants.Launcher, constants.Node,
+							corev1.EnvVar{
+								Name:  constants.OpenMPIEnvHostFileLocation,
+								Value: fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName),
+							},
+							corev1.EnvVar{
+								Name:  constants.OpenMPIEnvKeepFQDNHostNames,
+								Value: "true",
+							},
+							corev1.EnvVar{
+								Name:  constants.OpenMPIEnvDefaultSlots,
+								Value: "4",
+							},
+							corev1.EnvVar{
+								Name:  constants.OpenMPIEnvKeyRSHArgs,
+								Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+							},
+							corev1.EnvVar{
+								Name:  constants.PRTEEnvHostFileLocation,
+								Value: fmt.Sprintf("%s/%s", constants.MPIHostfileDir, constants.MPIHostfileName),
+							},
+							corev1.EnvVar{
+								Name:  constants.PRTEEnvKeepFQDNHostNames,
+								Value: "false",
+							},
+							corev1.EnvVar{
+								Name:  constants.PRTEEnvDefaultSlots,
+								Value: "4",
+							},
+							corev1.EnvVar{
+								Name:  constants.PRTEEnvKeySSHArgs,
+								Value: constants.OpenMPIEnvDefaultValueRSHArgs,
+							},
+						).
+						Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+						TrainJobStatus(constants.Launcher, metav1.NamespaceDefault, "test-job").
+						Obj()
+					for i := range js.Spec.ReplicatedJobs {
+						rJob := &js.Spec.ReplicatedJobs[i]
+						switch rJob.Name {
+						case constants.Launcher:
+							rJob.Template.Labels = map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer}
+						case constants.Node:
+							rJob.Template.Labels = nil
+						}
+					}
+					return js
+				}(),
 			},
 		},
 		"merged resourcesPerNode keeps runtime resources when trainjob sets gpu only": {
