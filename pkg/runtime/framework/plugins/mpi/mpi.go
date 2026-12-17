@@ -29,8 +29,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -49,6 +47,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 )
 
 // TODO : Support MPICH and IntelMPI implementations.
@@ -302,32 +301,15 @@ func (m *MPI) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.T
 	var objects []apiruntime.ApplyConfiguration
 
 	// SSHAuthSecret is immutable.
-	secretKey := client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}
-	secretObj := &corev1.Secret{}
-	if err := m.client.Get(ctx, secretKey, secretObj); err != nil {
-		if !apierrors.IsNotFound(err) {
+	if err := cachemigration.GetOrMigrateTrainJobSecret(ctx, m.client, client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}, trainJob); err != nil {
+		if client.IgnoreNotFound(err) != nil {
 			return nil, err
 		}
-		foundUncached := false
-		if uncached := runtime.UncachedReader(m.client); uncached != nil {
-			if uncachedErr := uncached.Get(ctx, secretKey, secretObj); uncachedErr == nil {
-				foundUncached = true
-				if owner := metav1.GetControllerOf(secretObj); owner != nil && owner.UID == trainJob.UID {
-					if patchErr := runtime.EnsureTrainJobLabel(ctx, m.client, secretObj, trainJob.Name); patchErr != nil {
-						return nil, fmt.Errorf("labeling SSH Auth secret: %w", patchErr)
-					}
-				}
-			} else if !apierrors.IsNotFound(uncachedErr) {
-				return nil, uncachedErr
-			}
+		secret, err := m.buildSSHAuthSecret(trainJob)
+		if err != nil {
+			return nil, fmt.Errorf("failed to build SSH Auth secret: %w", err)
 		}
-		if !foundUncached {
-			secret, err := m.buildSSHAuthSecret(trainJob)
-			if err != nil {
-				return nil, fmt.Errorf("failed to build SSH Auth secret: %w", err)
-			}
-			objects = append(objects, secret)
-		}
+		objects = append(objects, secret)
 	}
 	return append(objects, m.buildHostFileConfigMap(info, trainJob)), nil
 }
@@ -350,9 +332,6 @@ func (m *MPI) buildSSHAuthSecret(trainJob *trainer.TrainJob) (*corev1ac.SecretAp
 		return nil, err
 	}
 	return corev1ac.Secret(sshAuthSecretName(trainJob.Name), trainJob.Namespace).
-		WithLabels(map[string]string{
-			constants.LabelTrainJobName: trainJob.Name,
-		}).
 		WithType(corev1.SecretTypeSSHAuth).
 		WithData(map[string][]byte{
 			corev1.SSHAuthPrivateKey:  privatePEM,
@@ -388,9 +367,6 @@ func (m *MPI) buildHostFileConfigMap(info *runtime.Info, trainJob *trainer.Train
 		}
 	}
 	return corev1ac.ConfigMap(fmt.Sprintf("%s%s", trainJob.Name, constants.MPIHostfileConfigMapSuffix), trainJob.Namespace).
-		WithLabels(map[string]string{
-			constants.LabelTrainJobName: trainJob.Name,
-		}).
 		WithData(map[string]string{
 			constants.MPIHostfileName: hostFile.String(),
 		}).

@@ -27,7 +27,6 @@ import (
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
-	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/util/cert"
 )
 
@@ -66,7 +65,6 @@ func MakeWebhookCertSecret(caCert string) *corev1.Secret {
 // MakeTrainJobStatusConfigMap returns the TLS ConfigMap created by the TrainJobStatus plugin.
 func MakeTrainJobStatusConfigMap(namespace, trainJobName, uid, caCert string) *corev1.ConfigMap {
 	return MakeConfigMapWrapper(fmt.Sprintf("%s-tls-config", trainJobName), namespace).
-		WithLabels(map[string]string{constants.LabelTrainJobName: trainJobName}).
 		ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), trainJobName, uid).
 		WithData(map[string]string{statusCACertKey: caCert}).
 		Obj()

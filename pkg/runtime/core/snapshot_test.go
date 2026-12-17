@@ -35,7 +35,7 @@ import (
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
-	"github.com/kubeflow/trainer/v2/pkg/runtime"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
@@ -740,7 +740,7 @@ spec:
 			},
 		}).Build()
 
-	c := runtime.WithAPIReader(filteredClient, rawClient)
+	c := cachemigration.WithAPIReader(filteredClient, rawClient)
 
 	// ValidateObjects path remains read-only while reading the pre-upgrade snapshot.
 	if err := getRuntimeSnapshot(ctx, c, trainJob, &trainer.TrainingRuntime{}); err != nil {

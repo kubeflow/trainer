@@ -45,6 +45,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
@@ -265,7 +266,6 @@ func TestMPI(t *testing.T) {
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeSecretWrapper(fmt.Sprintf("trainJob%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithImmutable(true).
 					WithType(corev1.SecretTypeSSHAuth).
 					WithData(map[string][]byte{
@@ -275,7 +275,6 @@ func TestMPI(t *testing.T) {
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
 					Obj(),
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: `trainJob-node-1-0.trainJob slots=1
 trainJob-node-1-1.trainJob slots=1
@@ -411,7 +410,6 @@ trainJob-node-1-1.trainJob slots=1
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeSecretWrapper(fmt.Sprintf("trainJob%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithImmutable(true).
 					WithType(corev1.SecretTypeSSHAuth).
 					WithData(map[string][]byte{
@@ -421,7 +419,6 @@ trainJob-node-1-1.trainJob slots=1
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
 					Obj(),
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: `trainJob-node-1-0.trainJob slots=2
 `,
@@ -558,7 +555,6 @@ trainJob-node-1-1.trainJob slots=1
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeSecretWrapper(fmt.Sprintf("trainJob%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithImmutable(true).
 					WithType(corev1.SecretTypeSSHAuth).
 					WithData(map[string][]byte{
@@ -568,7 +564,6 @@ trainJob-node-1-1.trainJob slots=1
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
 					Obj(),
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: `trainJob-node-1-0.trainJob slots=5
 `,
@@ -756,7 +751,6 @@ trainJob-node-1-1.trainJob slots=1
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeSecretWrapper(fmt.Sprintf("trainJob%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithImmutable(true).
 					WithType(corev1.SecretTypeSSHAuth).
 					WithData(map[string][]byte{
@@ -766,7 +760,6 @@ trainJob-node-1-1.trainJob slots=1
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
 					Obj(),
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: `trainJob-launcher-0-0.trainJob slots=1
 trainJob-node-1-0.trainJob slots=1
@@ -958,7 +951,6 @@ trainJob-node-1-0.trainJob slots=1
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeSecretWrapper(fmt.Sprintf("trainJob%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithImmutable(true).
 					WithType(corev1.SecretTypeSSHAuth).
 					WithData(map[string][]byte{
@@ -968,7 +960,6 @@ trainJob-node-1-0.trainJob slots=1
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
 					Obj(),
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: `trainJob-launcher-0-0.trainJob slots=1
 trainJob-node-1-0.trainJob slots=1
@@ -1148,7 +1139,6 @@ trainJob-node-1-0.trainJob slots=1
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeSecretWrapper(fmt.Sprintf("trainJob%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithImmutable(true).
 					WithType(corev1.SecretTypeSSHAuth).
 					WithData(map[string][]byte{
@@ -1158,7 +1148,6 @@ trainJob-node-1-0.trainJob slots=1
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
 					Obj(),
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: `trainJob-launcher-0-0.trainJob slots=1
 `,
@@ -1252,7 +1241,6 @@ trainJob-node-1-0.trainJob slots=1
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: `trainJob-launcher-0-0.trainJob slots=1
 `,
@@ -1445,7 +1433,6 @@ trainJob-node-1-0.trainJob slots=1
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeSecretWrapper(fmt.Sprintf("trainJob%s", constants.MPISSHAuthSecretSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithImmutable(true).
 					WithType(corev1.SecretTypeSSHAuth).
 					WithData(map[string][]byte{
@@ -1455,7 +1442,6 @@ trainJob-node-1-0.trainJob slots=1
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
 					Obj(),
 				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "trainJob"}).
 					WithData(map[string]string{
 						constants.MPIHostfileName: "",
 					}).
@@ -1552,7 +1538,7 @@ func TestBuildPreUpgradeSSHAuthSecret(t *testing.T) {
 			},
 		}).Build()
 
-	p, err := New(ctx, runtime.WithAPIReader(filteredClient, rawClient), nil, nil)
+	p, err := New(ctx, cachemigration.WithAPIReader(filteredClient, rawClient), nil, nil)
 	if err != nil {
 		t.Fatalf("Failed to initialize MPI plugin: %v", err)
 	}

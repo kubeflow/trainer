@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -30,7 +29,7 @@ import (
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
-	"github.com/kubeflow/trainer/v2/pkg/runtime"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 )
 
 const (
@@ -54,7 +53,7 @@ func getOrMigrateRuntimeSnapshot(ctx context.Context, c client.Client, trainJob 
 	if err != nil {
 		return err
 	}
-	if err := runtime.EnsureTrainJobLabel(ctx, c, cm, trainJob.Name); err != nil {
+	if err := cachemigration.EnsureTrainJobLabel(ctx, c, cm, trainJob.Name); err != nil {
 		return fmt.Errorf("labeling runtime snapshot ConfigMap: %w", err)
 	}
 	return nil
@@ -67,13 +66,7 @@ func readRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer
 		Namespace: trainJob.Namespace,
 	}
 
-	err := c.Get(ctx, cmKey, cm)
-	if apierrors.IsNotFound(err) {
-		if uncached := runtime.UncachedReader(c); uncached != nil {
-			err = uncached.Get(ctx, cmKey, cm)
-		}
-	}
-	if err != nil {
+	if err := cachemigration.GetWithFallback(ctx, c, cmKey, cm); err != nil {
 		return nil, err
 	}
 

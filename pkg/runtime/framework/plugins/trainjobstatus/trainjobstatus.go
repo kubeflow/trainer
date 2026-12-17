@@ -207,9 +207,6 @@ func (p *Status) buildStatusServerCaCrtConfigMap(ctx context.Context, trainJob *
 	}
 
 	configMap := corev1ac.ConfigMap(configMapName, trainJob.Namespace).
-		WithLabels(map[string]string{
-			constants.LabelTrainJobName: trainJob.Name,
-		}).
 		WithData(map[string]string{
 			caCertKey: caCertData,
 		}).

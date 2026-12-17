@@ -178,11 +178,9 @@ func TestFlux(t *testing.T) {
 			},
 			wantObjs: []apiruntime.Object{
 				utiltesting.MakeConfigMapWrapper(configMapName, metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "test-job"}).
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "test-uid").
 					Obj(),
 				utiltesting.MakeSecretWrapper(curveSecretName, metav1.NamespaceDefault).
-					WithLabels(map[string]string{constants.LabelTrainJobName: "test-job"}).
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "test-uid").
 					Obj(),
 			},
