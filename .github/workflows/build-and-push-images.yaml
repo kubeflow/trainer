@@ -138,7 +138,7 @@ jobs:
       # Images are never pushed on pull requests, the build is only validated.
       - name: Build and Push By Digest
         id: build
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           platforms: ${{ matrix.platforms }}
           context: .
