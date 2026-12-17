@@ -109,7 +109,9 @@ impl FlightService for WorkerService {
         &self,
         _request: Request<FlightDescriptor>,
     ) -> Result<Response<SchemaResult>, Status> {
-        unimplemented!()
+        Err(Status::unimplemented(
+            "get_schema is not supported by the data cache worker",
+        ))
     }
 
     /// Retrieves data for a specific row range from the cached table.
@@ -187,28 +189,36 @@ impl FlightService for WorkerService {
         &self,
         _request: Request<Streaming<HandshakeRequest>>,
     ) -> Result<Response<Self::HandshakeStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "handshake is not supported by the data cache worker",
+        ))
     }
 
     async fn list_flights(
         &self,
         _request: Request<Criteria>,
     ) -> Result<Response<Self::ListFlightsStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "list_flights is not supported by the data cache worker",
+        ))
     }
 
     async fn get_flight_info(
         &self,
         _request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "get_flight_info is not supported by the data cache worker",
+        ))
     }
 
     async fn poll_flight_info(
         &self,
         _request: Request<FlightDescriptor>,
     ) -> Result<Response<PollInfo>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "poll_flight_info is not supported by the data cache worker",
+        ))
     }
 
     /// Receives file assignments and loads data into the worker's memory table.
@@ -361,21 +371,27 @@ impl FlightService for WorkerService {
         &self,
         _request: Request<Streaming<FlightData>>,
     ) -> Result<Response<Self::DoExchangeStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "do_exchange is not supported by the data cache worker",
+        ))
     }
 
     async fn do_action(
         &self,
         _request: Request<Action>,
     ) -> Result<Response<Self::DoActionStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "do_action is not supported by the data cache worker",
+        ))
     }
 
     async fn list_actions(
         &self,
         _request: Request<Empty>,
     ) -> Result<Response<Self::ListActionsStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "list_actions is not supported by the data cache worker",
+        ))
     }
 }
 
@@ -423,4 +439,74 @@ pub async fn run(
 
     grpc_result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow_flight::flight_service_client::FlightServiceClient;
+    use tonic::Code;
+    use tonic::transport::Channel;
+    use tonic::transport::server::TcpIncoming;
+
+    /// Serves a worker with an empty session on a free local port and returns
+    /// a connected client.
+    async fn start_worker_server() -> FlightServiceClient<Channel> {
+        let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = incoming.local_addr().unwrap();
+        let service = WorkerService {
+            metadata_loc: String::new(),
+            table_name: "test_table".to_string(),
+            schema_name: "test_schema".to_string(),
+            ctx: Arc::new(SessionContext::new()),
+        };
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(FlightServiceServer::new(service))
+                .serve_with_incoming(incoming),
+        );
+        let channel = Channel::from_shared(format!("http://{addr}"))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        FlightServiceClient::new(channel)
+    }
+
+    fn assert_unimplemented<T>(rpc: &str, result: Result<T, Status>) {
+        let status = result
+            .err()
+            .unwrap_or_else(|| panic!("{rpc} returned Ok, expected UNIMPLEMENTED"));
+        assert_eq!(
+            status.code(),
+            Code::Unimplemented,
+            "{rpc} returned {status:?}, expected UNIMPLEMENTED"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unsupported_rpcs_return_unimplemented() {
+        let mut client = start_worker_server().await;
+
+        let result = client.get_schema(FlightDescriptor::default()).await;
+        assert_unimplemented("get_schema", result);
+        let result = client
+            .handshake(futures::stream::iter(vec![HandshakeRequest::default()]))
+            .await;
+        assert_unimplemented("handshake", result);
+        let result = client.list_flights(Criteria::default()).await;
+        assert_unimplemented("list_flights", result);
+        let result = client.get_flight_info(FlightDescriptor::default()).await;
+        assert_unimplemented("get_flight_info", result);
+        let result = client.poll_flight_info(FlightDescriptor::default()).await;
+        assert_unimplemented("poll_flight_info", result);
+        let result = client
+            .do_exchange(futures::stream::iter(vec![FlightData::default()]))
+            .await;
+        assert_unimplemented("do_exchange", result);
+        let result = client.do_action(Action::default()).await;
+        assert_unimplemented("do_action", result);
+        let result = client.list_actions(Empty::default()).await;
+        assert_unimplemented("list_actions", result);
+    }
 }
