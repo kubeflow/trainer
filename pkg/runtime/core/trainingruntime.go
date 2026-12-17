@@ -291,6 +291,7 @@ func (r *TrainingRuntime) mergeRuntimePatches(trainJob *trainer.TrainJob, jobSet
 			return err
 		}
 		jobSetTemplateSpec.Spec = mergedSpec
+		replacePatchedContainerEnv(&jobSetTemplateSpec.Spec, runtimePatch.TrainingRuntimeSpec.Template.Spec)
 	}
 
 	// Restore the ReplicatedJobs order defined in the runtime template.
@@ -300,6 +301,44 @@ func (r *TrainingRuntime) mergeRuntimePatches(trainJob *trainer.TrainJob, jobSet
 	})
 
 	return nil
+}
+
+// replacePatchedContainerEnv replaces matching environment variables with the patch entries.
+// Strategic merge combines the fields of an EnvVar with the same name, leaving both value and
+// valueFrom set when a patch changes the value source.
+func replacePatchedContainerEnv(spec *jobsetv1alpha2.JobSetSpec, patchSpec *trainer.JobSetSpecPatch) {
+	replace := func(containers []corev1.Container, patches []trainer.ContainerPatch) {
+		for _, patch := range patches {
+			for i := range containers {
+				if containers[i].Name != patch.Name {
+					continue
+				}
+				for _, env := range patch.Env {
+					idx := slices.IndexFunc(containers[i].Env, func(e corev1.EnvVar) bool { return e.Name == env.Name })
+					if idx == -1 {
+						containers[i].Env = append(containers[i].Env, env)
+					} else {
+						containers[i].Env[idx] = env
+					}
+				}
+			}
+		}
+	}
+	for _, rJobPatch := range patchSpec.ReplicatedJobs {
+		if rJobPatch.Template == nil || rJobPatch.Template.Spec == nil ||
+			rJobPatch.Template.Spec.Template == nil || rJobPatch.Template.Spec.Template.Spec == nil {
+			continue
+		}
+		for i := range spec.ReplicatedJobs {
+			if spec.ReplicatedJobs[i].Name != rJobPatch.Name {
+				continue
+			}
+			podSpec := &spec.ReplicatedJobs[i].Template.Spec.Template.Spec
+			podSpecPatch := rJobPatch.Template.Spec.Template.Spec
+			replace(podSpec.Containers, podSpecPatch.Containers)
+			replace(podSpec.InitContainers, podSpecPatch.InitContainers)
+		}
+	}
 }
 
 func (r *TrainingRuntime) TrainJobStatus(ctx context.Context, trainJob *trainer.TrainJob) (*trainer.TrainJobStatus, error) {
