@@ -20,7 +20,45 @@ from kubernetes import client
 from kubernetes.client.rest import ApiException
 
 import pkg.initializers.utils.utils as utils
-from pkg.initializers.dataset.cache import CacheInitializer, parse_cache_storage_uri
+from pkg.initializers.dataset.cache import (
+    CacheInitializer,
+    CacheOwnershipError,
+    parse_cache_storage_uri,
+)
+
+
+def _owned_object(name, kind="TrainJob", uid="test-uid"):
+    """Return an object shape owned by the TrainJob under test."""
+    return {
+        "metadata": {
+            "name": name,
+            "ownerReferences": [{"kind": kind, "uid": uid}],
+        }
+    }
+
+
+def _get_side_effect(train_job, lws_status=None, existing_lws=None):
+    """Dispatch get_namespaced_custom_object by plural.
+
+    The LeaderWorkerSet ownership check runs before the Service and the wait
+    loop reads the LeaderWorkerSet afterwards, so an existing object is returned
+    for the check when given, and the ready status for the wait.
+    """
+    calls = {"lws": 0}
+
+    def _get(**kwargs):
+        if kwargs.get("plural") == "trainjobs":
+            return train_job
+        calls["lws"] += 1
+        if existing_lws is not None and calls["lws"] <= 2:
+            # First call is the ownership check before the Service, the second
+            # is the adoption read after a conflicting create.
+            return existing_lws
+        if existing_lws is None and calls["lws"] == 1:
+            raise ApiException(status=404, reason="Not Found")
+        return lws_status
+
+    return _get
 
 
 @pytest.mark.parametrize(
@@ -255,11 +293,10 @@ def test_download_dataset(test_name, test_case):
             "status": {"conditions": [{"type": "Available", "status": "True"}]}
         }
 
-        # Set side_effect to return training job first, then ready LWS status
-        mock_custom_api.get_namespaced_custom_object.side_effect = [
-            mock_training_job,  # First call for training job
-            mock_lws_ready,  # Second call for LWS status check
-        ]
+        # Training job first, then the ownership check, then the ready status
+        mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+            mock_training_job, mock_lws_ready
+        )
 
         # Execute cache cluster creation
         cache_initializer_instance.download_dataset()
@@ -310,6 +347,11 @@ def test_download_dataset_service_already_exists():
         mock_core_v1.create_namespaced_service.side_effect = ApiException(
             status=409, reason="AlreadyExists"
         )
+        mock_core_v1.read_namespaced_service.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(
+                owner_references=[SimpleNamespace(kind="TrainJob", uid="test-uid")]
+            )
+        )
 
         mock_training_job = {
             "apiVersion": "trainer.kubeflow.org/v1alpha1",
@@ -319,10 +361,9 @@ def test_download_dataset_service_already_exists():
         mock_lws_ready = {
             "status": {"conditions": [{"type": "Available", "status": "True"}]}
         }
-        mock_custom_api.get_namespaced_custom_object.side_effect = [
-            mock_training_job,
-            mock_lws_ready,
-        ]
+        mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+            mock_training_job, mock_lws_ready
+        )
 
         # Must not raise.
         cache_initializer_instance.download_dataset()
@@ -331,10 +372,38 @@ def test_download_dataset_service_already_exists():
         mock_core_v1.delete_namespaced_service_account.assert_not_called()
 
 
+def _run_download_with_mocks(config, mock_core_v1, mock_custom_api):
+    """Run download_dataset with the Kubernetes clients mocked, returning the instance."""
+    cache_initializer_instance = CacheInitializer()
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client.ApiClient"
+    ), patch(
+        "pkg.initializers.dataset.cache.client.CoreV1Api"
+    ) as core_cls, patch(
+        "pkg.initializers.dataset.cache.client.CustomObjectsApi"
+    ) as custom_cls:
+        core_cls.return_value = mock_core_v1
+        custom_cls.return_value = mock_custom_api
+        cache_initializer_instance.download_dataset()
+    return cache_initializer_instance
+
+
+def _train_job(name, uid="test-uid"):
+    return {
+        "apiVersion": "trainer.kubeflow.org/v1alpha1",
+        "kind": "TrainJob",
+        "metadata": {"name": name, "uid": uid},
+    }
+
+
 def test_download_dataset_service_failure_does_not_create_lws():
     """A Service that fails to create must fail the initializer, and the
     LeaderWorkerSet must never be created, because it is created last."""
-    cache_initializer_instance = CacheInitializer()
     config = {
         "storage_uri": "cache://test_schema/test_table",
         "train_job_name": "service-failure-job",
@@ -342,53 +411,105 @@ def test_download_dataset_service_failure_does_not_create_lws():
         "iam_role": "arn:aws:iam::123456789012:role/test-role",
         "metadata_loc": "s3://test-bucket/metadata",
     }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("service-failure-job")
+    )
+    mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="sa-uid-123")
+    )
+    mock_core_v1.create_namespaced_service.side_effect = ApiException(
+        status=500, reason="Internal Server Error"
+    )
 
-    with patch.object(utils, "get_config_from_env", return_value=config):
-        cache_initializer_instance.load_config()
+    with pytest.raises(ApiException):
+        _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
 
-    with patch(
-        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
-    ), patch("pkg.initializers.dataset.cache.config"), patch(
-        "pkg.initializers.dataset.cache.client.ApiClient"
-    ), patch(
-        "pkg.initializers.dataset.cache.client.CoreV1Api"
-    ) as mock_core_v1_cls, patch(
-        "pkg.initializers.dataset.cache.client.CustomObjectsApi"
-    ) as mock_custom_api_cls:
-        mock_core_v1 = MagicMock()
-        mock_custom_api = MagicMock()
-        mock_core_v1_cls.return_value = mock_core_v1
-        mock_custom_api_cls.return_value = mock_custom_api
+    mock_custom_api.create_namespaced_custom_object.assert_not_called()
 
-        mock_custom_api.get_namespaced_custom_object.return_value = {
-            "apiVersion": "trainer.kubeflow.org/v1alpha1",
-            "kind": "TrainJob",
-            "metadata": {"name": "service-failure-job", "uid": "test-uid"},
-        }
-        mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
-            metadata=SimpleNamespace(uid="sa-uid-123")
+    mock_core_v1.delete_namespaced_service_account.assert_called_once()
+    delete_kwargs = mock_core_v1.delete_namespaced_service_account.call_args.kwargs
+    assert delete_kwargs["name"] == "service-failure-job-cache"
+    assert delete_kwargs["namespace"] == "test-namespace"
+    assert isinstance(delete_kwargs["body"], client.V1DeleteOptions)
+    assert delete_kwargs["body"].preconditions.uid == "sa-uid-123"
+
+
+def test_download_dataset_retry_adopts_own_objects():
+    """A retry where all three objects already exist and belong to this TrainJob
+    converges without raising and deletes nothing."""
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "retry-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    conflict = ApiException(status=409, reason="AlreadyExists")
+    mock_core_v1.create_namespaced_service_account.side_effect = conflict
+    mock_core_v1.create_namespaced_service.side_effect = conflict
+    mock_custom_api.create_namespaced_custom_object.side_effect = conflict
+    mock_core_v1.read_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(
+            owner_references=[SimpleNamespace(kind="TrainJob", uid="test-uid")]
         )
-        mock_core_v1.create_namespaced_service.side_effect = ApiException(
-            status=500, reason="Internal Server Error"
+    )
+    mock_core_v1.read_namespaced_service.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(
+            owner_references=[SimpleNamespace(kind="TrainJob", uid="test-uid")]
         )
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("retry-job"),
+        {"status": {"conditions": [{"type": "Available", "status": "True"}]}},
+        existing_lws=_owned_object("retry-job-cache"),
+    )
 
-        with pytest.raises(ApiException):
-            cache_initializer_instance.download_dataset()
+    _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
 
-        mock_custom_api.create_namespaced_custom_object.assert_not_called()
-
-        mock_core_v1.delete_namespaced_service_account.assert_called_once()
-        delete_kwargs = mock_core_v1.delete_namespaced_service_account.call_args.kwargs
-        assert delete_kwargs["name"] == "service-failure-job-cache"
-        assert delete_kwargs["namespace"] == "test-namespace"
-        assert isinstance(delete_kwargs["body"], client.V1DeleteOptions)
-        assert delete_kwargs["body"].preconditions.uid == "sa-uid-123"
+    mock_core_v1.delete_namespaced_service_account.assert_not_called()
+    mock_core_v1.delete_namespaced_service.assert_not_called()
+    mock_custom_api.delete_namespaced_custom_object.assert_not_called()
 
 
-def test_download_dataset_conflicting_objects_delete_nothing():
-    """Conflicts mean this attempt created nothing, so rollback must leave the
-    existing objects alone."""
-    cache_initializer_instance = CacheInitializer()
+def test_download_dataset_foreign_lws_blocks_service():
+    """A LeaderWorkerSet owned by a different TrainJob is reported before any
+    Service is created for it."""
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "foreign-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="sa-uid-123")
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("foreign-job"),
+        existing_lws=_owned_object("foreign-job-cache", uid="another-train-job-uid"),
+    )
+
+    with pytest.raises(CacheOwnershipError) as excinfo:
+        _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
+
+    message = str(excinfo.value)
+    assert "LeaderWorkerSet foreign-job-cache" in message
+    assert "another-train-job-uid" in message
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_custom_api.create_namespaced_custom_object.assert_not_called()
+    # The ServiceAccount this attempt created is still rolled back.
+    mock_core_v1.delete_namespaced_service_account.assert_called_once()
+
+
+def test_download_dataset_conflicting_object_with_foreign_owner_raises():
+    """A conflict on an object owned by someone else raises, and nothing is
+    deleted, because this attempt created nothing."""
     config = {
         "storage_uri": "cache://test_schema/test_table",
         "train_job_name": "conflict-job",
@@ -396,40 +517,29 @@ def test_download_dataset_conflicting_objects_delete_nothing():
         "iam_role": "arn:aws:iam::123456789012:role/test-role",
         "metadata_loc": "s3://test-bucket/metadata",
     }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
+        status=409, reason="AlreadyExists"
+    )
+    mock_core_v1.read_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(
+            owner_references=[
+                SimpleNamespace(kind="TrainJob", uid="another-train-job-uid")
+            ]
+        )
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("conflict-job")
+    )
 
-    with patch.object(utils, "get_config_from_env", return_value=config):
-        cache_initializer_instance.load_config()
+    with pytest.raises(CacheOwnershipError) as excinfo:
+        _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
 
-    with patch(
-        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
-    ), patch("pkg.initializers.dataset.cache.config"), patch(
-        "pkg.initializers.dataset.cache.client.ApiClient"
-    ), patch(
-        "pkg.initializers.dataset.cache.client.CoreV1Api"
-    ) as mock_core_v1_cls, patch(
-        "pkg.initializers.dataset.cache.client.CustomObjectsApi"
-    ) as mock_custom_api_cls:
-        mock_core_v1 = MagicMock()
-        mock_custom_api = MagicMock()
-        mock_core_v1_cls.return_value = mock_core_v1
-        mock_custom_api_cls.return_value = mock_custom_api
-
-        mock_custom_api.get_namespaced_custom_object.return_value = {
-            "apiVersion": "trainer.kubeflow.org/v1alpha1",
-            "kind": "TrainJob",
-            "metadata": {"name": "conflict-job", "uid": "test-uid"},
-        }
-        conflict = ApiException(status=409, reason="AlreadyExists")
-        mock_core_v1.create_namespaced_service_account.side_effect = conflict
-        mock_core_v1.create_namespaced_service.side_effect = conflict
-        mock_custom_api.create_namespaced_custom_object.side_effect = conflict
-
-        with pytest.raises(ApiException):
-            cache_initializer_instance.download_dataset()
-
-        mock_core_v1.delete_namespaced_service_account.assert_not_called()
-        mock_core_v1.delete_namespaced_service.assert_not_called()
-        mock_custom_api.delete_namespaced_custom_object.assert_not_called()
+    assert "ServiceAccount conflict-job-cache" in str(excinfo.value)
+    mock_core_v1.delete_namespaced_service_account.assert_not_called()
+    mock_core_v1.delete_namespaced_service.assert_not_called()
+    mock_custom_api.delete_namespaced_custom_object.assert_not_called()
 
 
 def test_download_dataset_service_account_already_exists():
@@ -460,14 +570,19 @@ def test_download_dataset_service_account_already_exists():
         mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
             status=409, reason="AlreadyExists"
         )
-        mock_custom_api.get_namespaced_custom_object.side_effect = [
+        mock_core_v1.read_namespaced_service_account.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(
+                owner_references=[SimpleNamespace(kind="TrainJob", uid="test-uid")]
+            )
+        )
+        mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
             {
                 "apiVersion": "trainer.kubeflow.org/v1alpha1",
                 "kind": "TrainJob",
                 "metadata": {"name": "idempotent-job", "uid": "test-uid"},
             },
             {"status": {"conditions": [{"type": "Available", "status": "True"}]}},
-        ]
+        )
 
         cache_initializer_instance.download_dataset()
 

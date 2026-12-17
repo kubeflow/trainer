@@ -59,6 +59,32 @@ def parse_cache_storage_uri(storage_uri: str) -> tuple[str, str]:
     return schema_name, table_name
 
 
+class CacheOwnershipError(RuntimeError):
+    """An object the cache initializer needs already exists under another owner."""
+
+
+def _owner_reference_uid(owner_references, kind):
+    """Return the UID of the owner reference with the given kind, if present."""
+    for ref in owner_references or []:
+        if isinstance(ref, dict):
+            ref_kind, ref_uid = ref.get("kind"), ref.get("uid")
+        else:
+            ref_kind, ref_uid = getattr(ref, "kind", None), getattr(ref, "uid", None)
+        if ref_kind == kind:
+            return ref_uid
+    return None
+
+
+def _require_owned_by_train_job(owner_references, kind, name, train_job_uid):
+    """Raise unless the existing object is owned by this TrainJob."""
+    owner_uid = _owner_reference_uid(owner_references, "TrainJob")
+    if owner_uid != train_job_uid:
+        raise CacheOwnershipError(
+            f"{kind} {name} already exists and is owned by TrainJob "
+            f"{owner_uid or 'none'}, not by {train_job_uid}; refusing to reuse it"
+        )
+
+
 class CacheInitializer(utils.DatasetProvider):
 
     def load_config(self):
@@ -126,6 +152,8 @@ class CacheInitializer(utils.DatasetProvider):
                 "blockOwnerDeletion": True,
             }
 
+            train_job_uid = owner_ref_dict["uid"]
+
             logging.info(
                 f"Owner reference created with apiVersion='{training_job['apiVersion']}', "
                 f"kind='{training_job['kind']}')"
@@ -161,13 +189,21 @@ class CacheInitializer(utils.DatasetProvider):
                 )
                 logging.info(f"Created ServiceAccount {service_account.metadata.name}")
             except ApiException as e:
-                if e.status == 409:
-                    logging.info(
-                        f"ServiceAccount {service_account.metadata.name} "
-                        f"already exists, skipping creation"
-                    )
-                else:
-                    raise e
+                if e.status != 409:
+                    raise
+                existing_service_account = core_v1.read_namespaced_service_account(
+                    name=service_account.metadata.name, namespace=namespace
+                )
+                _require_owned_by_train_job(
+                    existing_service_account.metadata.owner_references,
+                    "ServiceAccount",
+                    service_account.metadata.name,
+                    train_job_uid,
+                )
+                logging.info(
+                    f"ServiceAccount {service_account.metadata.name} already exists "
+                    f"and is owned by this TrainJob, adopting it"
+                )
 
             # Prepare environment variables
             env_vars = []
@@ -274,6 +310,28 @@ class CacheInitializer(utils.DatasetProvider):
                 },
             }
 
+            # Refuse to publish anything that points at a LeaderWorkerSet owned
+            # by a different TrainJob. This runs before the Service exists, so a
+            # foreign object is reported without leaving a Service behind.
+            try:
+                existing_lws = custom_api.get_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    name=lws_body["metadata"]["name"],
+                )
+            except ApiException as e:
+                if e.status != 404:
+                    raise
+            else:
+                _require_owned_by_train_job(
+                    existing_lws.get("metadata", {}).get("ownerReferences"),
+                    "LeaderWorkerSet",
+                    lws_body["metadata"]["name"],
+                    train_job_uid,
+                )
+
             # Create Service
             service = client.V1Service(
                 metadata=client.V1ObjectMeta(
@@ -295,25 +353,54 @@ class CacheInitializer(utils.DatasetProvider):
                 core_v1.create_namespaced_service(namespace=namespace, body=service)
                 logging.info(f"Created Service {service.metadata.name}")
             except ApiException as e:
-                if e.status == 409:
-                    logging.info(
-                        f"Service {service.metadata.name} already exists, "
-                        f"skipping creation"
-                    )
-                else:
-                    raise e
+                if e.status != 409:
+                    raise
+                existing_service = core_v1.read_namespaced_service(
+                    name=service.metadata.name, namespace=namespace
+                )
+                _require_owned_by_train_job(
+                    existing_service.metadata.owner_references,
+                    "Service",
+                    service.metadata.name,
+                    train_job_uid,
+                )
+                logging.info(
+                    f"Service {service.metadata.name} already exists and is owned "
+                    f"by this TrainJob, adopting it"
+                )
 
             # Create the LeaderWorkerSet last, so it only exists once every
             # earlier create has succeeded and a Service failure cannot leave it
             # behind.
-            custom_api.create_namespaced_custom_object(
-                group="leaderworkerset.x-k8s.io",
-                version="v1",
-                namespace=namespace,
-                plural="leaderworkersets",
-                body=lws_body,
-            )
-            logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
+            try:
+                custom_api.create_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    body=lws_body,
+                )
+                logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
+            except ApiException as e:
+                if e.status != 409:
+                    raise
+                existing_lws = custom_api.get_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    name=lws_body["metadata"]["name"],
+                )
+                _require_owned_by_train_job(
+                    existing_lws.get("metadata", {}).get("ownerReferences"),
+                    "LeaderWorkerSet",
+                    lws_body["metadata"]["name"],
+                    train_job_uid,
+                )
+                logging.info(
+                    f"LeaderWorkerSet {lws_body['metadata']['name']} already exists "
+                    f"and is owned by this TrainJob, adopting it"
+                )
 
             # Wait for LeaderWorkerSet to become ready
             # TODO:// refactor to use watch API
@@ -341,7 +428,7 @@ class CacheInitializer(utils.DatasetProvider):
                 except ApiException as e:
                     raise e
 
-        except ApiException as e:
+        except (ApiException, CacheOwnershipError) as e:
             logging.error(f"Cache cluster creation failed: {e}")
             # The Service and the LeaderWorkerSet carry the TrainJob owner
             # reference, so they go away with the TrainJob. The only object this
