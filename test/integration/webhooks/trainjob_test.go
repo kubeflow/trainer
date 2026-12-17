@@ -23,6 +23,7 @@ import (
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
@@ -1144,5 +1145,44 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 				},
 				testingutil.BeInvalidError()),
 		)
+	})
+
+	ginkgo.When("Updating runtimePatches of a suspended TrainJob", func() {
+		ginkgo.It("Should reject fields JobSet locks and accept mutable Pod fields", func() {
+			nodePatch := func(manager string, podSpec trainer.PodSpecPatch) trainer.RuntimePatch {
+				return trainer.RuntimePatch{
+					Manager: manager,
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{Template: &trainer.JobSetTemplatePatch{
+						Spec: &trainer.JobSetSpecPatch{ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+							Name: constants.Node,
+							Template: &trainer.JobTemplatePatch{Spec: &trainer.JobSpecPatch{
+								Template: &trainer.PodTemplatePatch{Spec: &podSpec},
+							}},
+						}}},
+					}},
+				}
+			}
+			trainJob := testingutil.MakeTrainJobWrapper(ns.Name, "locked-runtimepatches").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+				Suspend(true).
+				Obj()
+			gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+			ginkgo.By("Adding a runtimePatches entry that sets container resources")
+			gomega.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), trainJob)).Should(gomega.Succeed())
+			trainJob.Spec.RuntimePatches = []trainer.RuntimePatch{nodePatch("acme.io/manager", trainer.PodSpecPatch{
+				Containers: []trainer.ContainerPatch{{Name: constants.Node, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}}},
+			})}
+			gomega.Expect(k8sClient.Update(ctx, trainJob)).Should(testingutil.BeForbiddenError())
+
+			ginkgo.By("Adding a runtimePatches entry with only nodeSelector, tolerations and schedulingGates")
+			gomega.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainJob), trainJob)).Should(gomega.Succeed())
+			trainJob.Spec.RuntimePatches = []trainer.RuntimePatch{nodePatch("kueue.x-k8s.io/manager", trainer.PodSpecPatch{
+				NodeSelector:    map[string]string{"pool": "a"},
+				Tolerations:     []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}},
+				SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/topology"}},
+			})}
+			gomega.Expect(k8sClient.Update(ctx, trainJob)).Should(gomega.Succeed())
+		})
 	})
 })
