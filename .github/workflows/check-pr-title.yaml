@@ -14,8 +14,10 @@
 
 name: Check PR Title
 
+# The check only reads the pull request title, so the read-only token that
+# pull requests from forks get is enough.
 on:
-  pull_request_target:
+  pull_request:
     branches:
       - master
     types:
@@ -23,6 +25,10 @@ on:
       - opened
       - reopened
       - synchronize
+
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
   check:
