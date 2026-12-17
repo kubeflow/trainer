@@ -28,14 +28,21 @@ from pkg.initializers.dataset.cache import (
 )
 
 
-def _owned_object(name, kind="TrainJob", uid="test-uid"):
+def _owned_object(name, kind="TrainJob", uid="test-uid", with_uid_label=True):
     """Return an object shape owned by the TrainJob under test."""
-    return {
+    obj = {
         "metadata": {
             "name": name,
             "ownerReferences": [{"kind": kind, "uid": uid}],
         }
     }
+    if with_uid_label:
+        obj["spec"] = {
+            "leaderWorkerTemplate": {
+                "leaderTemplate": {"metadata": {"labels": {TRAIN_JOB_UID_LABEL: uid}}}
+            }
+        }
+    return obj
 
 
 def _get_side_effect(train_job, lws_status=None, existing_lws=None):
@@ -646,6 +653,66 @@ def test_download_dataset_owner_reference_of_another_kind_raises():
     assert "owned by TrainJob none" in str(excinfo.value)
     mock_core_v1.create_namespaced_service.assert_not_called()
     mock_custom_api.create_namespaced_custom_object.assert_not_called()
+
+
+def test_download_dataset_stale_lws_without_uid_label_is_refused():
+    """A leftover LeaderWorkerSet of ours whose pods lack the UID label is stale:
+    its pods cannot serve the cache, so the run must say so instead of adopting."""
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "stale-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="sa-uid-123")
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("stale-job"),
+        existing_lws=_owned_object("stale-job-cache", with_uid_label=False),
+    )
+
+    with pytest.raises(CacheOwnershipError) as excinfo:
+        _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
+
+    message = str(excinfo.value)
+    assert "LeaderWorkerSet stale-job-cache" in message
+    assert TRAIN_JOB_UID_LABEL in message
+    assert "delete it" in message
+    mock_core_v1.create_namespaced_service.assert_not_called()
+
+
+def test_download_dataset_403_on_ownership_read_continues():
+    """A 403 reading an existing object during the ownership check must not fail
+    the run, because that read is ours and publishing does not need it."""
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "narrow-grant-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
+        status=409, reason="AlreadyExists"
+    )
+    mock_core_v1.read_namespaced_service_account.side_effect = ApiException(
+        status=403, reason="Forbidden"
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("narrow-grant-job"),
+        {"status": {"conditions": [{"type": "Available", "status": "True"}]}},
+    )
+
+    _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
+
+    mock_core_v1.create_namespaced_service.assert_called_once()
+    mock_custom_api.create_namespaced_custom_object.assert_called_once()
+    mock_core_v1.delete_namespaced_service_account.assert_not_called()
 
 
 def test_download_dataset_service_account_already_exists():

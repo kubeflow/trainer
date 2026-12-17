@@ -78,6 +78,24 @@ def _owner_reference_uid(owner_references, kind):
     return None
 
 
+def _require_adoptable_lws(lws, name, train_job_uid):
+    """An existing LeaderWorkerSet is only reusable when its head pods carry this
+    TrainJob's UID label, otherwise the Service would have nothing to route to."""
+    labels = (
+        ((lws or {}).get("spec") or {})
+        .get("leaderWorkerTemplate", {})
+        .get("leaderTemplate", {})
+        .get("metadata", {})
+        .get("labels")
+    ) or {}
+    if labels.get(TRAIN_JOB_UID_LABEL) != train_job_uid:
+        raise CacheOwnershipError(
+            f"LeaderWorkerSet {name} exists without the {TRAIN_JOB_UID_LABEL} "
+            f"label for TrainJob {train_job_uid}, so its pods cannot serve this "
+            f"cache; delete it and let the initializer recreate it"
+        )
+
+
 def _require_owned_by_train_job(owner_references, kind, name, train_job_uid):
     """Raise unless the existing object is owned by this TrainJob."""
     owner_uid = _owner_reference_uid(owner_references, "TrainJob")
@@ -194,21 +212,33 @@ class CacheInitializer(utils.DatasetProvider):
             except ApiException as e:
                 if e.status != 409:
                     raise
-                existing_service_account = core_v1.read_namespaced_service_account(
-                    name=service_account.metadata.name, namespace=namespace
-                )
-                _require_owned_by_train_job(
-                    getattr(
-                        existing_service_account.metadata, "owner_references", None
-                    ),
-                    "ServiceAccount",
-                    service_account.metadata.name,
-                    train_job_uid,
-                )
-                logging.info(
-                    f"ServiceAccount {service_account.metadata.name} already exists "
-                    f"and is owned by this TrainJob, adopting it"
-                )
+                try:
+                    existing_service_account = core_v1.read_namespaced_service_account(
+                        name=service_account.metadata.name, namespace=namespace
+                    )
+                except ApiException as read_error:
+                    if read_error.status != 403:
+                        raise
+                    logging.warning(
+                        f"Cannot read ServiceAccount {service_account.metadata.name} "
+                        f"to check its owner ({read_error}); continuing without the "
+                        f"check, as before"
+                    )
+                else:
+                    _require_owned_by_train_job(
+                        getattr(
+                            existing_service_account.metadata,
+                            "owner_references",
+                            None,
+                        ),
+                        "ServiceAccount",
+                        service_account.metadata.name,
+                        train_job_uid,
+                    )
+                    logging.info(
+                        f"ServiceAccount {service_account.metadata.name} already "
+                        f"exists and is owned by this TrainJob, adopting it"
+                    )
 
             # Prepare environment variables
             env_vars = []
@@ -330,7 +360,15 @@ class CacheInitializer(utils.DatasetProvider):
                     name=lws_body["metadata"]["name"],
                 )
             except ApiException as e:
-                if e.status != 404:
+                if e.status == 404:
+                    pass
+                elif e.status == 403:
+                    logging.warning(
+                        f"Cannot read LeaderWorkerSet "
+                        f"{lws_body['metadata']['name']} to check its owner ({e}); "
+                        f"continuing without the check, as before"
+                    )
+                else:
                     raise
             else:
                 _require_owned_by_train_job(
@@ -338,6 +376,9 @@ class CacheInitializer(utils.DatasetProvider):
                     "LeaderWorkerSet",
                     lws_body["metadata"]["name"],
                     train_job_uid,
+                )
+                _require_adoptable_lws(
+                    existing_lws, lws_body["metadata"]["name"], train_job_uid
                 )
 
             # Create Service
@@ -366,19 +407,29 @@ class CacheInitializer(utils.DatasetProvider):
             except ApiException as e:
                 if e.status != 409:
                     raise
-                existing_service = core_v1.read_namespaced_service(
-                    name=service.metadata.name, namespace=namespace
-                )
-                _require_owned_by_train_job(
-                    getattr(existing_service.metadata, "owner_references", None),
-                    "Service",
-                    service.metadata.name,
-                    train_job_uid,
-                )
-                logging.info(
-                    f"Service {service.metadata.name} already exists and is owned "
-                    f"by this TrainJob, adopting it"
-                )
+                try:
+                    existing_service = core_v1.read_namespaced_service(
+                        name=service.metadata.name, namespace=namespace
+                    )
+                except ApiException as read_error:
+                    if read_error.status != 403:
+                        raise
+                    logging.warning(
+                        f"Cannot read Service {service.metadata.name} to check its "
+                        f"owner ({read_error}); continuing without the check, as "
+                        f"before"
+                    )
+                else:
+                    _require_owned_by_train_job(
+                        getattr(existing_service.metadata, "owner_references", None),
+                        "Service",
+                        service.metadata.name,
+                        train_job_uid,
+                    )
+                    logging.info(
+                        f"Service {service.metadata.name} already exists and is "
+                        f"owned by this TrainJob, adopting it"
+                    )
 
             # Create the LeaderWorkerSet last, so it only exists once every
             # earlier create has succeeded and a Service failure cannot leave it
@@ -395,18 +446,31 @@ class CacheInitializer(utils.DatasetProvider):
             except ApiException as e:
                 if e.status != 409:
                     raise
-                existing_lws = custom_api.get_namespaced_custom_object(
-                    group="leaderworkerset.x-k8s.io",
-                    version="v1",
-                    namespace=namespace,
-                    plural="leaderworkersets",
-                    name=lws_body["metadata"]["name"],
-                )
+                try:
+                    existing_lws = custom_api.get_namespaced_custom_object(
+                        group="leaderworkerset.x-k8s.io",
+                        version="v1",
+                        namespace=namespace,
+                        plural="leaderworkersets",
+                        name=lws_body["metadata"]["name"],
+                    )
+                except ApiException as read_error:
+                    if read_error.status != 403:
+                        raise
+                    logging.warning(
+                        f"Cannot read LeaderWorkerSet "
+                        f"{lws_body['metadata']['name']} to check its owner "
+                        f"({read_error}); failing on the conflict, as before"
+                    )
+                    raise e
                 _require_owned_by_train_job(
                     existing_lws.get("metadata", {}).get("ownerReferences"),
                     "LeaderWorkerSet",
                     lws_body["metadata"]["name"],
                     train_job_uid,
+                )
+                _require_adoptable_lws(
+                    existing_lws, lws_body["metadata"]["name"], train_job_uid
                 )
                 logging.info(
                     f"LeaderWorkerSet {lws_body['metadata']['name']} already exists "
