@@ -202,6 +202,11 @@ func TestGetRecipeAndConfig(t *testing.T) {
 			wantRecipe: constants.TorchTuneFullFinetuneDistributed,
 			wantConfig: model + constants.TorchTuneFullFinetuneMultiDevicesConfigSuffix,
 		},
+		"numProcPerNode>1 uses distributed with one gpu": {
+			numNodes: 1, numProcPerNode: intstr.FromInt(2), gpuQ: 1,
+			wantRecipe: constants.TorchTuneFullFinetuneDistributed,
+			wantConfig: model + constants.TorchTuneFullFinetuneMultiDevicesConfigSuffix,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
