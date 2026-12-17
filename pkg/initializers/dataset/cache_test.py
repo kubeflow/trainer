@@ -21,6 +21,7 @@ from kubernetes.client.rest import ApiException
 
 import pkg.initializers.utils.utils as utils
 from pkg.initializers.dataset.cache import (
+    TRAIN_JOB_UID_LABEL,
     CacheInitializer,
     CacheOwnershipError,
     parse_cache_storage_uri,
@@ -540,6 +541,111 @@ def test_download_dataset_conflicting_object_with_foreign_owner_raises():
     mock_core_v1.delete_namespaced_service_account.assert_not_called()
     mock_core_v1.delete_namespaced_service.assert_not_called()
     mock_custom_api.delete_namespaced_custom_object.assert_not_called()
+
+
+def test_download_dataset_labels_pods_and_service_with_the_train_job_uid():
+    """The Service selects on this TrainJob's UID, and the head pods carry the
+    same label, so a leftover Service can only match pods this TrainJob made."""
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "uid-label-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="sa-uid-123")
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("uid-label-job"),
+        {"status": {"conditions": [{"type": "Available", "status": "True"}]}},
+    )
+
+    _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
+
+    service_body = mock_core_v1.create_namespaced_service.call_args.kwargs["body"]
+    assert service_body.spec.selector == {
+        "app": "uid-label-job-cache-head",
+        TRAIN_JOB_UID_LABEL: "test-uid",
+    }
+
+    lws_body = mock_custom_api.create_namespaced_custom_object.call_args.kwargs["body"]
+    leader_labels = lws_body["spec"]["leaderWorkerTemplate"]["leaderTemplate"][
+        "metadata"
+    ]["labels"]
+    assert leader_labels == {
+        "app": "uid-label-job-cache-head",
+        TRAIN_JOB_UID_LABEL: "test-uid",
+    }
+
+
+def test_download_dataset_existing_object_without_owner_references_raises():
+    """An existing object with no owner reference at all is not ours."""
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "no-owner-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="sa-uid-123")
+    )
+    mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
+        status=409, reason="AlreadyExists"
+    )
+    mock_core_v1.read_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace()
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("no-owner-job")
+    )
+
+    with pytest.raises(CacheOwnershipError) as excinfo:
+        _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
+
+    assert "owned by TrainJob none" in str(excinfo.value)
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_custom_api.create_namespaced_custom_object.assert_not_called()
+
+
+def test_download_dataset_owner_reference_of_another_kind_raises():
+    """An owner reference to something that is not this TrainJob is not ours,
+    even when the UID matches."""
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "wrong-kind-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+    mock_core_v1 = MagicMock()
+    mock_custom_api = MagicMock()
+    mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="sa-uid-123")
+    )
+    mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
+        status=409, reason="AlreadyExists"
+    )
+    mock_core_v1.read_namespaced_service_account.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(
+            owner_references=[SimpleNamespace(kind="JobSet", uid="test-uid")]
+        )
+    )
+    mock_custom_api.get_namespaced_custom_object.side_effect = _get_side_effect(
+        _train_job("wrong-kind-job")
+    )
+
+    with pytest.raises(CacheOwnershipError) as excinfo:
+        _run_download_with_mocks(config, mock_core_v1, mock_custom_api)
+
+    assert "owned by TrainJob none" in str(excinfo.value)
+    mock_core_v1.create_namespaced_service.assert_not_called()
+    mock_custom_api.create_namespaced_custom_object.assert_not_called()
 
 
 def test_download_dataset_service_account_already_exists():

@@ -59,6 +59,9 @@ def parse_cache_storage_uri(storage_uri: str) -> tuple[str, str]:
     return schema_name, table_name
 
 
+TRAIN_JOB_UID_LABEL = "trainer.kubeflow.org/trainjob-uid"
+
+
 class CacheOwnershipError(RuntimeError):
     """An object the cache initializer needs already exists under another owner."""
 
@@ -195,7 +198,9 @@ class CacheInitializer(utils.DatasetProvider):
                     name=service_account.metadata.name, namespace=namespace
                 )
                 _require_owned_by_train_job(
-                    existing_service_account.metadata.owner_references,
+                    getattr(
+                        existing_service_account.metadata, "owner_references", None
+                    ),
                     "ServiceAccount",
                     service_account.metadata.name,
                     train_job_uid,
@@ -229,7 +234,10 @@ class CacheInitializer(utils.DatasetProvider):
                         "size": cluster_size,
                         "leaderTemplate": {
                             "metadata": {
-                                "labels": {"app": f"{train_job_name}-cache-head"}
+                                "labels": {
+                                    "app": f"{train_job_name}-cache-head",
+                                    TRAIN_JOB_UID_LABEL: train_job_uid,
+                                }
                             },
                             "spec": {
                                 "serviceAccountName": service_account.metadata.name,
@@ -340,7 +348,10 @@ class CacheInitializer(utils.DatasetProvider):
                     owner_references=[owner_ref_dict],
                 ),
                 spec=client.V1ServiceSpec(
-                    selector={"app": f"{train_job_name}-cache-head"},
+                    selector={
+                        "app": f"{train_job_name}-cache-head",
+                        TRAIN_JOB_UID_LABEL: train_job_uid,
+                    },
                     ports=[
                         client.V1ServicePort(
                             protocol="TCP", port=50051, target_port=50051
@@ -359,7 +370,7 @@ class CacheInitializer(utils.DatasetProvider):
                     name=service.metadata.name, namespace=namespace
                 )
                 _require_owned_by_train_job(
-                    existing_service.metadata.owner_references,
+                    getattr(existing_service.metadata, "owner_references", None),
                     "Service",
                     service.metadata.name,
                     train_job_uid,
