@@ -80,6 +80,7 @@ class CacheDatasetInitializer:
     readiness_failure_threshold: str = "3"
 
 
+
 # Configuration for the Kaggle dataset initializer.
 # Kaggle does not support ignore_patterns: kagglehub downloads whole resources.
 @dataclass
@@ -94,3 +95,20 @@ class KaggleDatasetInitializer:
 class KaggleModelInitializer:
     storage_uri: str
     access_token: Optional[str] = None
+
+
+# Configuration for the HTTP dataset initializer.
+@dataclass
+class HTTPDatasetInitializer:
+    storage_uri: str
+    ignore_patterns: Optional[list[str]] = None
+
+
+# Configuration for the HTTP model initializer.
+@dataclass
+class HTTPModelInitializer:
+    storage_uri: str
+    ignore_patterns: Optional[list[str]] = field(
+        default_factory=lambda: ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"]
+    )
+

@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 import pkg.initializers.utils.utils as utils
 from pkg.initializers.model.huggingface import HuggingFace
+from pkg.initializers.model.http import HTTP
 from pkg.initializers.model.kaggle import Kaggle
 from pkg.initializers.model.s3 import S3
 
@@ -51,6 +52,10 @@ def main():
             kaggle = Kaggle()
             kaggle.load_config()
             kaggle.download_model()
+        case utils.HTTP_SCHEME | utils.HTTPS_SCHEME:
+            http = HTTP()
+            http.load_config()
+            http.download_model()
         case _:
             logging.error(
                 f"STORAGE_URI must have the valid model provider. STORAGE_URI: {storage_uri}"
