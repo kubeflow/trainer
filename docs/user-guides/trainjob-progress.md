@@ -93,9 +93,9 @@ print(f"Metrics:   {status.trainer_status.metrics}")
 
 If you're using the HuggingFace Transformers API, you don't need to make any code changes. The integration is done automatically, and the trainer progress and metrics will automatically get written to the `TrainJob.status`.
 
-**Requirements:** You need to use `transformers >= 4.57.0`.
+**Requirements:** You need to use `transformers >= 5.4.0`.
 
-It's implemented using a `KubeflowTrainerCallback` that's automatically registered when transformers detects it's running using Kubeflow Trainer.
+It's implemented using a `KubeflowCallback` that's automatically registered when transformers detects it's running using Kubeflow Trainer.
 
 You can add additional metrics using the `Trainer` `compute_metrics` argument. See the [transformers docs](https://huggingface.co/docs/transformers/main_classes/trainer#transformers.Trainer.compute_metrics) for more info.
 
@@ -128,7 +128,7 @@ trainer = Trainer(
     compute_metrics=compute_metrics,
 )
 
-# When running inside a Kubeflow TrainJob, KubeflowTrainerCallback is
+# When running inside a Kubeflow TrainJob, KubeflowCallback is
 # auto-registered and reports the following at each logging step:
 # loss, learning_rate, epoch, completion percentage.
 # Any custom metrics returned by compute_metrics (like 'accuracy') are also automatically reported.

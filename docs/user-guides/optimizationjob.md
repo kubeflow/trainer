@@ -171,7 +171,7 @@ the injected status server.
 
 ### Option 2: HuggingFace Transformers (Zero Code Change)
 
-When using `transformers >= 4.57.0`, the `KubeflowTrainerCallback` is registered automatically.
+When using `transformers >= 5.4.0`, the `KubeflowCallback` is registered automatically.
 Evaluation metrics (such as `eval_loss` or custom metrics from `compute_metrics`) are pushed directly
 to `TrainJob.status` without manual instrumentation.
 
