@@ -16,19 +16,26 @@ An MPI runtime is a `ClusterTrainingRuntime` or `TrainingRuntime` with
   nodes over SSH and starts the MPI processes there.
 - `node`: runs the SSH server and waits for `mpirun` to start the MPI processes.
 
-Kubeflow Trainer currently supports OpenMPI 4 and OpenMPI 5.
+Kubeflow Trainer supports OpenMPI 4, OpenMPI 5, Intel MPI, and MPICH.
+`mlPolicy.mpi.mpiImplementation` selects the implementation and defaults to `OpenMPI`.
 
 For every TrainJob, Kubeflow Trainer generates:
 
 - An SSH key pair in the `<trainjob-name>-mpi-ssh-auth` Secret, mounted on the launcher and on the
   nodes at the `sshAuthMountPath` of the runtime.
 - The MPI hostfile in the `<trainjob-name>-mpi-hostfile` ConfigMap, mounted on the launcher at
-  `/etc/mpi/hostfile`. It has one line per training node, for example
-  `my-mpi-job-node-0-0.my-mpi-job slots=4`.
-- The OpenMPI environment variables of the launcher, which point `mpirun` to the hostfile and set
-  the default number of slots, for both OpenMPI 4 (`OMPI_MCA_*`) and OpenMPI 5
-  (`PRTE_MCA_*`). These variables are reserved, so the TrainJob cannot set them in
-  `spec.trainer.env`.
+  `/etc/mpi/hostfile`. It has one line per training node. OpenMPI writes `hostname slots=N`, for
+  example `my-mpi-job-node-0-0.my-mpi-job slots=4`. Intel MPI and MPICH write Hydra lines
+  `hostname:N`, for example `my-mpi-job-node-0-0.my-mpi-job:4`.
+- Launcher environment variables for the selected implementation. These names are reserved, so the
+  TrainJob cannot set them in `spec.trainer.env`.
+  - OpenMPI 4: `OMPI_MCA_orte_default_hostfile`, `OMPI_MCA_orte_keep_fqdn_hostnames`,
+    `OMPI_MCA_orte_set_default_slots`, `OMPI_MCA_plm_rsh_args`.
+  - OpenMPI 5 also receives `PRTE_MCA_prte_default_hostfile`, `PRTE_MCA_prte_keep_fqdn_hostnames`,
+    `PRTE_MCA_prte_set_default_slots`, `PRTE_MCA_plm_ssh_args`.
+  - Intel MPI: `I_MPI_HYDRA_HOST_FILE`, `I_MPI_PERHOST`, `I_MPI_HYDRA_BOOTSTRAP_EXEC_EXTRA_ARGS`.
+    `I_MPI_PERHOST` is the number of processes per node.
+  - MPICH: `HYDRA_HOST_FILE`, `HYDRA_LAUNCHER_EXTRA_ARGS`.
 
 Since the hostfile is already configured, the TrainJob command does not need the `-np` or
 `--hostfile` flags: `mpirun` starts one process per slot on every node of the hostfile.
@@ -73,8 +80,10 @@ You should see the MPI policy of the runtime as follows:
 
 ### Processes per Node
 
-The `slots` value of each hostfile line is the number of MPI processes that `mpirun` starts on
-that node. `spec.trainer.numProcPerNode` sets it and overrides the value of the runtime. When this value is omitted, Kubeflow Trainer sets it to the number of GPUs per node. For example, a TrainJob with 4 GPUs per node starts 4 processes per node.
+The number of MPI processes per node is the `slots=N` value on an OpenMPI hostfile line and the
+`:N` value on an Intel MPI or MPICH line. `spec.trainer.numProcPerNode` sets it and overrides the
+value of the runtime. When this value is omitted, Kubeflow Trainer sets it to the number of GPUs
+per node. For example, a TrainJob with 4 GPUs per node starts 4 processes per node.
 
 You can check the generated hostfile with the following command:
 
