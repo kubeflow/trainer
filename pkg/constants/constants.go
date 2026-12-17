@@ -33,6 +33,13 @@ const (
 	// JobSetKind is the Kind name for the JobSet.
 	JobSetKind string = "JobSet"
 
+	// FieldManager is the server-side apply field manager of the objects the TrainJob controller applies.
+	FieldManager string = "trainer"
+
+	// JobSetUpdateFieldManager is the server-side apply field manager that updates a JobSet
+	// once it exists. The JobSet plugin explains why it is separate from FieldManager.
+	JobSetUpdateFieldManager string = "trainer-jobset-update"
+
 	// LabelTrainJobAncestor is the label to identify relationship between
 	// TrainJob and Pod template in the Runtime. The following labels are supported:
 	// trainer.kubeflow.org/trainjob-ancestor-step: dataset-initializer  - trainJob.spec.initializer.dataset

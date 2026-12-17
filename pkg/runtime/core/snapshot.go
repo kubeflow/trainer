@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/constants"
 )
 
 const (
@@ -128,7 +129,7 @@ func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *train
 			runtimeDataKey: string(runtimeYAML),
 		})
 
-	if err := c.Apply(ctx, cmAC, client.FieldOwner("trainer"), client.ForceOwnership); err != nil {
+	if err := c.Apply(ctx, cmAC, client.FieldOwner(constants.FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("applying runtime snapshot ConfigMap: %w", err)
 	}
 
