@@ -134,6 +134,8 @@ class CacheInitializer(utils.DatasetProvider):
             logging.error(f"Failed to get TrainJob {train_job_name}: {e}")
             return
 
+        created_service_account_uid = None
+
         try:
             # Create ServiceAccount
             service_account = client.V1ServiceAccount(
@@ -149,8 +151,11 @@ class CacheInitializer(utils.DatasetProvider):
             )
 
             try:
-                core_v1.create_namespaced_service_account(
+                created_service_account = core_v1.create_namespaced_service_account(
                     namespace=namespace, body=service_account
+                )
+                created_service_account_uid = getattr(
+                    getattr(created_service_account, "metadata", None), "uid", None
                 )
                 logging.info(f"Created ServiceAccount {service_account.metadata.name}")
             except ApiException as e:
@@ -267,16 +272,6 @@ class CacheInitializer(utils.DatasetProvider):
                 },
             }
 
-            # Create LeaderWorkerSet
-            custom_api.create_namespaced_custom_object(
-                group="leaderworkerset.x-k8s.io",
-                version="v1",
-                namespace=namespace,
-                plural="leaderworkersets",
-                body=lws_body,
-            )
-            logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
-
             # Create Service
             service = client.V1Service(
                 metadata=client.V1ObjectMeta(
@@ -306,6 +301,17 @@ class CacheInitializer(utils.DatasetProvider):
                 else:
                     raise e
 
+            # Create the LeaderWorkerSet last, so a failure to create the Service
+            # cannot leave a running workload behind.
+            custom_api.create_namespaced_custom_object(
+                group="leaderworkerset.x-k8s.io",
+                version="v1",
+                namespace=namespace,
+                plural="leaderworkersets",
+                body=lws_body,
+            )
+            logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
+
             # Wait for LeaderWorkerSet to become ready
             # TODO:// refactor to use watch API
             while True:
@@ -334,13 +340,25 @@ class CacheInitializer(utils.DatasetProvider):
 
         except ApiException as e:
             logging.error(f"Cache cluster creation failed: {e}")
-            # Cleanup on failure
-            try:
-                core_v1.delete_namespaced_service_account(
-                    name=f"{train_job_name}-cache", namespace=namespace
+            # Cleanup on failure: only the ServiceAccount this attempt created,
+            # and only while it is still the object that create returned.
+            if created_service_account_uid:
+                try:
+                    core_v1.delete_namespaced_service_account(
+                        name=f"{train_job_name}-cache",
+                        namespace=namespace,
+                        body=client.V1DeleteOptions(
+                            preconditions=client.V1Preconditions(
+                                uid=created_service_account_uid
+                            )
+                        ),
+                    )
+                except Exception as cleanup_error:
+                    logging.error(f"Error cleaning up ServiceAccount: {cleanup_error}")
+            else:
+                logging.info(
+                    "ServiceAccount was not created by this attempt, leaving it"
                 )
-            except Exception as cleanup_error:
-                logging.error(f"Error cleaning up ServiceAccount: {cleanup_error}")
-            return
+            raise
 
         logging.info("Cache cluster creation completed")
