@@ -95,6 +95,17 @@ def test_load_config(test_name, test_config, expected):
                 "expected_handle": "organization/model-name/tensorflow/production",
             },
         ),
+        (
+            "Model download with trailing slash",
+            {
+                "config": {
+                    "storage_uri": "kaggle://models/username/my-model/pytorch/v1/",
+                    "access_token": "test_token",
+                },
+                "should_set_token": True,
+                "expected_handle": "username/my-model/pytorch/v1",
+            },
+        ),
     ],
 )
 def test_download_model(test_name, test_case):
@@ -156,6 +167,26 @@ def test_download_model(test_name, test_case):
         (
             "Empty path",
             "kaggle://models",
+            "Invalid Kaggle model URI",
+        ),
+        (
+            "Empty path with trailing slash",
+            "kaggle://models/",
+            "Invalid Kaggle model URI",
+        ),
+        (
+            "Missing variation with trailing slash",
+            "kaggle://models/username/model/framework/",
+            "Invalid Kaggle model URI",
+        ),
+        (
+            "Empty segment in model URI",
+            "kaggle://models/username/model//variation",
+            "Invalid Kaggle model URI",
+        ),
+        (
+            "Leading empty segment in model URI",
+            "kaggle://models//username/model/framework/variation",
             "Invalid Kaggle model URI",
         ),
     ],
