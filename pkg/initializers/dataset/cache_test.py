@@ -405,3 +405,100 @@ def test_download_dataset_stops_when_train_job_lookup_fails():
         mock_core_v1.create_namespaced_service_account.assert_not_called()
         mock_custom_api.create_namespaced_custom_object.assert_not_called()
         mock_core_v1.create_namespaced_service.assert_not_called()
+
+
+def test_download_dataset_service_failure_does_not_create_lws():
+    """A Service create failure must not leave a running LeaderWorkerSet behind,
+    and the API error must reach the caller so the Job fails."""
+    cache_initializer_instance = CacheInitializer()
+
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "service-failure-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client"
+    ) as mock_client:
+        mock_core_v1 = MagicMock()
+        mock_custom_api = MagicMock()
+        mock_client.CoreV1Api.return_value = mock_core_v1
+        mock_client.CustomObjectsApi.return_value = mock_custom_api
+        mock_core_v1.create_namespaced_service_account.return_value = MagicMock(
+            metadata=MagicMock(uid="sa-uid-123")
+        )
+        mock_core_v1.create_namespaced_service.side_effect = ApiException(
+            status=403, reason="Forbidden"
+        )
+        mock_custom_api.get_namespaced_custom_object.return_value = {
+            "apiVersion": "trainer.kubeflow.org/v1alpha1",
+            "kind": "TrainJob",
+            "metadata": {"name": "service-failure-job", "uid": "test-uid"},
+        }
+
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
+
+        mock_custom_api.create_namespaced_custom_object.assert_not_called()
+        mock_core_v1.delete_namespaced_service_account.assert_called_once()
+        # The rollback carries the UID the create returned, so it can only ever
+        # delete the ServiceAccount this attempt made: the precondition is built
+        # from that UID, the delete options carry it, and the delete is issued
+        # with those options.
+        mock_client.V1Preconditions.assert_called_once_with(uid="sa-uid-123")
+        mock_client.V1DeleteOptions.assert_called_once_with(
+            preconditions=mock_client.V1Preconditions.return_value
+        )
+        delete_kwargs = mock_core_v1.delete_namespaced_service_account.call_args.kwargs
+        assert delete_kwargs.get("body") is mock_client.V1DeleteOptions.return_value
+
+
+def test_download_dataset_does_not_delete_preexisting_service_account():
+    """A ServiceAccount this attempt did not create must survive the failure
+    path, even though the run fails."""
+    cache_initializer_instance = CacheInitializer()
+
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "preexisting-sa-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client"
+    ) as mock_client:
+        mock_core_v1 = MagicMock()
+        mock_custom_api = MagicMock()
+        mock_client.CoreV1Api.return_value = mock_core_v1
+        mock_client.CustomObjectsApi.return_value = mock_custom_api
+        mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
+            status=409, reason="AlreadyExists"
+        )
+        mock_core_v1.create_namespaced_service.side_effect = ApiException(
+            status=403, reason="Forbidden"
+        )
+        mock_custom_api.get_namespaced_custom_object.return_value = {
+            "apiVersion": "trainer.kubeflow.org/v1alpha1",
+            "kind": "TrainJob",
+            "metadata": {"name": "preexisting-sa-job", "uid": "test-uid"},
+        }
+
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
+
+        mock_core_v1.delete_namespaced_service_account.assert_not_called()
