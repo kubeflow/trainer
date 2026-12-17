@@ -117,6 +117,73 @@ jobset-controller-manager-54968bd57b-88dk4            2/2     Running   0       
 kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0          65s
 ```
 
+## TrainJob network isolation
+
+The alpha `TrainJobNetworkPolicy` feature gate is disabled by default. To enable it,
+set the following controller Configuration (under `manager.config` in Helm values).
+For Kustomize, patch `manifests/base/manager/controller_manager_config.yaml` through
+your overlay. Restart the controller after configuration changes.
+
+```yaml
+featureGates:
+  TrainJobNetworkPolicy: true
+```
+
+The controller also accepts `--feature-gates=TrainJobNetworkPolicy=true`.
+There is no separate network-policy configuration field or tenant opt-out.
+
+Trainer restricts ingress to each job's workload pods and private cache to pods
+belonging to that same TrainJob in the same namespace. Jobs using the same runtime
+remain isolated from each other. No TrainingRuntime fields or TrainJob API/SDK
+changes are introduced.
+
+Trainer does not restrict egress. DNS, Trainer status, Kubernetes APIs and storage
+remain reachable when permitted by existing platform policies. Jobs can also reach
+unprotected services and external destinations. This gate provides inbound
+job/cache isolation, not outbound containment. Trainer does not discover network
+infrastructure or watch Services or EndpointSlices for policy construction.
+
+Each job gets `trainjob-<UID>` for JobSet pods and `trainjob-cache-<UID>` for
+private LWS cache pods. Cache names exceeding the 63-character label limit omit
+the cache policy. The existing policy builder reconciles policies before workload
+objects are applied; policy errors block new workloads with errors and Events.
+Active jobs have edited/deleted policies repaired. Updates check ownership and
+resource versions; foreign policies are never adopted or overwritten, including
+concurrent creation and replacement.
+
+Finished jobs retain existing policies until deletion, but do not gain policies
+when enabling. Kubernetes garbage-collects owned policies when the TrainJob is
+deleted. Disabling the gate or downgrading the controller stops management and
+retains existing policies. Administrators who need unrestricted ingress must
+explicitly review and remove the appropriate Trainer-owned policies; toggling
+the gate does not silently remove protections.
+
+Platform owners can allow additional ingress, such as monitoring or approved
+shared-cache clients, through separate Kubernetes NetworkPolicies. Policies are
+additive: another policy can broaden ingress access. Existing egress restrictions
+and ingress restrictions on shared services still apply. RBAC is installed
+independently of the gate; disabling it does not revoke controller permissions.
+
+Use a NetworkPolicy-capable CNI and verify allowed and denied connections.
+Policy propagation is not atomic; existing connections are CNI-specific.
+Prevent tenants from spoofing controller pod labels, modifying operator
+configuration, or creating bypass policies. This is not authentication,
+encryption, or a boundary against namespace administrators. Validate custom
+networking and service meshes before enabling isolation for existing workloads.
+
+Run the real-network regression on a disposable cluster configured with
+`test/e2e/testdata/network-policy-values.yaml` (HTTP workloads and cache-label
+fixtures, no GPUs). Disable optional LWS for these synthetic fixtures; its admission
+webhook requires metadata that only LWS-managed pods receive:
+
+```sh
+TRAINER_NETWORK_POLICY_E2E=true go test ./test/e2e \
+  -ginkgo.focus='TrainJob network isolation' -ginkgo.v
+```
+
+The suite checks same-job and cache communication, cross-job and cross-namespace
+ingress denial, egress to an unprotected service, DNS, policy repair and cleanup.
+
 ## Change the Feature Gates Configuration
 
 Kubeflow Trainer uses a mechanism similar to [Kubernetes Feature Gates](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/) to stage new features on `kubeflow-trainer-controller-manager`. All Trainer feature gates, defaults, and dependencies are defined in [`pkg/features/features.go`](https://github.com/kubeflow/trainer/blob/master/pkg/features/features.go).
@@ -175,6 +242,7 @@ Each row below records when a feature gate entered a maturity stage (`Since`), w
 | --- | --- | --- | --- | --- | --- |
 | `OptimizationJob` | `false` | Alpha | `v2.4` | — | `TrainJobStatus` |
 | `TrainJobDynamicResourceAllocation` | `false` | Alpha | `v2.4` | — | — |
+| `TrainJobNetworkPolicy` | `false` | Alpha | TBD | — | — |
 | `TrainJobStatus` | `false` | Alpha | `v2.2` | `v2.5` | — |
 | `TrainJobStatus` | `true` | Beta | `v2.5` | — | — |
 | `TrainJobWorkloadAwareScheduling` | `false` | Alpha | `v2.4` | — | — |
@@ -182,6 +250,8 @@ Each row below records when a feature gate entered a maturity stage (`Since`), w
 Enabling a gate while any entry in its **Dependencies** column is disabled fails controller startup (for example, setting `OptimizationJob=true` with `TrainJobStatus=false` fails with `OptimizationJob is enabled, but depends on features that are disabled: [TrainJobStatus]`).
 
 Feature details and prerequisites:
+
+- **`TrainJobNetworkPolicy`**: Enables per-job ingress isolation for workloads and private caches; requires an enforcing CNI. The first release is pending review. See [TrainJob network isolation](#trainjob-network-isolation).
 
 - **`OptimizationJob`**: Enables the `OptimizationJob` controller and webhooks (requires `TrainJobStatus`). See [OptimizationJob](../user-guides/optimizationjob).
 - **`TrainJobDynamicResourceAllocation`**: Enables Kubernetes DRA support (`spec.trainer.resourceClaimsPerNode` and DRA `runtimePatches`). See [Dynamic Resource Allocation (DRA)](dynamic-resource-allocation).
