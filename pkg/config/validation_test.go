@@ -48,8 +48,6 @@ func TestValidate(t *testing.T) {
 				},
 				Health: configapi.ControllerHealth{
 					HealthProbeBindAddress: ":8081",
-					ReadinessEndpointName:  "readyz",
-					LivenessEndpointName:   "healthz",
 				},
 				ClientConnection: &configapi.ClientConnection{
 					QPS:   ptr.To[float32](50),

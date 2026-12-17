@@ -163,3 +163,19 @@ tests:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "FeatOn: true"
+
+  - it: should allow configuring healthProbeBindAddress
+    set:
+      manager.config.health.healthProbeBindAddress: ":9090"
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: 'healthProbeBindAddress: ":9090"'
+
+  - it: should allow disabling health probes via healthProbeBindAddress
+    set:
+      manager.config.health.healthProbeBindAddress: "0"
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: 'healthProbeBindAddress: "0"'
