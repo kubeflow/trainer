@@ -558,7 +558,8 @@ func TestReconcileOptimizationJob(t *testing.T) {
 			},
 		},
 		"do not re-create the algorithm service for an optimizationjob being deleted": {
-			getInitObjects:    func() []client.Object { return []client.Object{deletingOptJob()} },
+			getInitObjects: func() []client.Object { return []client.Object{deletingOptJob()} },
+			// wantDeployDeleted/wantSvcDeleted assert the resources remain absent (not re-created).
 			wantDeployDeleted: true,
 			wantSvcDeleted:    true,
 			getWantOptJob:     deletingOptJob,
