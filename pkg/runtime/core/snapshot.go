@@ -28,6 +28,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/constants"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 )
 
 const (
@@ -39,30 +41,49 @@ const (
 // Returns an error if the snapshot ConfigMap doesn't exist or if the data is invalid. The value of runtimeObj is
 // only valid if no error was returned.
 func getRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.TrainJob, runtimeObj client.Object) error {
+	_, err := readRuntimeSnapshot(ctx, c, trainJob, runtimeObj)
+	return err
+}
+
+// getOrMigrateRuntimeSnapshot reads the runtime snapshot (falling back to the uncached reader
+// for pre-upgrade unlabeled snapshots) and ensures constants.LabelTrainJobName is set so
+// subsequent reconciles hit the filtered cache while preserving stored runtime data.
+func getOrMigrateRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.TrainJob, runtimeObj client.Object) error {
+	cm, err := readRuntimeSnapshot(ctx, c, trainJob, runtimeObj)
+	if err != nil {
+		return err
+	}
+	if err := cachemigration.EnsureTrainJobLabel(ctx, c, cm, trainJob.Name); err != nil {
+		return fmt.Errorf("labeling runtime snapshot ConfigMap: %w", err)
+	}
+	return nil
+}
+
+func readRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.TrainJob, runtimeObj client.Object) (*corev1.ConfigMap, error) {
 	cm := &corev1.ConfigMap{}
 	cmKey := client.ObjectKey{
 		Name:      trainJob.Name + runtimeSnapshotSuffix,
 		Namespace: trainJob.Namespace,
 	}
 
-	if err := c.Get(ctx, cmKey, cm); err != nil {
-		return err
+	if err := cachemigration.GetWithFallback(ctx, c, cmKey, cm); err != nil {
+		return nil, err
 	}
 
 	// Validate snapshot belongs to this TrainJob
 	if owner := metav1.GetControllerOf(cm); owner == nil || owner.UID != trainJob.UID {
-		return fmt.Errorf("invalid runtime snapshot: a snapshot configmap exists but is owned by another object")
+		return nil, fmt.Errorf("invalid runtime snapshot: a snapshot configmap exists but is owned by another object")
 	}
 
 	// Read the runtime data from ConfigMap
 	runtimeYAML, ok := cm.Data[runtimeDataKey]
 	if !ok {
-		return fmt.Errorf("invalid runtime snapshot: snapshot ConfigMap missing %q data key", runtimeDataKey)
+		return nil, fmt.Errorf("invalid runtime snapshot: snapshot ConfigMap missing %q data key", runtimeDataKey)
 	}
 
 	// Unmarshal YAML into the runtime type
 	if err := yaml.Unmarshal([]byte(runtimeYAML), runtimeObj); err != nil {
-		return fmt.Errorf("invalid runtime snapshot: unable to unmarshal the snapshot: %w", err)
+		return nil, fmt.Errorf("invalid runtime snapshot: unable to unmarshal the snapshot: %w", err)
 	}
 
 	// Validate snapshot matches expected RuntimeRef
@@ -80,7 +101,7 @@ func getRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.
 		if trainJob.Spec.RuntimeRef.APIGroup != nil {
 			expectedGroup = *trainJob.Spec.RuntimeRef.APIGroup
 		}
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"invalid runtime snapshot: the snapshot refers to the wrong runtime: expecting a runtime with name, api group and kind of %q, %q, %q but found runtime with name, api group and kind of %q, %q, %q",
 			trainJob.Spec.RuntimeRef.Name,
 			expectedGroup,
@@ -91,7 +112,7 @@ func getRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *trainer.
 		)
 	}
 
-	return nil
+	return cm, nil
 }
 
 // createRuntimeSnapshot creates a ConfigMap containing a YAML-serialized snapshot of the runtime configuration.
@@ -115,6 +136,9 @@ func createRuntimeSnapshot(ctx context.Context, c client.Client, trainJob *train
 
 	// Create ConfigMap ApplyConfiguration with runtime snapshot
 	cmAC := corev1ac.ConfigMap(trainJob.Name+runtimeSnapshotSuffix, trainJob.Namespace).
+		WithLabels(map[string]string{
+			constants.LabelTrainJobName: trainJob.Name,
+		}).
 		WithOwnerReferences(
 			metav1ac.OwnerReference().
 				WithAPIVersion(trainer.GroupVersion.String()).

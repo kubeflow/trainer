@@ -39,6 +39,7 @@ import (
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	jobsetplgconsts "github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset/constants"
+	"github.com/kubeflow/trainer/v2/pkg/util/cert"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 	"github.com/kubeflow/trainer/v2/test/integration/framework"
 	"github.com/kubeflow/trainer/v2/test/util"
@@ -1554,6 +1555,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 					g.Expect(k8sClient.Get(ctx, cmKey, cm)).To(gomega.Succeed())
 					g.Expect(cm).Should(gomega.BeComparableTo(
 						testingutil.MakeConfigMapWrapper(cmKey.Name, cmKey.Namespace).
+							WithLabels(map[string]string{constants.LabelTrainJobName: trainJobKey.Name}).
 							WithData(map[string]string{
 								constants.MPIHostfileName: `alpha-node-0-0.alpha slots=8
 alpha-node-0-1.alpha slots=8
@@ -1570,6 +1572,7 @@ alpha-node-0-1.alpha slots=8
 					g.Expect(k8sClient.Get(ctx, secKey, sec)).To(gomega.Succeed())
 					g.Expect(sec).Should(gomega.BeComparableTo(
 						testingutil.MakeSecretWrapper(secKey.Name, secKey.Namespace).
+							WithLabels(map[string]string{constants.LabelTrainJobName: trainJobKey.Name}).
 							WithImmutable(true).
 							WithData(map[string][]byte{
 								corev1.SSHAuthPrivateKey:  []byte("EXIST"),
@@ -3266,6 +3269,147 @@ alpha-node-0-1.alpha slots=8
 					jobSet := &jobsetv1alpha2.JobSet{}
 					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
 					g.Expect(*jobSet.Spec.Suspend).Should(gomega.BeFalse())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+		})
+
+		ginkgo.Context("Integration Tests for Cache Scoping", func() {
+			ginkgo.It("Should cache only TrainJob-labeled ConfigMaps and Secrets outside the operator namespace", func() {
+				ginkgo.By("Creating unrelated ConfigMap and Secret without TrainJob labels")
+				unrelatedCM := testingutil.MakeConfigMapWrapper("unrelated-cm", ns.Name).
+					WithData(map[string]string{"key": "val"}).
+					Obj()
+				unrelatedSecret := testingutil.MakeSecretWrapper("unrelated-secret", ns.Name).
+					WithData(map[string][]byte{"key": []byte("val")}).
+					Obj()
+				gomega.Expect(k8sClient.Create(ctx, unrelatedCM)).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, unrelatedSecret)).Should(gomega.Succeed())
+
+				ginkgo.By("Creating an OpenMPI TrainingRuntime and TrainJob")
+				mpiRuntime := testingutil.MakeTrainingRuntimeWrapper(ns.Name, "mpi-cache-test").
+					RuntimeSpec(
+						testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(ns.Name, "mpi-cache-test").Spec).
+							LauncherReplica().
+							WithMLPolicy(
+								testingutil.MakeMLPolicyWrapper().
+									WithNumNodes(1).
+									WithMLPolicySource(*testingutil.MakeMLPolicySourceWrapper().
+										MPIPolicy(ptr.To[int32](1), trainer.MPIImplementationOpenMPI, nil, ptr.To(false)).
+										Obj(),
+									).
+									Obj(),
+							).
+							Container(constants.Node, constants.Node, "test:runtime", []string{"runtime"}, []string{"runtime"}, resRequests).
+							Obj(),
+					).
+					Obj()
+				gomega.Expect(k8sClient.Create(ctx, mpiRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mpiRuntime), mpiRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				mpiTrainJob := testingutil.MakeTrainJobWrapper(ns.Name, "mpi-cache-job").
+					RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), mpiRuntime.Name).
+					Trainer(
+						testingutil.MakeTrainJobTrainerWrapper().
+							NumNodes(1).
+							Container("test:trainjob", []string{"trainjob"}, []string{"trainjob"}, resRequests).
+							Obj(),
+					).
+					Obj()
+				gomega.Expect(k8sClient.Create(ctx, mpiTrainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Waiting for TrainJob child ConfigMaps, Secret, and JobSet to be reconciled")
+				expectedCMNames := []string{
+					mpiTrainJob.Name + "-runtime-snapshot",
+					mpiTrainJob.Name + constants.MPIHostfileConfigMapSuffix,
+					mpiTrainJob.Name + "-tls-config",
+				}
+				expectedSecretName := mpiTrainJob.Name + constants.MPISSHAuthSecretSuffix
+
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mpiTrainJob), &jobsetv1alpha2.JobSet{})).Should(gomega.Succeed())
+					for _, cmName := range expectedCMNames {
+						cm := &corev1.ConfigMap{}
+						g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: cmName, Namespace: ns.Name}, cm)).Should(gomega.Succeed())
+						g.Expect(cm.Labels).Should(gomega.HaveKeyWithValue(constants.LabelTrainJobName, mpiTrainJob.Name))
+					}
+					sec := &corev1.Secret{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: expectedSecretName, Namespace: ns.Name}, sec)).Should(gomega.Succeed())
+					g.Expect(sec.Labels).Should(gomega.HaveKeyWithValue(constants.LabelTrainJobName, mpiTrainJob.Name))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Verifying the manager cache excludes unrelated ConfigMaps and Secrets while preserving operator webhook Secret access")
+				cachedClient := fwk.CachedClient()
+				gomega.Expect(cachedClient).ShouldNot(gomega.BeNil())
+
+				gomega.Eventually(func(g gomega.Gomega) {
+					var cachedCMs corev1.ConfigMapList
+					g.Expect(cachedClient.List(ctx, &cachedCMs, client.InNamespace(ns.Name))).Should(gomega.Succeed())
+					var cmNames []string
+					for _, cm := range cachedCMs.Items {
+						cmNames = append(cmNames, cm.Name)
+					}
+					g.Expect(cmNames).Should(gomega.ConsistOf(expectedCMNames))
+
+					var cachedSecrets corev1.SecretList
+					g.Expect(cachedClient.List(ctx, &cachedSecrets, client.InNamespace(ns.Name))).Should(gomega.Succeed())
+					var secretNames []string
+					for _, sec := range cachedSecrets.Items {
+						secretNames = append(secretNames, sec.Name)
+					}
+					g.Expect(secretNames).Should(gomega.ConsistOf(expectedSecretName))
+
+					g.Expect(cachedClient.Get(ctx, client.ObjectKey{
+						Name:      "kubeflow-trainer-webhook-cert",
+						Namespace: cert.GetOperatorNamespace(),
+					}, &corev1.Secret{})).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				// Delete the live TrainingRuntime first so subsequent reconciliations can only
+				// succeed via the uncached snapshot fallback, then strip TrainJob labels from
+				// both the immutable SSH Secret and snapshot ConfigMap.
+				gomega.Expect(k8sClient.Delete(ctx, mpiRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mpiRuntime), &trainer.TrainingRuntime{})).Should(testingutil.BeNotFoundError())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Stripping TrainJob labels to simulate pre-upgrade snapshot ConfigMap and immutable SSH Secret")
+				sshKey := client.ObjectKey{Name: expectedSecretName, Namespace: ns.Name}
+				origSec := &corev1.Secret{}
+				gomega.Expect(k8sClient.Get(ctx, sshKey, origSec)).Should(gomega.Succeed())
+				origPrivateKey := append([]byte(nil), origSec.Data[corev1.SSHAuthPrivateKey]...)
+				unlabeledSec := origSec.DeepCopy()
+				delete(unlabeledSec.Labels, constants.LabelTrainJobName)
+				gomega.Expect(k8sClient.Patch(ctx, unlabeledSec, client.MergeFrom(origSec))).Should(gomega.Succeed())
+
+				snapKey := client.ObjectKey{Name: mpiTrainJob.Name + "-runtime-snapshot", Namespace: ns.Name}
+				origSnap := &corev1.ConfigMap{}
+				gomega.Expect(k8sClient.Get(ctx, snapKey, origSnap)).Should(gomega.Succeed())
+				unlabeledSnap := origSnap.DeepCopy()
+				delete(unlabeledSnap.Labels, constants.LabelTrainJobName)
+				gomega.Expect(k8sClient.Patch(ctx, unlabeledSnap, client.MergeFrom(origSnap))).Should(gomega.Succeed())
+
+				ginkgo.By("Reconciling the TrainJob and verifying pre-upgrade snapshot and immutable SSH Secret are migrated without data loss")
+				gomega.Eventually(func(g gomega.Gomega) {
+					current := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mpiTrainJob), current)).Should(gomega.Succeed())
+					if current.Annotations == nil {
+						current.Annotations = map[string]string{}
+					}
+					current.Annotations["trainer.kubeflow.org/test-reconcile"] = "1"
+					g.Expect(k8sClient.Update(ctx, current)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				gomega.Eventually(func(g gomega.Gomega) {
+					sec := &corev1.Secret{}
+					g.Expect(cachedClient.Get(ctx, sshKey, sec)).Should(gomega.Succeed())
+					g.Expect(sec.Labels).Should(gomega.HaveKeyWithValue(constants.LabelTrainJobName, mpiTrainJob.Name))
+					g.Expect(sec.Data[corev1.SSHAuthPrivateKey]).Should(gomega.Equal(origPrivateKey))
+
+					snap := &corev1.ConfigMap{}
+					g.Expect(cachedClient.Get(ctx, snapKey, snap)).Should(gomega.Succeed())
+					g.Expect(snap.Labels).Should(gomega.HaveKeyWithValue(constants.LabelTrainJobName, mpiTrainJob.Name))
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 			})
 		})

@@ -90,7 +90,7 @@ func NewTrainingRuntime(ctx context.Context, c client.Client, indexer client.Fie
 func (r *TrainingRuntime) NewObjects(ctx context.Context, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
 	var trainingRuntime trainer.TrainingRuntime
 	// Try to get runtime from snapshot first
-	if err := getRuntimeSnapshot(ctx, r.client, trainJob, &trainingRuntime); err != nil {
+	if err := getOrMigrateRuntimeSnapshot(ctx, r.client, trainJob, &trainingRuntime); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("unable to get runtime snapshot: %w", err)
 		}
