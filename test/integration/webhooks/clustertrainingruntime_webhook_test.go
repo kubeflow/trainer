@@ -157,6 +157,22 @@ var _ = ginkgo.Describe("ClusterTrainingRuntime Webhook", ginkgo.Ordered, func()
 						Obj()
 				},
 				gomega.MatchError(gomega.ContainSubstring("references resourceClaim \"gpu\" which is not defined in the Pod's resourceClaims"))),
+			ginkgo.Entry("Should fail to create ClusterTrainingRuntime with two replicatedJobs labeled as the trainer ancestor",
+				func() *trainer.ClusterTrainingRuntime {
+					runtime := testingutil.MakeClusterTrainingRuntimeWrapper(clTrainingRuntimeName).Obj()
+					rJobs := runtime.Spec.Template.Spec.ReplicatedJobs
+					for i := range rJobs {
+						if rJobs[i].Name == constants.Node {
+							rJobs[i].Template.Labels = map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer}
+							second := rJobs[i].DeepCopy()
+							second.Name = "node-2"
+							runtime.Spec.Template.Spec.ReplicatedJobs = append(rJobs, *second)
+							break
+						}
+					}
+					return runtime
+				},
+				gomega.MatchError(gomega.ContainSubstring("must be set on only one replicatedJob"))),
 			ginkgo.Entry("Should succeed to create ClusterTrainingRuntime with a 20 characters replicatedJob name",
 				func() *trainer.ClusterTrainingRuntime {
 					runtime := testingutil.MakeClusterTrainingRuntimeWrapper(clTrainingRuntimeName).Obj()

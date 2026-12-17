@@ -3780,6 +3780,147 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidateTrainerAncestorPatches(t *testing.T) {
+	// mergedJobSetSpec returns the JobSet spec after the runtime patches are applied. The node
+	// replicatedJob always has the trainer ancestor label; datasetInitializerIsTrainer adds it to
+	// the dataset-initializer replicatedJob too.
+	mergedJobSetSpec := func(datasetInitializerIsTrainer bool) *jobsetv1alpha2ac.JobSetSpecApplyConfiguration {
+		datasetInitializerTemplate := batchv1ac.JobTemplateSpec()
+		if datasetInitializerIsTrainer {
+			datasetInitializerTemplate.WithLabels(map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer})
+		}
+		return jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+			jobsetv1alpha2ac.ReplicatedJob().WithName(constants.DatasetInitializer).WithTemplate(datasetInitializerTemplate),
+			jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).WithTemplate(batchv1ac.JobTemplateSpec().
+				WithLabels(map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer})),
+		)
+	}
+	// ancestorLabelPatch returns a runtime patch from manager that sets the ancestor label of rJobName to value.
+	ancestorLabelPatch := func(manager, rJobName, value string) trainer.RuntimePatch {
+		return trainer.RuntimePatch{
+			Manager: manager,
+			TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+				Template: &trainer.JobSetTemplatePatch{
+					Spec: &trainer.JobSetSpecPatch{
+						ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+							Name: rJobName,
+							Template: &trainer.JobTemplatePatch{
+								Metadata: &metav1.ObjectMeta{
+									Labels: map[string]string{constants.LabelTrainJobAncestor: value},
+								},
+							},
+						}},
+					},
+				},
+			},
+		}
+	}
+	// trainerLabelPatch returns runtime patches that set the trainer ancestor label on rJobName.
+	trainerLabelPatch := func(rJobName string) []trainer.RuntimePatch {
+		return []trainer.RuntimePatch{ancestorLabelPatch("acme.io/manager", rJobName, constants.AncestorTrainer)}
+	}
+	// otherManagerPatch is a patch from another manager that does not touch the ancestor label.
+	otherManagerPatch := trainer.RuntimePatch{
+		Manager: "acme.io/other-manager",
+		TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+			Template: &trainer.JobSetTemplatePatch{
+				Spec: &trainer.JobSetSpecPatch{
+					ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+						Name: constants.Node,
+						Template: &trainer.JobTemplatePatch{
+							Spec: &trainer.JobSpecPatch{
+								Template: &trainer.PodTemplatePatch{
+									Spec: &trainer.PodSpecPatch{ServiceAccountName: ptr.To("custom-sa")},
+								},
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+	labelPath := runtimePatchesPath.Index(0).Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+		Child("template", "metadata", "labels").Key(constants.LabelTrainJobAncestor)
+	wantDupError := field.ErrorList{
+		field.Invalid(labelPath, constants.AncestorTrainer,
+			"must be set on only one replicatedJob, after the patches are applied it is set on the replicatedJobs dataset-initializer, node"),
+	}
+
+	cases := map[string]struct {
+		jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration
+		oldObj     *trainer.TrainJob
+		newObj     *trainer.TrainJob
+		wantError  field.ErrorList
+	}{
+		"patch sets the trainer label on the trainer replicatedJob": {
+			jobSetSpec: mergedJobSetSpec(false),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(trainerLabelPatch(constants.Node)).Obj(),
+		},
+		"patch sets the trainer label on a second replicatedJob": {
+			jobSetSpec: mergedJobSetSpec(true),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(trainerLabelPatch(constants.DatasetInitializer)).Obj(),
+			wantError: wantDupError,
+		},
+		"runtime already has two trainer replicatedJobs and no patches": {
+			jobSetSpec: mergedJobSetSpec(true),
+			newObj:     utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+		},
+		"update that adds a patch setting the trainer label on a second replicatedJob": {
+			jobSetSpec: mergedJobSetSpec(true),
+			oldObj:     utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(trainerLabelPatch(constants.DatasetInitializer)).Obj(),
+			wantError: wantDupError,
+		},
+		"update that leaves the patches unchanged": {
+			jobSetSpec: mergedJobSetSpec(true),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(trainerLabelPatch(constants.DatasetInitializer)).Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(trainerLabelPatch(constants.DatasetInitializer)).Suspend(true).Obj(),
+		},
+		"update that adds another manager's patch while a stored patch adds a second trainer replicatedJob": {
+			jobSetSpec: mergedJobSetSpec(true),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(trainerLabelPatch(constants.DatasetInitializer)).Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(append(trainerLabelPatch(constants.DatasetInitializer), otherManagerPatch)).Obj(),
+			wantError: wantDupError,
+		},
+		"update that changes an existing manager's patch to set the trainer label on a second replicatedJob": {
+			jobSetSpec: mergedJobSetSpec(true),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches([]trainer.RuntimePatch{otherManagerPatch}).Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches([]trainer.RuntimePatch{
+					ancestorLabelPatch("acme.io/other-manager", constants.DatasetInitializer, constants.AncestorTrainer),
+				}).Obj(),
+			wantError: wantDupError,
+		},
+		"update that removes a patch so that an unchanged patch now adds a second trainer replicatedJob": {
+			jobSetSpec: mergedJobSetSpec(true),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(append(
+					[]trainer.RuntimePatch{ancestorLabelPatch("acme.io/other-manager", constants.Node, "")},
+					trainerLabelPatch(constants.DatasetInitializer)...,
+				)).Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches(trainerLabelPatch(constants.DatasetInitializer)).Obj(),
+			wantError: wantDupError,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			gotErr := validateTrainerAncestorPatches(tc.jobSetSpec, tc.oldObj, tc.newObj)
+			if diff := cmp.Diff(tc.wantError, gotErr); len(diff) != 0 {
+				t.Errorf("validateTrainerAncestorPatches() mismatch (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestBuild(t *testing.T) {
 	cases := map[string]struct {
 		info      *runtime.Info

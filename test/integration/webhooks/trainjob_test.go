@@ -591,6 +591,30 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 						Obj()
 				},
 				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should fail to create trainJob with runtimePatches that add the trainer ancestor label to a second replicatedJob",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "second-trainer-ancestor-patch").
+						RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						RuntimePatches([]trainer.RuntimePatch{{
+							Manager: "acme.io/manager",
+							TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+								Template: &trainer.JobSetTemplatePatch{
+									Spec: &trainer.JobSetSpecPatch{
+										ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+											Name: constants.DatasetInitializer,
+											Template: &trainer.JobTemplatePatch{
+												Metadata: &metav1.ObjectMeta{
+													Labels: map[string]string{constants.LabelTrainJobAncestor: constants.AncestorTrainer},
+												},
+											},
+										}},
+									},
+								},
+							},
+						}}).
+						Obj()
+				},
+				gomega.MatchError(gomega.ContainSubstring("must be set on only one replicatedJob"))),
 			ginkgo.Entry("Should succeed to create trainJob with runtimePatches containing two replicated job patches",
 				func() *trainer.TrainJob {
 					return testingutil.MakeTrainJobWrapper(ns.Name, "two-rjob-patches").
