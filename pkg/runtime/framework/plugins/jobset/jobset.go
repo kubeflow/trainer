@@ -279,11 +279,13 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 
 // validateTrainerAncestorPatches rejects runtime patches that set the trainer ancestor label
 // when the patched runtime ends up with that label on more than one replicatedJob, because the
-// runtime plugins only configure the first one. On update, only new or changed patches are
-// checked, so a TrainJob created before this check stays updatable (e.g. suspend) and a manager
-// can still update or remove its own patch when another manager's stored patch adds the label.
+// runtime plugins only configure the first one. An update that leaves runtimePatches unchanged
+// is skipped, so a TrainJob created before this check stays updatable (e.g. suspend). Any other
+// update checks every patch, since an unchanged patch can add a second trainer replicatedJob once
+// another patch is changed or removed.
 func validateTrainerAncestorPatches(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, oldObj, newObj *trainer.TrainJob) field.ErrorList {
-	if len(newObj.Spec.RuntimePatches) == 0 {
+	if len(newObj.Spec.RuntimePatches) == 0 ||
+		(oldObj != nil && equality.Semantic.DeepEqual(oldObj.Spec.RuntimePatches, newObj.Spec.RuntimePatches)) {
 		return nil
 	}
 	var trainerRJobNames []string
@@ -296,19 +298,10 @@ func validateTrainerAncestorPatches(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApply
 	if len(trainerRJobNames) <= 1 {
 		return nil
 	}
-	oldPatches := make(map[string]*trainer.TrainingRuntimeSpecPatch)
-	if oldObj != nil {
-		for _, p := range oldObj.Spec.RuntimePatches {
-			oldPatches[p.Manager] = p.TrainingRuntimeSpec
-		}
-	}
 	var allErrs field.ErrorList
 	for i, patch := range newObj.Spec.RuntimePatches {
 		if patch.TrainingRuntimeSpec == nil || patch.TrainingRuntimeSpec.Template == nil ||
 			patch.TrainingRuntimeSpec.Template.Spec == nil {
-			continue
-		}
-		if oldPatch, ok := oldPatches[patch.Manager]; ok && equality.Semantic.DeepEqual(oldPatch, patch.TrainingRuntimeSpec) {
 			continue
 		}
 		for j, rJobPatch := range patch.TrainingRuntimeSpec.Template.Spec.ReplicatedJobs {
