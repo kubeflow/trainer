@@ -30,6 +30,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jax"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/mpi"
+	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/pdb"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/plainml"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/torch"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/trainjobstatus"
@@ -45,20 +46,20 @@ func TestNewRegistry(t *testing.T) {
 	}{
 		"TrainJobStatus plugin is registered by default": {
 			wantRegistry: sets.New(
-				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
+				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, pdb.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
 				trainjobstatus.Name,
 			),
 		},
 		"TrainJobStatus plugin is not registered when the TrainJobStatus feature gate is disabled": {
 			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobStatus: false},
 			wantRegistry: sets.New(
-				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
+				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, pdb.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
 			),
 		},
 		"WorkloadAwareScheduling plugin is registered alongside default TrainJobStatus when TrainJobWorkloadAwareScheduling is enabled": {
 			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobWorkloadAwareScheduling: true},
 			wantRegistry: sets.New(
-				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
+				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, pdb.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
 				trainjobstatus.Name, workloadawarescheduling.Name,
 			),
 		},
@@ -68,7 +69,7 @@ func TestNewRegistry(t *testing.T) {
 				features.TrainJobWorkloadAwareScheduling: true,
 			},
 			wantRegistry: sets.New(
-				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
+				coscheduling.Name, flux.Name, volcano.Name, mpi.Name, pdb.Name, plainml.Name, torch.Name, jobset.Name, jax.Name, xgboost.Name,
 				workloadawarescheduling.Name,
 			),
 		},
