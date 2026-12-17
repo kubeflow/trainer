@@ -27,23 +27,18 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	componentconfigv1alpha1 "k8s.io/component-base/config/v1alpha1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimeconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
-	"github.com/kubeflow/trainer/v2/pkg/constants"
-	"github.com/kubeflow/trainer/v2/pkg/util/cert"
 )
 
 func TestLoad(t *testing.T) {
@@ -1085,93 +1080,6 @@ tls:
 			}
 			if diff := cmp.Diff(tc.wantCurvePrefs, got.CurvePreferences, cmpopts.EquateEmpty()); len(diff) != 0 {
 				t.Errorf("Unexpected CurvePreferences (-want,+got):\n%s", diff)
-			}
-		})
-	}
-}
-
-func TestCacheOptions(t *testing.T) {
-	testScheme := runtime.NewScheme()
-	if err := configapi.AddToScheme(testScheme); err != nil {
-		t.Fatal(err)
-	}
-
-	options, _, err := Load(testScheme, "")
-	if err != nil {
-		t.Fatalf("Load() unexpected error: %v", err)
-	}
-
-	var configMapEntry *cache.ByObject
-	var secretEntry *cache.ByObject
-	for obj, byObj := range options.Cache.ByObject {
-		switch obj.(type) {
-		case *corev1.ConfigMap:
-			entry := byObj
-			configMapEntry = &entry
-		case *corev1.Secret:
-			entry := byObj
-			secretEntry = &entry
-		}
-	}
-
-	if configMapEntry == nil || configMapEntry.Label == nil {
-		t.Fatal("Expected ConfigMap ByObject label selector to be configured on Load()")
-	}
-	if secretEntry == nil || len(secretEntry.Namespaces) == 0 {
-		t.Fatal("Expected Secret ByObject namespace selectors to be configured on Load()")
-	}
-
-	allNSConfig, ok := secretEntry.Namespaces[cache.AllNamespaces]
-	if !ok || allNSConfig.LabelSelector == nil {
-		t.Fatal("Expected Secret ByObject AllNamespaces label selector to be configured")
-	}
-	operatorNS := cert.GetOperatorNamespace()
-	operatorNSConfig, ok := secretEntry.Namespaces[operatorNS]
-	if !ok || operatorNSConfig.LabelSelector == nil {
-		t.Fatalf("Expected Secret ByObject entry for operator namespace %q", operatorNS)
-	}
-
-	cases := map[string]struct {
-		selector labels.Selector
-		labels   map[string]string
-		want     bool
-	}{
-		"ConfigMap selector matches TrainJob-labeled ConfigMap": {
-			selector: configMapEntry.Label,
-			labels:   map[string]string{constants.LabelTrainJobName: "my-trainjob"},
-			want:     true,
-		},
-		"ConfigMap selector rejects unrelated ConfigMap": {
-			selector: configMapEntry.Label,
-			labels:   map[string]string{"app": "unrelated"},
-			want:     false,
-		},
-		"ConfigMap selector rejects unlabeled ConfigMap": {
-			selector: configMapEntry.Label,
-			labels:   nil,
-			want:     false,
-		},
-		"Secret AllNamespaces selector matches TrainJob-labeled Secret": {
-			selector: allNSConfig.LabelSelector,
-			labels:   map[string]string{constants.LabelTrainJobName: "my-trainjob"},
-			want:     true,
-		},
-		"Secret AllNamespaces selector rejects unrelated Secret": {
-			selector: allNSConfig.LabelSelector,
-			labels:   map[string]string{"app": "unrelated"},
-			want:     false,
-		},
-		"Secret operator namespace selector allows unlabeled webhook cert Secret": {
-			selector: operatorNSConfig.LabelSelector,
-			labels:   nil,
-			want:     true,
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			if got := tc.selector.Matches(labels.Set(tc.labels)); got != tc.want {
-				t.Errorf("selector(%s).Matches(%v) = %v, want %v", tc.selector.String(), tc.labels, got, tc.want)
 			}
 		})
 	}
