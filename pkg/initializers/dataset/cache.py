@@ -134,9 +134,9 @@ class CacheInitializer(utils.DatasetProvider):
             logging.error(f"Failed to get TrainJob {train_job_name}: {e}")
             return
 
-        # UID of the LeaderWorkerSet this attempt created. Cleanup only deletes
-        # that object, never a same-named one an earlier attempt left behind.
-        created_lws_uid = None
+        # UID of the ServiceAccount this attempt created. The rollback deletes
+        # only that object, and only when this attempt actually created it.
+        created_service_account_uid = None
 
         try:
             # Create ServiceAccount
@@ -153,8 +153,11 @@ class CacheInitializer(utils.DatasetProvider):
             )
 
             try:
-                core_v1.create_namespaced_service_account(
+                created_service_account = core_v1.create_namespaced_service_account(
                     namespace=namespace, body=service_account
+                )
+                created_service_account_uid = getattr(
+                    getattr(created_service_account, "metadata", None), "uid", None
                 )
                 logging.info(f"Created ServiceAccount {service_account.metadata.name}")
             except ApiException as e:
@@ -271,17 +274,6 @@ class CacheInitializer(utils.DatasetProvider):
                 },
             }
 
-            # Create LeaderWorkerSet
-            created_lws = custom_api.create_namespaced_custom_object(
-                group="leaderworkerset.x-k8s.io",
-                version="v1",
-                namespace=namespace,
-                plural="leaderworkersets",
-                body=lws_body,
-            )
-            created_lws_uid = (created_lws or {}).get("metadata", {}).get("uid")
-            logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
-
             # Create Service
             service = client.V1Service(
                 metadata=client.V1ObjectMeta(
@@ -311,6 +303,18 @@ class CacheInitializer(utils.DatasetProvider):
                 else:
                     raise e
 
+            # Create the LeaderWorkerSet last, so it only exists once every
+            # earlier create has succeeded and a Service failure cannot leave it
+            # behind.
+            custom_api.create_namespaced_custom_object(
+                group="leaderworkerset.x-k8s.io",
+                version="v1",
+                namespace=namespace,
+                plural="leaderworkersets",
+                body=lws_body,
+            )
+            logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
+
             # Wait for LeaderWorkerSet to become ready
             # TODO:// refactor to use watch API
             while True:
@@ -339,37 +343,23 @@ class CacheInitializer(utils.DatasetProvider):
 
         except ApiException as e:
             logging.error(f"Cache cluster creation failed: {e}")
-            # Cleanup on failure. The LeaderWorkerSet is created before the
-            # Service, so a Service failure leaves it running unless it is
-            # deleted here as well.
-            try:
-                core_v1.delete_namespaced_service_account(
-                    name=f"{train_job_name}-cache", namespace=namespace
-                )
-            except Exception as cleanup_error:
-                logging.error(f"Error cleaning up ServiceAccount: {cleanup_error}")
-            try:
-                core_v1.delete_namespaced_service(
-                    name=f"{train_job_name}-cache-service", namespace=namespace
-                )
-            except Exception as cleanup_error:
-                logging.error(f"Error cleaning up Service: {cleanup_error}")
-            if created_lws_uid:
-                # The UID precondition means the delete cannot remove a
-                # same-named LeaderWorkerSet that an earlier attempt created.
+            # The Service and the LeaderWorkerSet carry the TrainJob owner
+            # reference, so they go away with the TrainJob. The only object this
+            # attempt can delete with the permissions it has is the
+            # ServiceAccount it created, and only that one.
+            if created_service_account_uid:
                 try:
-                    custom_api.delete_namespaced_custom_object(
-                        group="leaderworkerset.x-k8s.io",
-                        version="v1",
-                        namespace=namespace,
-                        plural="leaderworkersets",
+                    core_v1.delete_namespaced_service_account(
                         name=f"{train_job_name}-cache",
+                        namespace=namespace,
                         body=client.V1DeleteOptions(
-                            preconditions=client.V1Preconditions(uid=created_lws_uid)
+                            preconditions=client.V1Preconditions(
+                                uid=created_service_account_uid
+                            )
                         ),
                     )
                 except Exception as cleanup_error:
-                    logging.error(f"Error cleaning up LeaderWorkerSet: {cleanup_error}")
+                    logging.error(f"Error cleaning up ServiceAccount: {cleanup_error}")
             # A failed initialization must fail the Job instead of returning as
             # if the cache cluster had been created.
             raise

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -330,9 +331,9 @@ def test_download_dataset_service_already_exists():
         mock_core_v1.delete_namespaced_service_account.assert_not_called()
 
 
-def test_download_dataset_service_failure_cleans_up_lws_and_raises():
-    """A Service that fails to create must not leave the LeaderWorkerSet or the
-    Service behind, and it must fail the initializer instead of returning."""
+def test_download_dataset_service_failure_does_not_create_lws():
+    """A Service that fails to create must fail the initializer, and the
+    LeaderWorkerSet must never be created, because it is created last."""
     cache_initializer_instance = CacheInitializer()
     config = {
         "storage_uri": "cache://test_schema/test_table",
@@ -364,12 +365,9 @@ def test_download_dataset_service_failure_cleans_up_lws_and_raises():
             "kind": "TrainJob",
             "metadata": {"name": "service-failure-job", "uid": "test-uid"},
         }
-        mock_custom_api.create_namespaced_custom_object.return_value = {
-            "metadata": {
-                "name": "service-failure-job-cache",
-                "uid": "lws-uid-123",
-            }
-        }
+        mock_core_v1.create_namespaced_service_account.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(uid="sa-uid-123")
+        )
         mock_core_v1.create_namespaced_service.side_effect = ApiException(
             status=500, reason="Internal Server Error"
         )
@@ -377,32 +375,23 @@ def test_download_dataset_service_failure_cleans_up_lws_and_raises():
         with pytest.raises(ApiException):
             cache_initializer_instance.download_dataset()
 
-        # The LeaderWorkerSet was created before the Service, so it is only
-        # cleaned up if the failure path deletes it, and the delete carries the
-        # UID of the object this attempt created.
-        mock_custom_api.delete_namespaced_custom_object.assert_called_once()
-        delete_kwargs = mock_custom_api.delete_namespaced_custom_object.call_args.kwargs
-        assert delete_kwargs["group"] == "leaderworkerset.x-k8s.io"
-        assert delete_kwargs["version"] == "v1"
-        assert delete_kwargs["namespace"] == "test-namespace"
-        assert delete_kwargs["plural"] == "leaderworkersets"
-        assert delete_kwargs["name"] == "service-failure-job-cache"
-        assert isinstance(delete_kwargs["body"], client.V1DeleteOptions)
-        assert delete_kwargs["body"].preconditions.uid == "lws-uid-123"
+        mock_custom_api.create_namespaced_custom_object.assert_not_called()
 
-        mock_core_v1.delete_namespaced_service.assert_called_once_with(
-            name="service-failure-job-cache-service", namespace="test-namespace"
-        )
         mock_core_v1.delete_namespaced_service_account.assert_called_once()
+        delete_kwargs = mock_core_v1.delete_namespaced_service_account.call_args.kwargs
+        assert delete_kwargs["name"] == "service-failure-job-cache"
+        assert delete_kwargs["namespace"] == "test-namespace"
+        assert isinstance(delete_kwargs["body"], client.V1DeleteOptions)
+        assert delete_kwargs["body"].preconditions.uid == "sa-uid-123"
 
 
-def test_download_dataset_lws_creation_failure_skips_lws_delete():
-    """When the LeaderWorkerSet itself was never created, cleanup must not try to
-    delete one, so a same-named object from an earlier attempt is left alone."""
+def test_download_dataset_conflicting_objects_delete_nothing():
+    """Conflicts mean this attempt created nothing, so rollback must leave the
+    existing objects alone."""
     cache_initializer_instance = CacheInitializer()
     config = {
         "storage_uri": "cache://test_schema/test_table",
-        "train_job_name": "lws-failure-job",
+        "train_job_name": "conflict-job",
         "cache_image": "test-image:latest",
         "iam_role": "arn:aws:iam::123456789012:role/test-role",
         "metadata_loc": "s3://test-bucket/metadata",
@@ -428,17 +417,19 @@ def test_download_dataset_lws_creation_failure_skips_lws_delete():
         mock_custom_api.get_namespaced_custom_object.return_value = {
             "apiVersion": "trainer.kubeflow.org/v1alpha1",
             "kind": "TrainJob",
-            "metadata": {"name": "lws-failure-job", "uid": "test-uid"},
+            "metadata": {"name": "conflict-job", "uid": "test-uid"},
         }
-        mock_custom_api.create_namespaced_custom_object.side_effect = ApiException(
-            status=409, reason="AlreadyExists"
-        )
+        conflict = ApiException(status=409, reason="AlreadyExists")
+        mock_core_v1.create_namespaced_service_account.side_effect = conflict
+        mock_core_v1.create_namespaced_service.side_effect = conflict
+        mock_custom_api.create_namespaced_custom_object.side_effect = conflict
 
         with pytest.raises(ApiException):
             cache_initializer_instance.download_dataset()
 
+        mock_core_v1.delete_namespaced_service_account.assert_not_called()
+        mock_core_v1.delete_namespaced_service.assert_not_called()
         mock_custom_api.delete_namespaced_custom_object.assert_not_called()
-        mock_core_v1.delete_namespaced_service_account.assert_called_once()
 
 
 def test_download_dataset_service_account_already_exists():
