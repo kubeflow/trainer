@@ -396,18 +396,26 @@ func GetNumGPUPerNode(res *corev1.ResourceRequirements) int {
 	if res == nil {
 		return 0
 	}
-	gpuQ := numGPU(res.Requests)
-	if limitGpuQ := numGPU(res.Limits); gpuQ == 0 && limitGpuQ > 0 {
-		gpuQ = limitGpuQ
+	gpuCount, fractional := numGPU(res.Requests)
+	if gpuCount > 0 || fractional {
+		return gpuCount
 	}
-	return gpuQ
+	gpuCount, _ = numGPU(res.Limits)
+	return gpuCount
 }
 
-func numGPU(resourcePerNode corev1.ResourceList) int {
+// numGPU returns the integer GPU quantity in the resource list. The bool
+// indicates whether the GPU quantity is fractional. Fractional GPU quantities
+// are unsupported and return zero rather than being rounded up.
+func numGPU(resourcePerNode corev1.ResourceList) (int, bool) {
 	for resName, resQ := range resourcePerNode {
 		if strings.Contains(strings.ToLower(resName.String()), "gpu") {
-			return int(resQ.Value())
+			value := resQ.Value()
+			if resQ.CmpInt64(value) != 0 {
+				return 0, true
+			}
+			return int(value), false
 		}
 	}
-	return 0
+	return 0, false
 }
