@@ -128,6 +128,12 @@ func (f *Flux) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) e
 		return nil
 	}
 
+	// TrainJob contains the actual information for the number of nodes.
+	if trainerPS := info.FindPodSetByAncestor(constants.AncestorTrainer); trainerPS != nil && trainerPS.Count != nil &&
+		trainJob.Spec.Trainer != nil && trainJob.Spec.Trainer.NumNodes != nil {
+		*trainerPS.Count = *trainJob.Spec.Trainer.NumNodes
+	}
+
 	runtime.SetContainerImageFromTrainer(info.FindContainerByPodSetAncestorContainerName(constants.AncestorTrainer, constants.Node), trainJob.Spec.Trainer)
 
 	settings := f.brokerSettingsFromEnvironment(trainJob, info)
@@ -401,8 +407,8 @@ func getOriginalCommand(trainJob *trainer.TrainJob, info *runtime.Info) string {
 	return strings.TrimSpace(fullCommand)
 }
 
-// getNumNodes returns the node count for the Flux job. The trainer PodSet already carries
-// the TrainJob's numNodes by the time the component builder plugins run, so the runtime is
+// getNumNodes returns the node count for the Flux job. EnforceMLPolicy sets the TrainJob's
+// numNodes on the trainer PodSet before the component builder plugins run, so the PodSet is
 // the single source for it here.
 func getNumNodes(info *runtime.Info) int32 {
 	trainerPS := info.FindPodSetByAncestor(constants.AncestorTrainer)
