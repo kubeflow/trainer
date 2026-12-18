@@ -13,6 +13,12 @@
 # limitations under the License.
 
 #!/bin/sh
+
+# Fail closed: a setup step that fails has to stop the init container, because the
+# application container reads this shared view. Only the failures this script can
+# tolerate are handled explicitly.
+set -eu
+
 fluxroot=%s
 mainHost=%s
 
@@ -60,15 +66,25 @@ mkdir -p $viewroot/view
 
 # Now prepare to copy finished spack view over
 echo "Moving content from /opt/view to be in shared volume at $viewroot"
-# Note that /opt/view is a symlink to here
-view=$(ls /opt/views/._view/)
-view="/opt/views/._view/${view}"
+# Note that /opt/view is a symlink to here. The view directory is quoted and
+# checked: an image without one used to leave the copy below matching nothing.
+view="/opt/views/._view/$(ls /opt/views/._view/ | head -n 1)"
+if [ ! -d "${view}" ]; then
+    echo "no view found under /opt/views/._view" >&2
+    exit 1
+fi
 
 # We have to move both of these paths - spack makes link to /opt/software
-# /opt/software will need to be restored in application container
+# /opt/software will need to be restored in application container. An image
+# without software is tolerated by copying nothing, so the application container
+# still finds an empty directory rather than a missing one.
 cp -R ${view}/* $viewroot/view
-cp -R /opt/software $viewroot/
+mkdir -p $viewroot/software
+if [ -d /opt/software ]; then
+    cp -R /opt/software/. $viewroot/software/
+fi
 
-# This is a marker to indicate the copy is done
+# This is a marker to indicate the copy is done. It is written only after every
+# copy above succeeded, so the operator cannot read it over an incomplete view.
 touch $viewroot/flux-operator-done.txt
 echo "Application is done."
