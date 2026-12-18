@@ -661,6 +661,22 @@ func TestValidateVolcanoPriorityClassName(t *testing.T) {
 				field.Invalid(priorityClassNamePath(1), "high-priority", ""),
 			},
 		},
+		"volcano, two trainer ancestor jobs with different priorityClassNames": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				LauncherReplica().
+				ReplicatedJobLabel(constants.LabelTrainJobAncestor, constants.AncestorTrainer, constants.Launcher).
+				PodPriorityClassNameForJobs("high-priority", constants.Node).
+				PodPriorityClassNameForJobs("low-priority", constants.Launcher)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(3), "low-priority", ""),
+			},
+		},
+		"volcano, two trainer ancestor jobs with the same priorityClassName": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				LauncherReplica().
+				ReplicatedJobLabel(constants.LabelTrainJobAncestor, constants.AncestorTrainer, constants.Launcher).
+				PodPriorityClassNameForJobs("high-priority", constants.Node, constants.Launcher)),
+		},
 		"volcano, no trainer ancestor, the same priorityClassName on every job": {
 			spec: specWith(volcano, noTrainer().PodPriorityClassName("high-priority")),
 		},
@@ -685,6 +701,15 @@ func TestValidateVolcanoPriorityClassName(t *testing.T) {
 				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
 			wantError: field.ErrorList{
 				field.Invalid(priorityClassNamePath(0), "low-priority", ""),
+			},
+		},
+		"update switching to volcano gets no exemption for an unchanged priorityClassName": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			oldSpec: specWith(coscheduling, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(0), "high-priority", ""),
 			},
 		},
 		"update adds a priorityClassName on a non-trainer job": {

@@ -257,10 +257,12 @@ func validateScheduling(ctx context.Context, newSpec, oldSpec *trainer.TrainingR
 // The Volcano PodGroup built from these replicatedJobs carries exactly one priorityClassName for the
 // whole gang, and the plugin propagates it to every Pod template. When a replicatedJob is labelled
 // as the trainer ancestor, it is the single source of truth and no other replicatedJob may set a
-// value. Otherwise every replicatedJob that sets a value must set the same one.
+// value; replicatedJobs labelled as the trainer ancestor must set the same one. Otherwise every
+// replicatedJob that sets a value must set the same one.
 //
-// On update, a replicatedJob whose priorityClassName is unchanged is not reported, so a runtime
-// stored before this rule existed stays updatable as long as its priority classes don't change.
+// On update of a runtime that already used Volcano, a replicatedJob whose priorityClassName is
+// unchanged is not reported, so a runtime stored before this rule existed stays updatable as long
+// as its priority classes don't change. Switching a runtime to Volcano gets no exemption.
 //
 // Runtimes using spec.scheduling (Workload-Aware Scheduling) are covered by validateScheduling,
 // which requires the replicatedJobs sharing a PodGroup to use the same priorityClassName instead.
@@ -269,7 +271,7 @@ func validateVolcanoPriorityClassName(newSpec, oldSpec *trainer.TrainingRuntimeS
 		return nil
 	}
 	oldPriorityClassNames := map[string]string{}
-	if oldSpec != nil {
+	if oldSpec != nil && oldSpec.PodGroupPolicy != nil && oldSpec.PodGroupPolicy.Volcano != nil {
 		for _, rJob := range oldSpec.Template.Spec.ReplicatedJobs {
 			oldPriorityClassNames[rJob.Name] = rJob.Template.Spec.Template.Spec.PriorityClassName
 		}
@@ -287,14 +289,15 @@ func validateVolcanoPriorityClassName(newSpec, oldSpec *trainer.TrainingRuntimeS
 		if priorityClassName == "" {
 			continue
 		}
+		isTrainer := rJob.Template.Labels[constants.LabelTrainJobAncestor] == constants.AncestorTrainer
 		var msg string
 		switch {
-		case hasTrainer && rJob.Template.Labels[constants.LabelTrainJobAncestor] != constants.AncestorTrainer:
+		case hasTrainer && !isTrainer:
 			msg = fmt.Sprintf(volcanoPriorityClassNameErrorMsg, constants.AncestorTrainer)
-		case !hasTrainer && first != "" && priorityClassName != first:
+		case first != "" && priorityClassName != first:
 			msg = fmt.Sprintf(volcanoPriorityClassNameMismatchErrorMsg, first)
 		}
-		if first == "" {
+		if first == "" && (!hasTrainer || isTrainer) {
 			first = priorityClassName
 		}
 		if msg == "" {
