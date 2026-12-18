@@ -40,8 +40,12 @@ echo "Python root: $foundroot"
 
 # If we found the right python, ensure it's linked (old link does not work)
 if [[ -f "${pythonversion}" ]]; then
+   # The view ships links that no longer resolve. Replace them where the PATH finds
+   # them, and keep the lib/ links the view's own scripts read.
    rm -rf $viewroot/bin/python3
    rm -rf $viewroot/bin/python
+   ln -s ${pythonversion} $viewroot/bin/python3 || true
+   ln -s ${pythonversion} $viewroot/bin/python  || true
    ln -s ${pythonversion} $viewroot/lib/python  || true
    ln -s ${pythonversion} $viewroot/lib/python3 || true
 fi

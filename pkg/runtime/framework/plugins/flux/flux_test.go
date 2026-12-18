@@ -830,3 +830,80 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 		})
 	}
 }
+
+// TestEntrypointRestoresPythonLinks covers the python the Flux view ships. The
+// block deletes the view's stale links and recreates them, and the interpreter has
+// to stay reachable from the bin directory the entrypoint puts on the PATH: the
+// training command runs with that PATH, so a link written only into lib/ leaves it
+// without a python3.
+func TestEntrypointRestoresPythonLinks(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
+	}
+
+	_, ctx := ktesting.NewTestContext(t)
+	cli := utiltesting.NewClientBuilder().Build()
+	p, err := New(ctx, cli, nil, nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize Flux plugin: %v", err)
+	}
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+	info := &runtime.Info{
+		RuntimePolicy: runtime.RuntimePolicy{
+			MLPolicySource: &trainer.MLPolicySource{
+				Flux: &trainer.FluxMLPolicySource{NumProcPerNode: ptr.To(int32(1))},
+			},
+		},
+	}
+	script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
+
+	const blockStart = "# Flux should use the Python with its install"
+	const blockEnd = "# Ensure we have flux's python on the path"
+	block := script[strings.Index(script, blockStart):strings.Index(script, blockEnd)]
+
+	dir := t.TempDir()
+	viewroot := filepath.Join(dir, "view")
+	interpreter := filepath.Join(viewroot, "lib", "python3.11", "bin", "python3.11")
+	if err := os.MkdirAll(filepath.Dir(interpreter), 0o755); err != nil {
+		t.Fatalf("Failed to create the interpreter directory: %v", err)
+	}
+	if err := os.WriteFile(interpreter, []byte("#!/bin/bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("Failed to write the interpreter: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(viewroot, "bin"), 0o755); err != nil {
+		t.Fatalf("Failed to create the view bin directory: %v", err)
+	}
+	// A spack view links every interpreter binary into bin/, so the block finds one.
+	if err := os.Symlink(interpreter, filepath.Join(viewroot, "bin", "python3.11")); err != nil {
+		t.Fatalf("Failed to write the view's interpreter link: %v", err)
+	}
+	// The stale link the block has to replace: it points at a path that is not there.
+	if err := os.Symlink(filepath.Join(viewroot, "lib", "python3.11", "bin", "python3"), filepath.Join(viewroot, "bin", "python3")); err != nil {
+		t.Fatalf("Failed to write the stale link: %v", err)
+	}
+
+	harnessPath := filepath.Join(dir, "harness.sh")
+	if err := os.WriteFile(harnessPath, []byte("#!/bin/bash\nviewroot="+viewroot+"\n"+block), 0o755); err != nil {
+		t.Fatalf("Failed to write harness: %v", err)
+	}
+	cmd := exec.Command(bashPath, harnessPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Expected the python block to succeed, got %v. Output:\n%s", err, out)
+	}
+
+	// The interpreter has to be reachable through bin/, which is what the PATH holds.
+	link := filepath.Join(viewroot, "bin", "python3")
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatalf("Expected %s to resolve to the interpreter, got %v. Output:\n%s", link, err, out)
+	}
+	if resolved != interpreter {
+		t.Errorf("Expected %s to resolve to %s, got %s. Output:\n%s", link, interpreter, resolved, out)
+	}
+	// The lib/ links point at the view's bin path, so they are checked as links.
+	if _, err := os.Lstat(filepath.Join(viewroot, "lib", "python3")); err != nil {
+		t.Errorf("Expected the view's lib/python3 link to be kept, got %v. Output:\n%s", err, out)
+	}
+}
