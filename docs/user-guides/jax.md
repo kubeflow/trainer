@@ -146,6 +146,10 @@ The jax-distributed runtime injects environment variables such as
 These environment variables are not injected when the trainer runs with multiple replicas
 (e.g. [multi-slice TPU](jax-tpu.md#multi-slice-tpu)).
 
+These environment variables are reserved, so the TrainJob cannot set them in `spec.trainer.env`.
+This also applies to multi-slice TPU, where `jax.distributed.initialize()` detects them from the
+TPU environment.
+
 ---
 
 ### Parallelism with JAX Primitives
