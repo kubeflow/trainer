@@ -873,10 +873,13 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 		// noSoftwareDir leaves the mounted software directory itself out of the temp
 		// dir, so the listing that decides whether to copy fails.
 		noSoftwareDir bool
-		fluxStub      string
-		wantStatus    int
-		wantMessage   string
-		wantMarker    bool
+		// hiddenOnly puts a single hidden entry in the software directory. The glob
+		// the copy uses does not match it, so the mount has nothing to copy.
+		hiddenOnly  bool
+		fluxStub    string
+		wantStatus  int
+		wantMessage string
+		wantMarker  bool
 	}{
 		"resource spec generation fails": {
 			writeCurve:   true,
@@ -911,6 +914,14 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 		"healthy setup completes": {
 			writeCurve:   true,
 			softwareFile: true,
+			fluxStub:     okFlux,
+			wantStatus:   0,
+			wantMarker:   true,
+		},
+		"only hidden entries in the software directory are tolerated": {
+			writeCurve:   true,
+			softwareFile: false,
+			hiddenOnly:   true,
 			fluxStub:     okFlux,
 			wantStatus:   0,
 			wantMarker:   true,
@@ -970,6 +981,11 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 			if tc.softwareFile {
 				if err := os.WriteFile(filepath.Join(dir, "software", "pkg.txt"), []byte("view\n"), 0o644); err != nil {
 					t.Fatalf("Failed to write software view: %v", err)
+				}
+			}
+			if tc.hiddenOnly {
+				if err := os.WriteFile(filepath.Join(dir, "software", ".hidden"), []byte("view\n"), 0o644); err != nil {
+					t.Fatalf("Failed to write hidden software entry: %v", err)
 				}
 			}
 			if err := os.WriteFile(filepath.Join(dir, "config", "etc", "flux", "system", "hostlist"), []byte("test-job-node-0\n"), 0o644); err != nil {

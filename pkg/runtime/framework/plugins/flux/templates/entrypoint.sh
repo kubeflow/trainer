@@ -37,10 +37,11 @@ export PATH=$PATH:${viewbin}
 
 # Copy mount software to /opt/software
 # The listing is its own step so a missing or unreadable software directory stops
-# the pod instead of being read as an empty mount. Empty output is the one
-# tolerated case and copies nothing; a copy that fails for any other reason, a
-# full disk for example, is terminal too.
-softwarefiles=$(ls -A ${viewbase}/software)
+# the pod instead of being read as an empty mount. It counts the same entries the
+# glob below copies, so a directory holding only hidden files counts as empty.
+# Empty output is the one tolerated case and copies nothing; a copy that fails for
+# any other reason, a full disk for example, is terminal too.
+softwarefiles=$(ls ${viewbase}/software)
 if [ -n "${softwarefiles}" ]; then
     cp -R ${viewbase}/software/* /opt/software/
 fi
