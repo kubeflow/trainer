@@ -14,6 +14,11 @@
 
 #!/bin/sh
 
+# Fail closed: a setup step that fails has to stop the pod, because continuing
+# would run the training command against an incomplete Flux configuration and
+# still exit zero. Only the failures this script can tolerate are handled below.
+set -eu
+
 fluxuser=$(whoami)
 fluxuid=$(id -u $fluxuser)
 
@@ -28,12 +33,19 @@ fluxpath=${viewbin}/flux
 # Important to add AFTER in case software in container duplicated (e.g., Python)
 export PATH=$PATH:${viewbin}
 
-# Copy mount software to /opt/software
-cp -R ${viewbase}/software/* /opt/software/
+# Copy mount software to /opt/software. The listing is its own step so a missing
+# or unreadable mount stops the pod instead of reading as empty, and it counts the
+# same entries the glob copies, so a mount holding only hidden files is empty.
+# Empty output is the one tolerated case; a failed listing or copy is terminal.
+softwarefiles=$(ls ${software})
+if [ -n "${softwarefiles}" ]; then
+    cp -R ${software}/* /opt/software/
+fi
 
 # Flux should use the Python with its install
-foundroot=$(find $viewroot -maxdepth 2 -type d -path $viewroot/lib/python3*) > /dev/null 2>&1
-pythonversion=$(basename ${foundroot})
+# A view without a python3 directory is tolerated: the image may not ship one.
+foundroot=$(find $viewroot -maxdepth 2 -type d -path $viewroot/lib/python3* 2>/dev/null || true)
+pythonversion=$(basename ${foundroot} 2>/dev/null || true)
 pythonversion=${viewroot}/bin/${pythonversion}
 echo "Python version: $pythonversion"
 echo "Python root: $foundroot"
@@ -110,16 +122,13 @@ run_interactive_cluster() {
     flux broker --config-path ${cfg} ${brokerOptions}
 }
 
-# Start flux with the original entrypoint
-# The execution branch records its status here so the completion marker below
-# cannot replace it: a failed application has to surface as a failed container.
-exit_status=0
+# Start flux with the original entrypoint. A failed application exits here with
+# its own status, so the completion marker below is only written on success.
 if [ "$(hostname)" = "${mainHost}" ]; then
 
   echo "Command provided is: ${command}"
   if [ -z "${command}" ]; then
     run_interactive_cluster
-    exit_status=$?
   else
 
     # If tasks are == 0, then only define nodes
@@ -127,7 +136,6 @@ if [ "$(hostname)" = "${mainHost}" ]; then
     echo "Flags for flux are ${flags}"
     echo "🌀 flux start  -o --config ${cfg} ${brokerOptions} flux submit ${flags} --quiet --watch ${command}"
 	flux start  -o --config ${cfg} ${brokerOptions} flux run ${flags} ${command}
-    exit_status=$?
   fi
 
 # Block run by workers
@@ -140,8 +148,10 @@ else
     # Unless retry count is set, in which case we stop after retries
     while true
     do
-        flux start -o --config ${configroot}/etc/flux/config ${brokerOptions}
-        retval=$?
+        # A worker that cannot reach the lead broker yet is expected: retrying is
+        # what this loop is for, so the failure is tolerated here.
+        retval=0
+        flux start -o --config ${configroot}/etc/flux/config ${brokerOptions} || retval=$?
         if [[ "${retval}" -eq 0 ]] || [[ "false" == "true" ]]; then
              echo "The follower worker exited cleanly. Goodbye!"
              break
@@ -154,11 +164,3 @@ fi
 
 # Marker of completion, if needed
 touch $viewbase/flux-operator-complete.txt
-marker_status=$?
-
-# Return the execution status. The marker's status is used only when the command
-# itself succeeded, so neither failure is masked by the other.
-if [ "${exit_status}" -eq 0 ]; then
-    exit ${marker_status}
-fi
-exit ${exit_status}
