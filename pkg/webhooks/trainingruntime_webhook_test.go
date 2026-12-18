@@ -38,15 +38,38 @@ import (
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
+// volcanoPriorityOn gives the runtime a Volcano PodGroupPolicy and sets priorityClassName on rJobName.
+func volcanoPriorityOn(spec *trainer.TrainingRuntimeSpec, rJobName string) {
+	spec.PodGroupPolicy = &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+		Volcano: &trainer.VolcanoPodGroupPolicySource{},
+	}}
+	for i := range spec.Template.Spec.ReplicatedJobs {
+		if spec.Template.Spec.ReplicatedJobs[i].Name == rJobName {
+			spec.Template.Spec.ReplicatedJobs[i].Template.Spec.Template.Spec.PriorityClassName = "high-priority"
+		}
+	}
+}
+
+// volcanoPriorityErr is the error for priorityClassName set on the replicatedJob at idx.
+func volcanoPriorityErr(idx int) field.ErrorList {
+	return field.ErrorList{field.Invalid(field.NewPath("spec", "template", "spec", "replicatedJobs").Index(idx).
+		Child("template", "spec", "template", "spec", "priorityClassName"), "high-priority", "")}
+}
+
 func TestTrainingRuntimeValidateCreate(t *testing.T) {
 	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobWorkloadAwareScheduling, true)
 	cases := map[string]struct {
 		labels     map[string]string
 		scheduling *trainer.TrainingRuntimeScheduling
+		volcanoOn  string
 		warnings   admission.Warnings
 		wantError  field.ErrorList
 	}{
+		"volcano priorityClassName on a non-trainer job is rejected": {
+			volcanoOn: constants.DatasetInitializer,
+			wantError: volcanoPriorityErr(0),
+		},
 		"no deprecation label": {
 			labels:   nil,
 			warnings: nil,
@@ -84,6 +107,9 @@ func TestTrainingRuntimeValidateCreate(t *testing.T) {
 				obj.Labels = tc.labels
 			}
 			obj.Spec.Scheduling = tc.scheduling
+			if tc.volcanoOn != "" {
+				volcanoPriorityOn(&obj.Spec, tc.volcanoOn)
+			}
 
 			validator := &TrainingRuntimeValidator{}
 			warnings, err := validator.ValidateCreate(ctx, obj)
@@ -241,6 +267,18 @@ func TestTrainingRuntimeValidateUpdate(t *testing.T) {
 				field.Invalid(field.NewPath("spec").Child("template").Child("spec").Child("replicatedJobs").Index(1).Child("replicas"), int32(0), ""),
 				field.Invalid(field.NewPath("spec").Child("template").Child("spec").Child("replicatedJobs").Index(2).Child("replicas"), int32(0), ""),
 			},
+		},
+		"volcano priorityClassName added on a non-trainer job is rejected": {
+			oldObj: testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj(),
+			newObj: func() *trainer.TrainingRuntime {
+				obj := testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj()
+				for i := range obj.Spec.Template.Spec.ReplicatedJobs {
+					obj.Spec.Template.Spec.ReplicatedJobs[i].Replicas = 1
+				}
+				volcanoPriorityOn(&obj.Spec, constants.DatasetInitializer)
+				return obj
+			}(),
+			wantError: volcanoPriorityErr(0),
 		},
 		"update from invalid old object succeeds": {
 			oldObj: func() *trainer.TrainingRuntime {
@@ -550,6 +588,152 @@ func TestValidateScheduling(t *testing.T) {
 			gotErr := validateScheduling(context.Background(), tc.newSpec, tc.oldSpec)
 			if diff := cmp.Diff(tc.wantError, gotErr, cmpopts.IgnoreFields(field.Error{}, "Detail", "BadValue")); len(diff) != 0 {
 				t.Errorf("validateScheduling() mismatch (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestValidateVolcanoPriorityClassName(t *testing.T) {
+	rJobsPath := field.NewPath("spec", "template", "spec", "replicatedJobs")
+	priorityClassNamePath := func(idx int) *field.Path {
+		return rJobsPath.Index(idx).Child("template", "spec", "template", "spec", "priorityClassName")
+	}
+	volcano := &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+		Volcano: &trainer.VolcanoPodGroupPolicySource{},
+	}}
+	coscheduling := &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+		Coscheduling: &trainer.CoschedulingPodGroupPolicySource{},
+	}}
+	specWith := func(policy *trainer.PodGroupPolicy, jobSet *testingutil.JobSetWrapper) *trainer.TrainingRuntimeSpec {
+		return &trainer.TrainingRuntimeSpec{
+			Template:       trainer.JobSetTemplateSpec{Spec: jobSet.Obj().Spec},
+			PodGroupPolicy: policy,
+		}
+	}
+
+	noTrainer := func() *testingutil.JobSetWrapper {
+		return testingutil.MakeJobSetWrapper("ns", "valid").
+			ReplicatedJobLabel(constants.LabelTrainJobAncestor, "", constants.Node)
+	}
+
+	cases := map[string]struct {
+		spec      *trainer.TrainingRuntimeSpec
+		oldSpec   *trainer.TrainingRuntimeSpec
+		wantError field.ErrorList
+	}{
+		"volcano, no priorityClassName anywhere": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid")),
+		},
+		"volcano, priorityClassName on the trainer node only": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.Node)),
+		},
+		"volcano, priorityClassName on a non-trainer job": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(0), "high-priority", ""),
+			},
+		},
+		// The deepspeed and mlx shape: the launcher carries the trainer ancestor label, so a value on
+		// the job named node is rejected even though that is where the training Pods run.
+		"volcano, priorityClassName on node when the launcher is the trainer ancestor": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				LauncherReplica().
+				ReplicatedJobLabel(constants.LabelTrainJobAncestor, constants.AncestorTrainer, constants.Launcher).
+				ReplicatedJobLabel(constants.LabelTrainJobAncestor, "", constants.Node).
+				PodPriorityClassNameForJobs("high-priority", constants.Node)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(3), "high-priority", ""),
+			},
+		},
+		"volcano, priorityClassName on the launcher when it is the trainer ancestor": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				LauncherReplica().
+				ReplicatedJobLabel(constants.LabelTrainJobAncestor, constants.AncestorTrainer, constants.Launcher).
+				PodPriorityClassNameForJobs("high-priority", constants.Launcher)),
+		},
+		"volcano, priorityClassName on every job": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassName("high-priority")),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(0), "high-priority", ""),
+				field.Invalid(priorityClassNamePath(1), "high-priority", ""),
+			},
+		},
+		"volcano, two trainer ancestor jobs with different priorityClassNames": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				LauncherReplica().
+				ReplicatedJobLabel(constants.LabelTrainJobAncestor, constants.AncestorTrainer, constants.Launcher).
+				PodPriorityClassNameForJobs("high-priority", constants.Node).
+				PodPriorityClassNameForJobs("low-priority", constants.Launcher)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(3), "low-priority", ""),
+			},
+		},
+		"volcano, two trainer ancestor jobs with the same priorityClassName": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				LauncherReplica().
+				ReplicatedJobLabel(constants.LabelTrainJobAncestor, constants.AncestorTrainer, constants.Launcher).
+				PodPriorityClassNameForJobs("high-priority", constants.Node, constants.Launcher)),
+		},
+		"volcano, no trainer ancestor, the same priorityClassName on every job": {
+			spec: specWith(volcano, noTrainer().PodPriorityClassName("high-priority")),
+		},
+		"volcano, no trainer ancestor, different priorityClassNames": {
+			spec: specWith(volcano, noTrainer().
+				PodPriorityClassName("high-priority").
+				PodPriorityClassNameForJobs("low-priority", constants.Node)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(2), "low-priority", ""),
+			},
+		},
+		"update keeps an existing priorityClassName on a non-trainer job": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			oldSpec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+		},
+		"update changes the priorityClassName on a non-trainer job": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("low-priority", constants.DatasetInitializer)),
+			oldSpec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(0), "low-priority", ""),
+			},
+		},
+		"update switching to volcano gets no exemption for an unchanged priorityClassName": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			oldSpec: specWith(coscheduling, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(0), "high-priority", ""),
+			},
+		},
+		"update adds a priorityClassName on a non-trainer job": {
+			spec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassNameForJobs("high-priority", constants.DatasetInitializer)),
+			oldSpec: specWith(volcano, testingutil.MakeJobSetWrapper("ns", "valid")),
+			wantError: field.ErrorList{
+				field.Invalid(priorityClassNamePath(0), "high-priority", ""),
+			},
+		},
+		"coscheduling is not covered by this rule": {
+			spec: specWith(coscheduling, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassName("high-priority")),
+		},
+		"no podGroupPolicy is not covered by this rule": {
+			spec: specWith(nil, testingutil.MakeJobSetWrapper("ns", "valid").
+				PodPriorityClassName("high-priority")),
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			gotErr := validateVolcanoPriorityClassName(tc.spec, tc.oldSpec)
+			if diff := cmp.Diff(tc.wantError, gotErr, cmpopts.IgnoreFields(field.Error{}, "Detail", "BadValue")); len(diff) != 0 {
+				t.Errorf("validateVolcanoPriorityClassName() mismatch (-want,+got):\n%s", diff)
 			}
 		})
 	}
