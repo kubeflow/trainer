@@ -141,23 +141,27 @@ func podSpecOf(rj v1alpha2.ReplicatedJobApplyConfiguration) *corev1ac.PodSpecApp
 // none is set.
 //
 // It is the value of the replicatedJob whose PodSet is labelled as the trainer ancestor (PodSet.Name
-// matches ReplicatedJob.Name). Only runtimes with no trainer ancestor fall back to the first
-// replicatedJob that declares a value; the webhook requires all their values to be equal, so the
-// choice is not arbitrary.
+// matches ReplicatedJob.Name). When that replicatedJob sets no value, or the runtime has no trainer
+// ancestor, it falls back to the first replicatedJob that declares one. The webhook requires the
+// values of runtimes without a trainer ancestor to be equal, so the choice is not arbitrary. The
+// fallback keeps the gang priority of runtimes stored before that rule, where only a non-trainer
+// replicatedJob sets a value.
 func trainerPriorityClassName(info *runtime.Info, jobSetSpec *v1alpha2.JobSetSpecApplyConfiguration) string {
 	trainerPS := info.FindPodSetByAncestor(constants.AncestorTrainer)
+	first := ""
 	for _, rj := range jobSetSpec.ReplicatedJobs {
-		if trainerPS != nil && ptr.Deref(rj.Name, "") != trainerPS.Name {
+		spec := podSpecOf(rj)
+		if spec == nil || ptr.Deref(spec.PriorityClassName, "") == "" {
 			continue
 		}
-		if spec := podSpecOf(rj); spec != nil && ptr.Deref(spec.PriorityClassName, "") != "" {
+		if trainerPS == nil || ptr.Deref(rj.Name, "") == trainerPS.Name {
 			return *spec.PriorityClassName
 		}
-		if trainerPS != nil {
-			return ""
+		if first == "" {
+			first = *spec.PriorityClassName
 		}
 	}
-	return ""
+	return first
 }
 
 func (v *Volcano) EnforcePodGroupPolicy(info *runtime.Info, trainJob *trainer.TrainJob) error {

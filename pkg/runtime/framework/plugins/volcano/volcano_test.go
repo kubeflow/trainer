@@ -985,11 +985,18 @@ func TestPriorityClassNamePropagation(t *testing.T) {
 			wantPodGroupPriority:  "high-priority",
 			wantPodTemplatePriors: map[string]string{"launcher": "high-priority", "node": "high-priority"},
 		},
+		// A runtime stored before the webhook rule keeps its gang priority.
 		"trainer node sets nothing while another job does": {
 			trainerAncestorJob:    "launcher",
 			priorityClassNames:    map[string]string{"node": "low-priority"},
-			wantPodGroupPriority:  "",
-			wantPodTemplatePriors: map[string]string{"launcher": "", "node": "low-priority"},
+			wantPodGroupPriority:  "low-priority",
+			wantPodTemplatePriors: map[string]string{"launcher": "low-priority", "node": "low-priority"},
+		},
+		"trainer node value overwrites a different value on another job": {
+			trainerAncestorJob:    "launcher",
+			priorityClassNames:    map[string]string{"launcher": "high-priority", "node": "low-priority"},
+			wantPodGroupPriority:  "high-priority",
+			wantPodTemplatePriors: map[string]string{"launcher": "high-priority", "node": "high-priority"},
 		},
 	}
 

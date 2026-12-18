@@ -38,15 +38,38 @@ import (
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
+// volcanoPriorityOn gives the runtime a Volcano PodGroupPolicy and sets priorityClassName on rJobName.
+func volcanoPriorityOn(spec *trainer.TrainingRuntimeSpec, rJobName string) {
+	spec.PodGroupPolicy = &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+		Volcano: &trainer.VolcanoPodGroupPolicySource{},
+	}}
+	for i := range spec.Template.Spec.ReplicatedJobs {
+		if spec.Template.Spec.ReplicatedJobs[i].Name == rJobName {
+			spec.Template.Spec.ReplicatedJobs[i].Template.Spec.Template.Spec.PriorityClassName = "high-priority"
+		}
+	}
+}
+
+// volcanoPriorityErr is the error for priorityClassName set on the replicatedJob at idx.
+func volcanoPriorityErr(idx int) field.ErrorList {
+	return field.ErrorList{field.Invalid(field.NewPath("spec", "template", "spec", "replicatedJobs").Index(idx).
+		Child("template", "spec", "template", "spec", "priorityClassName"), "high-priority", "")}
+}
+
 func TestTrainingRuntimeValidateCreate(t *testing.T) {
 	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobWorkloadAwareScheduling, true)
 	cases := map[string]struct {
 		labels     map[string]string
 		scheduling *trainer.TrainingRuntimeScheduling
+		volcanoOn  string
 		warnings   admission.Warnings
 		wantError  field.ErrorList
 	}{
+		"volcano priorityClassName on a non-trainer job is rejected": {
+			volcanoOn: constants.DatasetInitializer,
+			wantError: volcanoPriorityErr(0),
+		},
 		"no deprecation label": {
 			labels:   nil,
 			warnings: nil,
@@ -84,6 +107,9 @@ func TestTrainingRuntimeValidateCreate(t *testing.T) {
 				obj.Labels = tc.labels
 			}
 			obj.Spec.Scheduling = tc.scheduling
+			if tc.volcanoOn != "" {
+				volcanoPriorityOn(&obj.Spec, tc.volcanoOn)
+			}
 
 			validator := &TrainingRuntimeValidator{}
 			warnings, err := validator.ValidateCreate(ctx, obj)
@@ -241,6 +267,18 @@ func TestTrainingRuntimeValidateUpdate(t *testing.T) {
 				field.Invalid(field.NewPath("spec").Child("template").Child("spec").Child("replicatedJobs").Index(1).Child("replicas"), int32(0), ""),
 				field.Invalid(field.NewPath("spec").Child("template").Child("spec").Child("replicatedJobs").Index(2).Child("replicas"), int32(0), ""),
 			},
+		},
+		"volcano priorityClassName added on a non-trainer job is rejected": {
+			oldObj: testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj(),
+			newObj: func() *trainer.TrainingRuntime {
+				obj := testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj()
+				for i := range obj.Spec.Template.Spec.ReplicatedJobs {
+					obj.Spec.Template.Spec.ReplicatedJobs[i].Replicas = 1
+				}
+				volcanoPriorityOn(&obj.Spec, constants.DatasetInitializer)
+				return obj
+			}(),
+			wantError: volcanoPriorityErr(0),
 		},
 		"update from invalid old object succeeds": {
 			oldObj: func() *trainer.TrainingRuntime {

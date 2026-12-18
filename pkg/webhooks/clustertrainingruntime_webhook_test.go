@@ -41,9 +41,14 @@ func TestClusterTrainingRuntimeValidateCreate(t *testing.T) {
 	cases := map[string]struct {
 		labels     map[string]string
 		scheduling *trainer.TrainingRuntimeScheduling
+		volcanoOn  string
 		warnings   admission.Warnings
 		wantError  field.ErrorList
 	}{
+		"volcano priorityClassName on a non-trainer job is rejected": {
+			volcanoOn: constants.DatasetInitializer,
+			wantError: volcanoPriorityErr(0),
+		},
 		"no deprecation label": {
 			labels:   nil,
 			warnings: nil,
@@ -86,6 +91,9 @@ func TestClusterTrainingRuntimeValidateCreate(t *testing.T) {
 				obj.Labels = tc.labels
 			}
 			obj.Spec.Scheduling = tc.scheduling
+			if tc.volcanoOn != "" {
+				volcanoPriorityOn(&obj.Spec, tc.volcanoOn)
+			}
 
 			validator := &ClusterTrainingRuntimeValidator{}
 			warnings, err := validator.ValidateCreate(ctx, obj)
@@ -156,6 +164,24 @@ func TestClusterTrainingRuntimeValidateUpdate(t *testing.T) {
 				field.Invalid(field.NewPath("spec").Child("template").Child("spec").Child("replicatedJobs").Index(1).Child("replicas"), int32(0), ""),
 				field.Invalid(field.NewPath("spec").Child("template").Child("spec").Child("replicatedJobs").Index(2).Child("replicas"), int32(0), ""),
 			},
+		},
+		"volcano priorityClassName added on a non-trainer job is rejected": {
+			oldObj: testingutil.MakeClusterTrainingRuntimeWrapper("test-runtime").Obj(),
+			newObj: func() *trainer.ClusterTrainingRuntime {
+				obj := testingutil.MakeClusterTrainingRuntimeWrapper("test-runtime").
+					RuntimeSpec(trainer.TrainingRuntimeSpec{
+						Template: trainer.JobSetTemplateSpec{
+							Spec: func() jobsetv1alpha2.JobSetSpec {
+								js := testingutil.MakeJobSetWrapper("", "")
+								js.Replicas(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node)
+								return js.Obj().Spec
+							}(),
+						},
+					}).Obj()
+				volcanoPriorityOn(&obj.Spec, constants.DatasetInitializer)
+				return obj
+			}(),
+			wantError: volcanoPriorityErr(0),
 		},
 		"update from invalid old object succeeds": {
 			oldObj: testingutil.MakeClusterTrainingRuntimeWrapper("test-runtime").

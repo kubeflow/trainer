@@ -117,3 +117,5 @@ cluster default. Setting `priorityClassName` on any other ReplicatedJob is rejec
 has no meaningful way to run at two priorities at once. In a runtime with no ReplicatedJob labelled
 as the trainer ancestor, every ReplicatedJob that sets `priorityClassName` must use the same value.
 Runtimes created before this rule stay updatable as long as their priority classes don't change.
+If such a runtime sets `priorityClassName` only on a ReplicatedJob other than the trainer ancestor,
+the first value set is used for the whole gang.
