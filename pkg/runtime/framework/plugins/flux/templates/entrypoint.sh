@@ -14,11 +14,9 @@
 
 #!/bin/sh
 
-# Fail closed. A setup step that fails has to stop the pod: continuing would run
-# the training command against an incomplete Flux configuration and still exit
-# zero. Only the failures this script can tolerate are handled explicitly, so a
-# step added later is guarded by default instead of relying on someone adding a
-# check for it.
+# Fail closed: a setup step that fails has to stop the pod, because continuing
+# would run the training command against an incomplete Flux configuration and
+# still exit zero. Only the failures this script can tolerate are handled below.
 set -eu
 
 fluxuser=$(whoami)
@@ -35,15 +33,13 @@ fluxpath=${viewbin}/flux
 # Important to add AFTER in case software in container duplicated (e.g., Python)
 export PATH=$PATH:${viewbin}
 
-# Copy mount software to /opt/software
-# The listing is its own step so a missing or unreadable software directory stops
-# the pod instead of being read as an empty mount. It counts the same entries the
-# glob below copies, so a directory holding only hidden files counts as empty.
-# Empty output is the one tolerated case and copies nothing; a copy that fails for
-# any other reason, a full disk for example, is terminal too.
-softwarefiles=$(ls ${viewbase}/software)
+# Copy mount software to /opt/software. The listing is its own step so a missing
+# or unreadable mount stops the pod instead of reading as empty, and it counts the
+# same entries the glob copies, so a mount holding only hidden files is empty.
+# Empty output is the one tolerated case; a failed listing or copy is terminal.
+softwarefiles=$(ls ${software})
 if [ -n "${softwarefiles}" ]; then
-    cp -R ${viewbase}/software/* /opt/software/
+    cp -R ${software}/* /opt/software/
 fi
 
 # Flux should use the Python with its install
@@ -127,8 +123,7 @@ run_interactive_cluster() {
 }
 
 # Start flux with the original entrypoint. A failed application exits here with
-# its own status, so the completion marker below is only written when the command
-# succeeded.
+# its own status, so the completion marker below is only written on success.
 if [ "$(hostname)" = "${mainHost}" ]; then
 
   echo "Command provided is: ${command}"
@@ -153,9 +148,8 @@ else
     # Unless retry count is set, in which case we stop after retries
     while true
     do
-        # A worker that cannot reach the lead broker yet is the expected case: the
-        # retry below is what the loop is for, so this failure is tolerated here
-        # and only a clean exit ends the loop.
+        # A worker that cannot reach the lead broker yet is expected: retrying is
+        # what this loop is for, so the failure is tolerated here.
         retval=0
         flux start -o --config ${configroot}/etc/flux/config ${brokerOptions} || retval=$?
         if [[ "${retval}" -eq 0 ]] || [[ "false" == "true" ]]; then
