@@ -142,6 +142,7 @@ func TestNew(t *testing.T) {
 				},
 				componentDeleterPlugins: []framework.ComponentDeleterPlugin{
 					&volcano.Volcano{},
+					&jobset.JobSet{},
 				},
 				trainJobStatusPlugin: &jobset.JobSet{},
 			},
