@@ -36,9 +36,12 @@ fluxpath=${viewbin}/flux
 export PATH=$PATH:${viewbin}
 
 # Copy mount software to /opt/software
-# An empty mount is tolerated by copying nothing. A copy that fails for any other
-# reason, a full disk for example, is terminal.
-if [ -n "$(ls -A ${viewbase}/software 2>/dev/null)" ]; then
+# The listing is its own step so a missing or unreadable software directory stops
+# the pod instead of being read as an empty mount. Empty output is the one
+# tolerated case and copies nothing; a copy that fails for any other reason, a
+# full disk for example, is terminal too.
+softwarefiles=$(ls -A ${viewbase}/software)
+if [ -n "${softwarefiles}" ]; then
     cp -R ${viewbase}/software/* /opt/software/
 fi
 

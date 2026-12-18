@@ -869,11 +869,14 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 		softwareFile bool
 		// noOptDir leaves the software copy destination out of the temp dir, which
 		// makes the copy fail for a reason other than an empty mount.
-		noOptDir    bool
-		fluxStub    string
-		wantStatus  int
-		wantMessage string
-		wantMarker  bool
+		noOptDir bool
+		// noSoftwareDir leaves the mounted software directory itself out of the temp
+		// dir, so the listing that decides whether to copy fails.
+		noSoftwareDir bool
+		fluxStub      string
+		wantStatus    int
+		wantMessage   string
+		wantMarker    bool
 	}{
 		"resource spec generation fails": {
 			writeCurve:   true,
@@ -895,6 +898,15 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 			noOptDir:     true,
 			fluxStub:     okFlux,
 			wantStatus:   1,
+		},
+		// ls reports 2 for a directory it cannot read. The pod only needs a non-zero
+		// status here, and this pins the code the script actually exits with.
+		"software listing fails when the mount is missing": {
+			writeCurve:    true,
+			softwareFile:  false,
+			noSoftwareDir: true,
+			fluxStub:      okFlux,
+			wantStatus:    2,
 		},
 		"healthy setup completes": {
 			writeCurve:   true,
@@ -940,8 +952,10 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 				binDir,
 				filepath.Join(dir, "config", "etc", "flux", "system"),
 				filepath.Join(dir, "config", "etc", "curve"),
-				filepath.Join(dir, "software"),
 				filepath.Join(dir, "view", "bin"),
+			}
+			if !tc.noSoftwareDir {
+				paths = append(paths, filepath.Join(dir, "software"))
 			}
 			if !tc.noOptDir {
 				paths = append(paths, filepath.Join(dir, "opt", "software"))
