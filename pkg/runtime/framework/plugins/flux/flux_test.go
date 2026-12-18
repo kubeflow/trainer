@@ -743,9 +743,13 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
 	}
 
+	// The script now fails closed: set -eu is what carries the application's status
+	// out of the execution branch, so the harness has to run with it and the marker
+	// has to be absent whenever the command failed.
 	testCases := map[string]struct {
 		stubs      map[string]string
 		wantStatus int
+		wantMarker bool
 	}{
 		"flux reports a failed application": {
 			stubs:      map[string]string{"flux": "#!/bin/bash\nexit 3\n"},
@@ -757,6 +761,11 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 				"touch": "#!/bin/bash\nexit 1\n",
 			},
 			wantStatus: 1,
+		},
+		"successful application completes": {
+			stubs:      map[string]string{"flux": "#!/bin/bash\nexit 0\n"},
+			wantStatus: 0,
+			wantMarker: true,
 		},
 	}
 
@@ -804,6 +813,7 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 
 			harness := strings.Join([]string{
 				"#!/bin/bash",
+				"set -eu",
 				"viewbase=" + dir,
 				"cfg=" + dir + "/config",
 				"configroot=" + dir + "/config",
@@ -820,12 +830,21 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 			cmd := exec.Command(bashPath, harnessPath)
 			cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
 			out, err := cmd.CombinedOutput()
-			exitErr, ok := err.(*exec.ExitError)
-			if !ok {
-				t.Fatalf("Expected the script to exit non-zero, got err=%v output:\n%s", err, out)
+			exitCode := 0
+			if err != nil {
+				exitErr, ok := err.(*exec.ExitError)
+				if !ok {
+					t.Fatalf("Unexpected error running the entrypoint: %v output:\n%s", err, out)
+				}
+				exitCode = exitErr.ExitCode()
 			}
-			if code := exitErr.ExitCode(); code != tc.wantStatus {
-				t.Errorf("Expected the script to return status %d, got %d. Output:\n%s", tc.wantStatus, code, out)
+			if exitCode != tc.wantStatus {
+				t.Errorf("Expected the script to return status %d, got %d. Output:\n%s", tc.wantStatus, exitCode, out)
+			}
+			markerPath := filepath.Join(dir, "flux-operator-complete.txt")
+			_, statErr := os.Stat(markerPath)
+			if gotMarker := statErr == nil; gotMarker != tc.wantMarker {
+				t.Errorf("Completion marker present = %v, want %v. Output:\n%s", gotMarker, tc.wantMarker, out)
 			}
 		})
 	}
@@ -848,24 +867,34 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 	testCases := map[string]struct {
 		writeCurve   bool
 		softwareFile bool
-		fluxStub     string
-		wantStatus   int
-		wantMessage  string
-		wantMarker   bool
+		// noOptDir leaves the software copy destination out of the temp dir, which
+		// makes the copy fail for a reason other than an empty mount.
+		noOptDir    bool
+		fluxStub    string
+		wantStatus  int
+		wantMessage string
+		wantMarker  bool
 	}{
 		"resource spec generation fails": {
 			writeCurve:   true,
 			softwareFile: true,
 			fluxStub:     failingFlux,
 			wantStatus:   1,
-			wantMessage:  "failed to generate the Flux resource spec from the hostlist",
+			wantMessage:  "hostlist parse error",
 		},
 		"curve certificate is missing": {
 			writeCurve:   false,
 			softwareFile: true,
 			fluxStub:     okFlux,
 			wantStatus:   1,
-			wantMessage:  "failed to copy the curve certificate",
+			wantMessage:  "curve.cert",
+		},
+		"software copy fails for a reason other than an empty mount": {
+			writeCurve:   true,
+			softwareFile: true,
+			noOptDir:     true,
+			fluxStub:     okFlux,
+			wantStatus:   1,
 		},
 		"healthy setup completes": {
 			writeCurve:   true,
@@ -907,14 +936,19 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 
 			dir := t.TempDir()
 			binDir := filepath.Join(dir, "bin")
-			for _, path := range []string{
+			paths := []string{
 				binDir,
 				filepath.Join(dir, "config", "etc", "flux", "system"),
 				filepath.Join(dir, "config", "etc", "curve"),
 				filepath.Join(dir, "software"),
-				filepath.Join(dir, "opt", "software"),
 				filepath.Join(dir, "view", "bin"),
-			} {
+			}
+			if !tc.noOptDir {
+				paths = append(paths, filepath.Join(dir, "opt", "software"))
+			} else if err := os.MkdirAll(filepath.Join(dir, "opt"), 0o755); err != nil {
+				t.Fatalf("Failed to create %s: %v", filepath.Join(dir, "opt"), err)
+			}
+			for _, path := range paths {
 				if err := os.MkdirAll(path, 0o755); err != nil {
 					t.Fatalf("Failed to create %s: %v", path, err)
 				}
@@ -958,6 +992,7 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 
 			harness := strings.Join([]string{
 				"#!/bin/bash",
+				"set -eu",
 				"viewbase=" + dir,
 				"viewroot=" + filepath.Join(dir, "view"),
 				"configroot=" + filepath.Join(dir, "config"),
@@ -996,5 +1031,89 @@ func TestEntrypointSetupOutcome(t *testing.T) {
 				t.Errorf("Completion marker present = %v, want %v. Output:\n%s", gotMarker, tc.wantMarker, output)
 			}
 		})
+	}
+}
+
+// TestEntrypointWorkerRetriesAfterAFailedStart covers the one tolerated failure in
+// the execution branch. A worker that cannot reach the lead broker yet exits
+// non-zero, and with set -eu that would end the script unless the loop handles it
+// explicitly. The loop has to keep retrying and only a clean exit ends it.
+func TestEntrypointWorkerRetriesAfterAFailedStart(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
+	}
+
+	_, ctx := ktesting.NewTestContext(t)
+	cli := utiltesting.NewClientBuilder().Build()
+	p, err := New(ctx, cli, nil, nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize Flux plugin: %v", err)
+	}
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+	info := &runtime.Info{
+		RuntimePolicy: runtime.RuntimePolicy{
+			MLPolicySource: &trainer.MLPolicySource{
+				Flux: &trainer.FluxMLPolicySource{NumProcPerNode: ptr.To(int32(1))},
+			},
+		},
+	}
+	script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
+
+	const branchMarker = "# Start flux with the original entrypoint"
+	branch := script[strings.Index(script, branchMarker):]
+	// The retry sleep is what keeps the test fast; the retry itself is the behaviour.
+	branch = strings.ReplaceAll(branch, "sleep 15", "sleep 0")
+
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("Failed to create stub bin dir: %v", err)
+	}
+	attempts := filepath.Join(dir, "attempts")
+	// The worker fails twice before it reaches the lead broker.
+	fluxStub := "#!/bin/bash\nn=$(cat " + attempts + " 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > " + attempts +
+		"\nif [ \"$n\" -lt 3 ]; then echo 'cannot reach the lead broker yet' >&2; exit 1; fi\nexit 0\n"
+	stubs := map[string]string{
+		"hostname": "#!/bin/bash\necho test-job-node-0-1\n",
+		"flux":     fluxStub,
+	}
+	for name, body := range stubs {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o755); err != nil {
+			t.Fatalf("Failed to write %s stub: %v", name, err)
+		}
+	}
+
+	harness := strings.Join([]string{
+		"#!/bin/bash",
+		"set -eu",
+		"viewbase=" + dir,
+		"cfg=" + dir + "/config",
+		"configroot=" + dir + "/config",
+		`brokerOptions=""`,
+		`command=""`,
+		`mainHost="test-job-node-0-0"`,
+		branch,
+	}, "\n")
+	harnessPath := filepath.Join(dir, "harness.sh")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0o755); err != nil {
+		t.Fatalf("Failed to write harness: %v", err)
+	}
+
+	cmd := exec.Command(bashPath, harnessPath)
+	cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Expected the worker to exit cleanly after the retries, got %v. Output:\n%s", err, out)
+	}
+	raw, readErr := os.ReadFile(attempts)
+	if readErr != nil {
+		t.Fatalf("Expected the flux stub to run, got %v. Output:\n%s", readErr, out)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "3" {
+		t.Errorf("Expected 3 attempts before the worker exited cleanly, got %q. Output:\n%s", got, out)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "flux-operator-complete.txt")); statErr != nil {
+		t.Errorf("Expected the completion marker after a clean worker exit, got %v. Output:\n%s", statErr, out)
 	}
 }

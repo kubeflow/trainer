@@ -14,6 +14,13 @@
 
 #!/bin/sh
 
+# Fail closed. A setup step that fails has to stop the pod: continuing would run
+# the training command against an incomplete Flux configuration and still exit
+# zero. Only the failures this script can tolerate are handled explicitly, so a
+# step added later is guarded by default instead of relying on someone adding a
+# check for it.
+set -eu
+
 fluxuser=$(whoami)
 fluxuid=$(id -u $fluxuser)
 
@@ -29,11 +36,16 @@ fluxpath=${viewbin}/flux
 export PATH=$PATH:${viewbin}
 
 # Copy mount software to /opt/software
-cp -R ${viewbase}/software/* /opt/software/
+# An empty mount is tolerated by copying nothing. A copy that fails for any other
+# reason, a full disk for example, is terminal.
+if [ -n "$(ls -A ${viewbase}/software 2>/dev/null)" ]; then
+    cp -R ${viewbase}/software/* /opt/software/
+fi
 
 # Flux should use the Python with its install
-foundroot=$(find $viewroot -maxdepth 2 -type d -path $viewroot/lib/python3*) > /dev/null 2>&1
-pythonversion=$(basename ${foundroot})
+# A view without a python3 directory is tolerated: the image may not ship one.
+foundroot=$(find $viewroot -maxdepth 2 -type d -path $viewroot/lib/python3* 2>/dev/null || true)
+pythonversion=$(basename ${foundroot} 2>/dev/null || true)
 pythonversion=${viewroot}/bin/${pythonversion}
 echo "Python version: $pythonversion"
 echo "Python root: $foundroot"
@@ -72,38 +84,31 @@ mv /tmp/flux-view.sh ${viewbase}/flux-view.sh
 cfg="${configroot}/etc/flux/config"
 command="$@"
 
-# A setup step that fails has to stop the pod: continuing would run the training
-# command against an incomplete Flux configuration and still exit zero.
-fail() {
-    echo "❌ $1" >&2
-    exit 1
-}
-
 # Copy mounted curve to expected location
 curvepath=/mnt/flux/config/etc/curve/curve.cert
-cp /curve/curve.cert ${curvepath} || fail "failed to copy the curve certificate to ${curvepath}"
+cp /curve/curve.cert ${curvepath}
 
 # Remove group and other read
-chmod o-r ${curvepath} || fail "failed to remove other read access from ${curvepath}"
-chmod g-r ${curvepath} || fail "failed to remove group read access from ${curvepath}"
-chown -R ${fluxuid} ${curvepath} || fail "failed to change the owner of ${curvepath}"
+chmod o-r ${curvepath}
+chmod g-r ${curvepath}
+chown -R ${fluxuid} ${curvepath}
 
 # Generate host resources
-hosts=$(cat ${configroot}/etc/flux/system/hostlist) || fail "failed to read the hostlist at ${configroot}/etc/flux/system/hostlist"
-flux R encode --hosts=${hosts} %s > /tmp/R || fail "failed to generate the Flux resource spec from the hostlist"
-mv /tmp/R ${configroot}/etc/flux/system/R || fail "failed to install the Flux resource spec"
+hosts=$(cat ${configroot}/etc/flux/system/hostlist)
+flux R encode --hosts=${hosts} %s > /tmp/R
+mv /tmp/R ${configroot}/etc/flux/system/R
 
 # Put the state directory in /var/lib on shared view
 export STATE_DIR=${configroot}/var/lib/flux
 export FLUX_OUTPUT_DIR=/tmp/fluxout
-mkdir -p ${STATE_DIR} ${FLUX_OUTPUT_DIR} || fail "failed to create the Flux state directories"
+mkdir -p ${STATE_DIR} ${FLUX_OUTPUT_DIR}
 
 # Main host <name>-0 and the fully qualified domain name
 mainHost="%s"
 workdir=$(pwd)
 
 # Make cron.d directory
-mkdir -p ${configroot}/etc/flux/system/cron.d || fail "failed to create the Flux cron directory"
+mkdir -p ${configroot}/etc/flux/system/cron.d
 brokerOptions="-Scron.directory=${configroot}/etc/flux/system/cron.d \
   -Stbon.fanout=256 \
   -Srundir=${configroot}/run/flux  \
@@ -117,16 +122,14 @@ run_interactive_cluster() {
     flux broker --config-path ${cfg} ${brokerOptions}
 }
 
-# Start flux with the original entrypoint
-# The execution branch records its status here so the completion marker below
-# cannot replace it: a failed application has to surface as a failed container.
-exit_status=0
+# Start flux with the original entrypoint. A failed application exits here with
+# its own status, so the completion marker below is only written when the command
+# succeeded.
 if [ "$(hostname)" = "${mainHost}" ]; then
 
   echo "Command provided is: ${command}"
   if [ -z "${command}" ]; then
     run_interactive_cluster
-    exit_status=$?
   else
 
     # If tasks are == 0, then only define nodes
@@ -134,7 +137,6 @@ if [ "$(hostname)" = "${mainHost}" ]; then
     echo "Flags for flux are ${flags}"
     echo "🌀 flux start  -o --config ${cfg} ${brokerOptions} flux submit ${flags} --quiet --watch ${command}"
 	flux start  -o --config ${cfg} ${brokerOptions} flux run ${flags} ${command}
-    exit_status=$?
   fi
 
 # Block run by workers
@@ -147,8 +149,11 @@ else
     # Unless retry count is set, in which case we stop after retries
     while true
     do
-        flux start -o --config ${configroot}/etc/flux/config ${brokerOptions}
-        retval=$?
+        # A worker that cannot reach the lead broker yet is the expected case: the
+        # retry below is what the loop is for, so this failure is tolerated here
+        # and only a clean exit ends the loop.
+        retval=0
+        flux start -o --config ${configroot}/etc/flux/config ${brokerOptions} || retval=$?
         if [[ "${retval}" -eq 0 ]] || [[ "false" == "true" ]]; then
              echo "The follower worker exited cleanly. Goodbye!"
              break
@@ -161,11 +166,3 @@ fi
 
 # Marker of completion, if needed
 touch $viewbase/flux-operator-complete.txt
-marker_status=$?
-
-# Return the execution status. The marker's status is used only when the command
-# itself succeeded, so neither failure is masked by the other.
-if [ "${exit_status}" -eq 0 ]; then
-    exit ${marker_status}
-fi
-exit ${exit_status}
