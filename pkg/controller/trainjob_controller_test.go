@@ -42,6 +42,7 @@ import (
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	jobruntimes "github.com/kubeflow/trainer/v2/pkg/runtime"
+	runtimecore "github.com/kubeflow/trainer/v2/pkg/runtime/core"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
@@ -78,10 +79,8 @@ func TestReconcileDeadline(t *testing.T) {
 
 		wantResult     ctrl.Result
 		wantConditions []metav1.Condition
-		// wantJobSet is true when the child JobSet must survive the reconciliation.
-		wantJobSet bool
 	}{
-		"deadline exceeded fails the TrainJob and deletes the child JobSet": {
+		"deadline exceeded marks the TrainJob as failed": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
@@ -108,7 +107,6 @@ func TestReconcileDeadline(t *testing.T) {
 			jobSet:     utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").Obj(),
 			now:        created.Add(20 * time.Second),
 			wantResult: ctrl.Result{RequeueAfter: 40 * time.Second},
-			wantJobSet: true,
 		},
 		"requeue is floored at one second when the deadline is exactly now": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
@@ -155,7 +153,6 @@ func TestReconcileDeadline(t *testing.T) {
 			jobSet:     utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").Obj(),
 			now:        created.Add(time.Hour),
 			wantResult: ctrl.Result{},
-			wantJobSet: true,
 		},
 		"finished TrainJob is not failed again once the deadline passes": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
@@ -175,7 +172,6 @@ func TestReconcileDeadline(t *testing.T) {
 				Reason: "Complete",
 			}},
 			wantResult: ctrl.Result{},
-			wantJobSet: true,
 		},
 	}
 	for name, tc := range cases {
@@ -207,18 +203,6 @@ func TestReconcileDeadline(t *testing.T) {
 				t.Errorf("Unexpected TrainJob conditions (-want, +got): \n%s", diff)
 			}
 
-			// reconcileDeadline deletes the child JobSet by name, so absence is the
-			// signal that the deadline path ran to completion.
-			gotJobSetErr := cli.Get(ctx, client.ObjectKey{
-				Namespace: metav1.NamespaceDefault,
-				Name:      tc.trainJob.Name,
-			}, &jobsetv1alpha2.JobSet{})
-			switch {
-			case tc.wantJobSet && gotJobSetErr != nil:
-				t.Errorf("Expected the child JobSet to be preserved, got error: %v", gotJobSetErr)
-			case !tc.wantJobSet && !apierrors.IsNotFound(gotJobSetErr):
-				t.Errorf("Expected the child JobSet to be absent, got error: %v", gotJobSetErr)
-			}
 		})
 	}
 }
@@ -384,6 +368,7 @@ func TestReconcileObjects(t *testing.T) {
 		deleteObjectsErr error
 		applyErr         error
 		clientDeleteErr  error
+		wantDeleteUID    string
 
 		wantNewObjsCalled bool
 		wantApplyCalled   bool
@@ -450,6 +435,22 @@ func TestReconcileObjects(t *testing.T) {
 			wantNewObjsCalled: true,
 			wantErr:           errDeleteObjects,
 		},
+		"cleanup uses UID precondition": {
+			trainJob: failedTrainJob,
+			objsToDelete: []client.Object{
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+					Name: "uid-protected", Namespace: metav1.NamespaceDefault, UID: "old-uid",
+				}},
+			},
+			seedObjs: []client.Object{
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+					Name: "uid-protected", Namespace: metav1.NamespaceDefault, UID: "old-uid",
+				}},
+			},
+			wantDeleteCalled: true,
+			wantDeleted:      true,
+			wantDeleteUID:    "old-uid",
+		},
 		"client.Delete error is propagated": {
 			trainJob:         failedTrainJob,
 			objsToDelete:     []client.Object{toDeleteObj},
@@ -467,6 +468,7 @@ func TestReconcileObjects(t *testing.T) {
 			t.Cleanup(cancel)
 
 			var applyCalled, deleteCalled bool
+			var observedDeleteUID string
 			cli := utiltesting.NewClientBuilder().
 				WithObjects(tc.seedObjs...).
 				WithInterceptorFuncs(interceptor.Funcs{
@@ -476,6 +478,13 @@ func TestReconcileObjects(t *testing.T) {
 					},
 					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 						deleteCalled = true
+						deleteOptions := &client.DeleteOptions{}
+						for _, opt := range opts {
+							opt.ApplyToDelete(deleteOptions)
+						}
+						if deleteOptions.Preconditions != nil && deleteOptions.Preconditions.UID != nil {
+							observedDeleteUID = string(*deleteOptions.Preconditions.UID)
+						}
 						if tc.clientDeleteErr != nil {
 							return tc.clientDeleteErr
 						}
@@ -509,6 +518,9 @@ func TestReconcileObjects(t *testing.T) {
 			if deleteCalled != tc.wantDeleteCalled {
 				t.Errorf("client.Delete called = %v, want %v", deleteCalled, tc.wantDeleteCalled)
 			}
+			if observedDeleteUID != tc.wantDeleteUID {
+				t.Errorf("delete UID precondition = %q, want %q", observedDeleteUID, tc.wantDeleteUID)
+			}
 			for _, obj := range tc.objsToDelete {
 				getErr := cli.Get(ctx, client.ObjectKeyFromObject(obj), &corev1.ConfigMap{})
 				if tc.wantDeleted && !apierrors.IsNotFound(getErr) {
@@ -516,5 +528,90 @@ func TestReconcileObjects(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReconcileObjectsRetriesJobSetDeletion(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+
+	transientErr := errors.New("transient API server error")
+	deleteAttempts := 0
+
+	trainJob := utiltesting.MakeTrainJobWrapper(
+		metav1.NamespaceDefault, "deadline-job",
+	).
+		UID("trainjob-uid").
+		Conditions(metav1.Condition{
+			Type:   trainer.TrainJobFailed,
+			Status: metav1.ConditionTrue,
+			Reason: trainer.TrainJobDeadlineExceededReason,
+		}).
+		Obj()
+
+	jobSet := utiltesting.MakeJobSetWrapper(
+		metav1.NamespaceDefault, "deadline-job",
+	).
+		ControllerReference(
+			trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind),
+			trainJob.Name,
+			string(trainJob.UID),
+		).
+		Obj()
+
+	builder := utiltesting.NewClientBuilder().
+		WithObjects(jobSet).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(
+				ctx context.Context,
+				c client.WithWatch,
+				obj client.Object,
+				opts ...client.DeleteOption,
+			) error {
+				deleteAttempts++
+				if deleteAttempts == 1 {
+					return transientErr
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+	cli := builder.Build()
+
+	runtime, err := runtimecore.NewTrainingRuntime(
+		ctx,
+		cli,
+		utiltesting.AsIndex(builder),
+		utiltesting.DefaultTestConfiguration(),
+	)
+	if err != nil {
+		t.Fatalf("failed to create training runtime: %v", err)
+	}
+
+	r := &TrainJobReconciler{client: cli}
+
+	err = r.reconcileObjects(ctx, runtime, trainJob)
+	if !errors.Is(err, transientErr) {
+		t.Fatalf("expected transient deletion error, got: %v", err)
+	}
+
+	got := &jobsetv1alpha2.JobSet{}
+	err = cli.Get(ctx, client.ObjectKeyFromObject(jobSet), got)
+	if err != nil {
+		t.Fatalf("expected JobSet to remain after failed deletion, got error: %v", err)
+	}
+
+	err = r.reconcileObjects(ctx, runtime, trainJob)
+	if err != nil {
+		t.Fatalf("expected retry to delete JobSet successfully, got: %v", err)
+	}
+
+	if deleteAttempts != 2 {
+		t.Fatalf("expected 2 deletion attempts, got %d", deleteAttempts)
+	}
+
+	got = &jobsetv1alpha2.JobSet{}
+	err = cli.Get(ctx, client.ObjectKeyFromObject(jobSet), got)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("expected JobSet to be deleted, got error: %v", err)
 	}
 }

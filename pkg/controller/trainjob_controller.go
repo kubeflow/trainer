@@ -40,7 +40,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
-	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
@@ -169,7 +168,11 @@ func (r *TrainJobReconciler) reconcileObjects(ctx context.Context, runtime jobru
 		return errors.Join(applyErr, fmt.Errorf("resolving objects to delete: %w", err))
 	}
 	for _, object := range toDelete {
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, object)); err != nil {
+		var deleteOptions []client.DeleteOption
+		if uid := object.GetUID(); uid != "" {
+			deleteOptions = append(deleteOptions, client.Preconditions{UID: &uid})
+		}
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, object, deleteOptions...)); err != nil {
 			return errors.Join(applyErr, fmt.Errorf("deleting %s: %w", klog.KObj(object), err))
 		}
 	}
@@ -196,15 +199,6 @@ func (r *TrainJobReconciler) reconcileDeadline(ctx context.Context, trainJob *tr
 			"startTime", startTime,
 			"deadline", deadline)
 		setFailedCondition(trainJob, constants.TrainJobDeadlineExceededMessage, trainer.TrainJobDeadlineExceededReason)
-		// TODO(#3833): a failed JobSet delete is only logged here and never retried, since the
-		// TrainJob is already Failed on the next reconcile. Moving this deletion to a JobSet
-		// ComponentDeleterPlugin would let reconcileObjects retry it.
-		jobSet := &jobsetv1alpha2.JobSet{
-			ObjectMeta: metav1.ObjectMeta{Name: trainJob.Name, Namespace: trainJob.Namespace},
-		}
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, jobSet)); err != nil {
-			ctrl.LoggerFrom(ctx).V(2).Info("Failed to delete JobSet after deadline exceeded", "error", err)
-		}
 		return ctrl.Result{}
 	}
 	requeueAfter := deadline.Sub(now)
