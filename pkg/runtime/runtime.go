@@ -215,7 +215,12 @@ func NewInfo(opts ...InfoOption) *Info {
 	return info
 }
 
+// TemplateSpecApply returns the typed ApplyConfiguration from info, or (nil, false)
+// if info is nil or its ObjApply does not hold *A.
 func TemplateSpecApply[A any](info *Info) (*A, bool) {
+	if info == nil {
+		return nil, false
+	}
 	spec, ok := info.TemplateSpec.ObjApply.(*A)
 	return spec, ok
 }

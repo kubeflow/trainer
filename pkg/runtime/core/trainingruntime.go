@@ -356,7 +356,12 @@ func (r *TrainingRuntime) ValidateObjects(ctx context.Context, old, new *trainer
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
-	info, _ := r.newRuntimeInfo(new, trainingRuntime.Spec.Template, trainingRuntime.Spec.MLPolicy, trainingRuntime.Spec.PodGroupPolicy, trainingRuntime.Spec.Scheduling) // ignoring the error here as the runtime configured should be valid
+	info, err := r.newRuntimeInfo(new, trainingRuntime.Spec.Template, trainingRuntime.Spec.MLPolicy, trainingRuntime.Spec.PodGroupPolicy, trainingRuntime.Spec.Scheduling)
+	if err != nil {
+		return warnings, field.ErrorList{
+			field.Invalid(field.NewPath("spec"), new.Spec, fmt.Sprintf("unable to build runtime info: %v", err)),
+		}
+	}
 	fwWarnings, errs := r.framework.RunCustomValidationPlugins(ctx, info, old, new)
 	if len(fwWarnings) != 0 {
 		warnings = append(warnings, fwWarnings...)
