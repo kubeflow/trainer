@@ -28,7 +28,7 @@ set -euo pipefail
 payload="$(cat)"
 
 # Pull the Bash command string out of the hook payload.
-if command -v jq >/dev/null 2>&1; then
+if command -v jq > /dev/null 2>&1; then
   cmd="$(printf '%s' "$payload" | jq -r '.tool_input.command // ""')"
 else
   cmd="$(printf '%s' "$payload" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("tool_input", {}).get("command", ""))')"
@@ -45,7 +45,7 @@ write_re+="|${gh_re}api[[:space:]].*(--method([[:space:]]+|=)|-X[[:space:]]*)(PO
 
 # Join shell line continuations so options split across lines are matched.
 if printf '%s' "${cmd//$'\\\n'/ }" | grep -Eiq "$write_re"; then
-  cat <<'JSON'
+  cat << 'JSON'
 {
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
