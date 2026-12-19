@@ -1,3 +1,5 @@
+#!/bin/sh
+
 # Copyright The Kubeflow Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,8 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-#!/bin/sh
 fluxroot=%s
+# Populated via fmt.Sprintf in flux.go even though this template does not read it.
+# shellcheck disable=SC2034
 mainHost=%s
 
 # We need to "install" config assets separately. We may not have write to /opt/view.
@@ -25,7 +28,7 @@ echo "Flux install root: ${fluxroot}"
 export fluxroot
 
 # Add flux to the path (if using view)
-export PATH=/opt/view/bin:$PATH
+export PATH="/opt/view/bin:$PATH"
 
 # If the view doesn't exist, ensure basic paths do
 mkdir -p $fluxroot/bin
@@ -43,7 +46,7 @@ echo "${hosts}" > ${installRoot}/etc/flux/system/hostlist
 
 # Write the broker configuration
 mkdir -p ${installRoot}/etc/flux/config
-cat <<EOT >> ${installRoot}/etc/flux/config/broker.toml
+cat << EOT >> ${installRoot}/etc/flux/config/broker.toml
 %s
 EOT
 
@@ -66,7 +69,7 @@ view="/opt/views/._view/${view}"
 
 # We have to move both of these paths - spack makes link to /opt/software
 # /opt/software will need to be restored in application container
-cp -R ${view}/* $viewroot/view
+cp -R "${view}"/* "$viewroot/view"
 cp -R /opt/software $viewroot/
 
 # This is a marker to indicate the copy is done
