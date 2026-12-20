@@ -47,9 +47,11 @@ hosts="%s"
 # Echo hosts here in case the main container needs to generate
 echo "${hosts}" > ${installRoot}/etc/flux/system/hostlist
 
-# Write the broker configuration
+# Write the broker configuration. The file is replaced rather than appended to, so an
+# init container that is retried in the same Pod leaves one valid document behind
+# instead of a second copy of every table.
 mkdir -p ${installRoot}/etc/flux/config
-cat <<EOT >> ${installRoot}/etc/flux/config/broker.toml
+cat <<EOT > ${installRoot}/etc/flux/config/broker.toml
 %s
 EOT
 
@@ -78,7 +80,7 @@ fi
 # /opt/software will need to be restored in application container. An image
 # without software is tolerated by copying nothing, so the application container
 # still finds an empty directory rather than a missing one.
-cp -R ${view}/* $viewroot/view
+cp -R "${view}"/* $viewroot/view
 mkdir -p $viewroot/software
 if [ -d /opt/software ]; then
     cp -R /opt/software/. $viewroot/software/

@@ -843,36 +843,36 @@ func TestInitEntrypointSetupOutcome(t *testing.T) {
 	}
 
 	testCases := map[string]struct {
-		viewDir      bool
+		viewDir bool
+		// destConflict puts a regular file where the view has a directory. cp refuses
+		// to overwrite it for every user, root included, which a read-only destination
+		// does not: root writes into a 0555 directory and the copy succeeds.
+		destConflict bool
 		softwareDir  bool
-		viewWritable bool
 		wantStatus   int
 		wantMarker   bool
 	}{
 		"healthy image": {
-			viewDir:      true,
-			softwareDir:  true,
-			viewWritable: true,
-			wantStatus:   0,
-			wantMarker:   true,
+			viewDir:     true,
+			softwareDir: true,
+			wantStatus:  0,
+			wantMarker:  true,
 		},
 		"image without a view": {
-			viewDir:      false,
-			softwareDir:  true,
-			viewWritable: true,
-			wantStatus:   1,
+			viewDir:     false,
+			softwareDir: true,
+			wantStatus:  1,
 		},
 		"image without software is tolerated": {
-			viewDir:      true,
-			softwareDir:  false,
-			viewWritable: true,
-			wantStatus:   0,
-			wantMarker:   true,
+			viewDir:     true,
+			softwareDir: false,
+			wantStatus:  0,
+			wantMarker:  true,
 		},
 		"view copy fails": {
 			viewDir:      true,
 			softwareDir:  true,
-			viewWritable: false,
+			destConflict: true,
 			wantStatus:   1,
 		},
 	}
@@ -909,11 +909,13 @@ func TestInitEntrypointSetupOutcome(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(viewroot, "view"), 0o755); err != nil {
 				t.Fatalf("Failed to create %s: %v", viewroot, err)
 			}
-			if !tc.viewWritable {
-				if err := os.Chmod(filepath.Join(viewroot, "view"), 0o555); err != nil {
-					t.Fatalf("Failed to make the view destination read-only: %v", err)
+			if tc.destConflict {
+				// The view ships a bin/ directory, so a plain file at the same name in the
+				// destination makes the copy fail for any user.
+				conflict := filepath.Join(viewroot, "view", "bin")
+				if err := os.WriteFile(conflict, []byte("not a directory\n"), 0o644); err != nil {
+					t.Fatalf("Failed to write %s: %v", conflict, err)
 				}
-				defer os.Chmod(filepath.Join(viewroot, "view"), 0o755)
 			}
 
 			// Every absolute path the script uses is relocated under dir.
