@@ -42,28 +42,37 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      containers:
+      initContainers:
+        # Apply the enabled built-in runtimes. The image only needs kubectl
+        # (no shell or package manager), so the Job works without internet access.
         - name: apply-runtimes
-          image: "{{ .Values.runtimes.installer.image.registry }}/{{ .Values.runtimes.installer.image.repository }}:{{ .Values.runtimes.installer.image.tag }}"
+          image: {{ include "trainer.runtimes.installer.image" . }}
           command:
-            - /bin/sh
-            - -c
-            - |
-              set -e
-              # Install kubectl
-              apk add --no-cache kubectl
-              # Apply the enabled built-in runtimes.
-              kubectl apply --server-side --force-conflicts -f /manifests/runtimes.yaml
-              kubectl label --overwrite -f /manifests/runtimes.yaml trainer.kubeflow.org/managed-by=runtimes-installer
-              # Prune: delete runtimes we own that are no longer in the manifest.
-              desired="$(kubectl apply -f /manifests/runtimes.yaml --dry-run=client -o name)"
-              for res in $(kubectl get clustertrainingruntime -l trainer.kubeflow.org/managed-by=runtimes-installer -o name); do
-                echo "$desired" | grep -qx "$res" || kubectl delete "$res" --ignore-not-found
-              done
+            - kubectl
+            - apply
+            - --server-side
+            - --force-conflicts
+            - --filename=/manifests/runtimes.yaml
           volumeMounts:
             - name: manifests
               mountPath: /manifests
               readOnly: true
+          {{- with .Values.runtimes.installer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      containers:
+        # Prune: delete the runtimes we own that are not part of the current
+        # revision, i.e. the runtimes that are no longer enabled. Runtimes
+        # applied by older chart versions carry no revision label and match too.
+        - name: prune-runtimes
+          image: {{ include "trainer.runtimes.installer.image" . }}
+          command:
+            - kubectl
+            - delete
+            - clustertrainingruntime
+            - --selector=trainer.kubeflow.org/managed-by=runtimes-installer,trainer.kubeflow.org/runtimes-revision!={{ include "trainer.runtimes.revision" . }}
+            - --ignore-not-found
           {{- with .Values.runtimes.installer.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

@@ -251,13 +251,13 @@ runtimes:
   # The same Job re-applies (server-side) the runtimes on `helm upgrade`.
   installer:
     image:
-      # -- Installer image registry. The image only needs a shell and a package
-      # manager; `kubectl` is installed by the Job at runtime.
-      registry: docker.io
+      # -- Installer image registry. The image must provide `kubectl` on the
+      # `PATH`; the Jobs run it directly and need neither a shell nor internet access.
+      registry: registry.k8s.io
       # -- Installer image repository.
-      repository: alpine
+      repository: kubectl
       # -- Installer image tag.
-      tag: "3.21"
+      tag: v1.37.4
     # -- Image pull secrets for the installer Job.
     imagePullSecrets: []
     # -- Pod resource requests and limits for the installer Job.

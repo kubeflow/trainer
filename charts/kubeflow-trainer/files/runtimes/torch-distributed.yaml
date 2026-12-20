@@ -21,6 +21,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
     {{- include "trainer.labels" . | nindent 4 }}
+    {{- include "trainer.runtimes.installer.runtimeLabels" . | nindent 4 }}
 spec:
   mlPolicy:
     numNodes: 1

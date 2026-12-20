@@ -47,33 +47,89 @@ tests:
           path: spec.template.spec.serviceAccountName
           value: kubeflow-trainer-runtimes-installer
       - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: registry.k8s.io/kubectl:v1.37.4
+      - equal:
           path: spec.template.spec.containers[0].image
-          value: docker.io/alpine:3.21
+          value: registry.k8s.io/kubectl:v1.37.4
 
-  - it: Should apply runtimes server-side and prune the ones no longer desired
+  - it: Should apply runtimes server-side and prune the ones no longer desired with kubectl only
     template: templates/runtimes/installer-job.yaml
     set:
       runtimes:
         defaultEnabled: true
     asserts:
       - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: apply-runtimes
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value:
+            - kubectl
+            - apply
+            - --server-side
+            - --force-conflicts
+            - --filename=/manifests/runtimes.yaml
+      - equal:
+          path: spec.template.spec.initContainers[0].volumeMounts[0].mountPath
+          value: /manifests
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: prune-runtimes
+      - equal:
           path: spec.template.spec.containers[0].command[0]
-          value: /bin/sh
-      - matchRegex:
+          value: kubectl
+      - equal:
+          path: spec.template.spec.containers[0].command[1]
+          value: delete
+      - equal:
           path: spec.template.spec.containers[0].command[2]
-          pattern: "apk add --no-cache kubectl"
+          value: clustertrainingruntime
       - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: "kubectl apply --server-side --force-conflicts -f /manifests/runtimes.yaml"
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: "kubectl label --overwrite -f /manifests/runtimes.yaml trainer.kubeflow.org/managed-by=runtimes-installer"
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: "kubectl get clustertrainingruntime -l trainer.kubeflow.org/managed-by=runtimes-installer"
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: "kubectl delete"
+          path: spec.template.spec.containers[0].command[3]
+          pattern: "^--selector=trainer.kubeflow.org/managed-by=runtimes-installer,trainer.kubeflow.org/runtimes-revision!=[0-9a-f]{16}$"
+      - equal:
+          path: spec.template.spec.containers[0].command[4]
+          value: --ignore-not-found
+
+  - it: Should not install packages at runtime in the installer Job
+    template: templates/runtimes/installer-job.yaml
+    set:
+      runtimes:
+        defaultEnabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: /bin/sh
+      - notContains:
+          path: spec.template.spec.containers[0].command
+          content: /bin/sh
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[0].image
+          pattern: alpine
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: alpine
+      - notExists:
+          path: spec.template.spec.containers[0].args
+
+  - it: Should use the configured installer image
+    template: templates/runtimes/installer-job.yaml
+    set:
+      runtimes:
+        defaultEnabled: true
+        installer:
+          image:
+            registry: mirror.example.com
+            repository: k8s/kubectl
+            tag: v1.36.8
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: mirror.example.com/k8s/kubectl:v1.36.8
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example.com/k8s/kubectl:v1.36.8
 
   - it: Should apply scheduling and resource overrides to the installer Job
     template: templates/runtimes/installer-job.yaml
@@ -103,6 +159,9 @@ tests:
           path: spec.template.spec.imagePullSecrets[0].name
           value: my-secret
       - equal:
+          path: spec.template.spec.initContainers[0].resources.requests.cpu
+          value: 100m
+      - equal:
           path: spec.template.spec.containers[0].resources.requests.cpu
           value: 100m
       - equal:
@@ -126,14 +185,31 @@ tests:
           path: metadata.annotations["helm.sh/hook"]
           value: pre-delete
       - equal:
-          path: spec.template.spec.containers[0].command[0]
-          value: /bin/sh
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: "apk add --no-cache kubectl"
-      - matchRegex:
-          path: spec.template.spec.containers[0].command[2]
-          pattern: "kubectl delete clustertrainingruntime --selector=trainer.kubeflow.org/managed-by=runtimes-installer --ignore-not-found"
+          path: spec.template.spec.containers[0].image
+          value: registry.k8s.io/kubectl:v1.37.4
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - kubectl
+            - delete
+            - clustertrainingruntime
+            - --selector=trainer.kubeflow.org/managed-by=runtimes-installer
+            - --ignore-not-found
+
+  - it: Should use the configured installer image in the cleanup Job
+    template: templates/runtimes/cleanup-job.yaml
+    set:
+      runtimes:
+        defaultEnabled: true
+        installer:
+          image:
+            registry: mirror.example.com
+            repository: k8s/kubectl
+            tag: v1.36.8
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example.com/k8s/kubectl:v1.36.8
 
   - it: Should grant the installer permission to reconcile ClusterTrainingRuntimes
     template: templates/runtimes/rbac.yaml
