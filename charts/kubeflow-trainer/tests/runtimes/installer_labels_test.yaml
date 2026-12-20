@@ -48,3 +48,23 @@ tests:
       - notMatchRegex:
           path: data["runtimes.yaml"]
           pattern: "__TRAINER_RUNTIMES_REVISION__"
+
+  - it: Should only substitute the revision label and keep values that contain the placeholder
+    set:
+      runtimes:
+        commonLabels:
+          note: x__TRAINER_RUNTIMES_REVISION__
+        deepspeedDistributed:
+          enabled: true
+          image:
+            tag: build__TRAINER_RUNTIMES_REVISION__1
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "trainer.kubeflow.org/runtimes-revision: \"[0-9a-f]{16}\""
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "image: ghcr.io/kubeflow/trainer/deepspeed-runtime:build__TRAINER_RUNTIMES_REVISION__1"
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "note: x__TRAINER_RUNTIMES_REVISION__"

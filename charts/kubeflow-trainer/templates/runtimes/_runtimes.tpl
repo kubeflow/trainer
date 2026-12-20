@@ -70,13 +70,22 @@ __TRAINER_RUNTIMES_REVISION__
 {{- end -}}
 
 {{/*
+The revision label line, for the revision given as context. Only this exact
+line is substituted, so values that happen to contain the placeholder (image
+tags, custom labels) are left as they are.
+*/}}
+{{- define "trainer.runtimes.installer.revisionLabel" -}}
+trainer.kubeflow.org/runtimes-revision: {{ . | quote }}
+{{- end -}}
+
+{{/*
 Labels added to every built-in runtime. The installer Job applies the runtimes
 and then deletes the ones it manages (managed-by label) whose revision differs
 from the current one, i.e. the runtimes that are no longer enabled.
 */}}
 {{- define "trainer.runtimes.installer.runtimeLabels" -}}
 trainer.kubeflow.org/managed-by: runtimes-installer
-trainer.kubeflow.org/runtimes-revision: {{ include "trainer.runtimes.installer.revisionPlaceholder" . | quote }}
+{{ include "trainer.runtimes.installer.revisionLabel" (include "trainer.runtimes.installer.revisionPlaceholder" .) }}
 {{- end -}}
 
 {{/*
@@ -94,7 +103,9 @@ Every enabled built-in runtime with the revision label set. The result is
 embedded into the installer ConfigMap and applied by the installer Job.
 */}}
 {{- define "trainer.runtimes.manifests" -}}
-{{- include "trainer.runtimes.manifests.template" . | replace (include "trainer.runtimes.installer.revisionPlaceholder" .) (include "trainer.runtimes.revision" .) -}}
+{{- $placeholder := include "trainer.runtimes.installer.revisionLabel" (include "trainer.runtimes.installer.revisionPlaceholder" .) -}}
+{{- $revision := include "trainer.runtimes.installer.revisionLabel" (include "trainer.runtimes.revision" .) -}}
+{{- include "trainer.runtimes.manifests.template" . | replace $placeholder $revision -}}
 {{- end -}}
 
 {{/*
