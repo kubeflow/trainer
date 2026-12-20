@@ -4144,6 +4144,7 @@ func TestBuild(t *testing.T) {
 			info: &runtime.Info{
 				Labels:      make(map[string]string),
 				Annotations: make(map[string]string),
+				Scheduler:   &runtime.Scheduler{PodLabels: make(map[string]string)},
 				TemplateSpec: runtime.TemplateSpec{
 					PodSets: []runtime.PodSet{
 						{
