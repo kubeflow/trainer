@@ -141,10 +141,10 @@ controller answers its readiness probes. Without an injected sidecar that is `RE
 for both pods, which is what the examples above show. An admission webhook that injects a
 sidecar adds a container, so a healthy pod then reports `2/2`, and the `READY` column is
 where that shows up. `RESTARTS` is normally `0` on a fresh install. It counts restarts
-across every container in the pod, so if it keeps climbing, `kubectl describe pod <pod>`
-shows which container is restarting and `kubectl logs <pod> -c <container>` gives that
-container's logs. The JobSet pod name is the only difference between the two install
-methods.
+across every container in the pod, so if it keeps climbing,
+`kubectl describe pod <pod> -n kubeflow-system` shows which container is restarting and
+`kubectl logs <pod> -c <container> -n kubeflow-system` gives that container's logs. The
+JobSet pod name is the only difference between the two install methods.
 
 ## Change the Feature Gates Configuration
 
