@@ -471,7 +471,7 @@ func TestClusterTrainingRuntimeValidateObjects(t *testing.T) {
 				trainJob:        badTrainJob,
 				existingRuntime: validRuntime,
 				wantErrs: field.ErrorList{
-					field.Invalid(field.NewPath("spec"), badTrainJob.Spec, ""),
+					field.Invalid(field.NewPath("spec", "runtimePatches"), "", ""),
 				},
 			}
 		}(),
