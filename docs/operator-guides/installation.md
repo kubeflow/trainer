@@ -111,11 +111,33 @@ Ensure that the JobSet and Trainer controller manager pods are running:
 
 ```bash
 $ kubectl get pods -n kubeflow-system
+```
 
+What the two pods are called depends on how you installed the control plane. The hash
+suffixes in these examples vary between installations.
+
+With Helm, JobSet is installed as a subchart of the `kubeflow-trainer` chart
+(`charts/kubeflow-trainer/Chart.yaml`), and the chart overrides that subchart's name to
+`jobset` (`charts/kubeflow-trainer/values.yaml`), so its controller pod is
+`jobset-controller-...` and runs a single container:
+
+```bash
+NAME                                                   READY   STATUS    RESTARTS   AGE
+jobset-controller-6585cd9c45-gntxz                     1/1     Running   0          65s
+kubeflow-trainer-controller-manager-7455ffbf9b-n5t8c   1/1     Running   0          65s
+```
+
+With Kustomize, JobSet comes from the manifests and its controller manager pod is
+`jobset-controller-manager-...`, which reports two containers:
+
+```bash
 NAME                                                  READY   STATUS    RESTARTS   AGE
 jobset-controller-manager-54968bd57b-88dk4            2/2     Running   0          65s
 kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0          65s
 ```
+
+Either way, both pods must reach `Running` with no restarts. Only the JobSet pod name and
+its `READY` count differ between the two install methods.
 
 ## Change the Feature Gates Configuration
 
