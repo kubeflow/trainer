@@ -908,8 +908,13 @@ func TestEntrypointRestoresPythonLinks(t *testing.T) {
 	if resolved != want {
 		t.Errorf("Expected %s to resolve to %s, got %s. Output:\n%s", link, interpreter, resolved, out)
 	}
-	// The lib/ links point at the view's bin path, so they are checked as links.
-	if _, err := os.Lstat(filepath.Join(viewroot, "lib", "python3")); err != nil {
+	// The lib/ links point at the view's bin path, so lib/python3 is checked as a link and
+	// not merely as an existing path: Lstat succeeds for a plain file too.
+	libPython3 := filepath.Join(viewroot, "lib", "python3")
+	libInfo, err := os.Lstat(libPython3)
+	if err != nil {
 		t.Errorf("Expected the view's lib/python3 link to be kept, got %v. Output:\n%s", err, out)
+	} else if libInfo.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("Expected %s to be a symlink, got mode %v. Output:\n%s", libPython3, libInfo.Mode(), out)
 	}
 }
