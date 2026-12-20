@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -435,6 +436,15 @@ func TestReconcileObjects(t *testing.T) {
 			wantNewObjsCalled: true,
 			wantErr:           errDeleteObjects,
 		},
+		"DeleteObjects error does not block successful cleanup": {
+			trainJob:         failedTrainJob,
+			objsToDelete:     []client.Object{toDeleteObj},
+			seedObjs:         []client.Object{toDeleteObj},
+			deleteObjectsErr: errDeleteObjects,
+			wantDeleteCalled: true,
+			wantDeleted:      true,
+			wantErr:          errDeleteObjects,
+		},
 		"cleanup uses UID precondition": {
 			trainJob: failedTrainJob,
 			objsToDelete: []client.Object{
@@ -613,5 +623,134 @@ func TestReconcileObjectsRetriesJobSetDeletion(t *testing.T) {
 	err = cli.Get(ctx, client.ObjectKeyFromObject(jobSet), got)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("expected JobSet to be deleted, got error: %v", err)
+	}
+}
+
+func TestReconcileRetriesJobSetDeletionAfterDeadline(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+
+	created := time.Now().Truncate(time.Second)
+	transientErr := errors.New("transient API server error")
+	deleteAttempts := 0
+
+	trainJob := utiltesting.MakeTrainJobWrapper(
+		metav1.NamespaceDefault, "deadline-job",
+	).
+		UID("trainjob-uid").
+		RuntimeRef(
+			trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind),
+			"test-runtime",
+		).
+		CreationTimestamp(metav1.NewTime(created)).
+		ActiveDeadlineSeconds(60).
+		Obj()
+
+	trainingRuntime := utiltesting.MakeTrainingRuntimeWrapper(
+		metav1.NamespaceDefault, "test-runtime",
+	).Obj()
+
+	builder := utiltesting.NewClientBuilder().
+		WithObjects(trainJob, trainingRuntime, utiltesting.MakeWebhookCertSecret("test-ca-cert-data")).
+		WithStatusSubresource(trainJob).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(
+				ctx context.Context,
+				c client.WithWatch,
+				obj client.Object,
+				opts ...client.DeleteOption,
+			) error {
+				if _, ok := obj.(*jobsetv1alpha2.JobSet); ok {
+					deleteAttempts++
+					if deleteAttempts == 1 {
+						return transientErr
+					}
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+	cli := builder.Build()
+
+	runtime, err := runtimecore.NewTrainingRuntime(
+		ctx,
+		cli,
+		utiltesting.AsIndex(builder),
+		utiltesting.DefaultTestConfiguration(),
+	)
+	if err != nil {
+		t.Fatalf("failed to create training runtime: %v", err)
+	}
+
+	r := &TrainJobReconciler{
+		client:   cli,
+		recorder: events.NewFakeRecorder(10),
+		runtimes: map[string]jobruntimes.Runtime{
+			jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef): runtime,
+		},
+		clock: clocktesting.NewFakePassiveClock(created.Add(61 * time.Second)),
+	}
+
+	req := ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(trainJob),
+	}
+
+	// First reconciliation: detect the deadline and persist the failure condition.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("first reconciliation failed: %v", err)
+	}
+
+	var gotTrainJob trainer.TrainJob
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(trainJob), &gotTrainJob); err != nil {
+		t.Fatalf("failed to get TrainJob after deadline transition: %v", err)
+	}
+
+	failed := meta.FindStatusCondition(gotTrainJob.Status.Conditions, trainer.TrainJobFailed)
+	if failed == nil ||
+		failed.Status != metav1.ConditionTrue ||
+		failed.Reason != trainer.TrainJobDeadlineExceededReason {
+		t.Fatalf("expected persisted DeadlineExceeded condition, got: %#v", failed)
+	}
+
+	jobSet := &jobsetv1alpha2.JobSet{}
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet); err != nil {
+		t.Fatalf("expected JobSet to exist after first reconciliation: %v", err)
+	}
+
+	if deleteAttempts != 0 {
+		t.Fatalf("expected no deletion attempts before deadline status was persisted, got %d", deleteAttempts)
+	}
+
+	// Second reconciliation: deletion fails transiently.
+	_, err = r.Reconcile(ctx, req)
+	if !errors.Is(err, transientErr) {
+		t.Fatalf("expected transient deletion error, got: %v", err)
+	}
+
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet); err != nil {
+		t.Fatalf("expected JobSet to remain after failed deletion: %v", err)
+	}
+
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(trainJob), &gotTrainJob); err != nil {
+		t.Fatalf("failed to get TrainJob after failed deletion: %v", err)
+	}
+	failed = meta.FindStatusCondition(gotTrainJob.Status.Conditions, trainer.TrainJobFailed)
+	if failed == nil ||
+		failed.Status != metav1.ConditionTrue ||
+		failed.Reason != trainer.TrainJobDeadlineExceededReason {
+		t.Fatalf("expected DeadlineExceeded condition to remain persisted after failed deletion, got: %#v", failed)
+	}
+
+	// Third reconciliation: deletion is retried and succeeds.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("expected successful deletion retry, got: %v", err)
+	}
+
+	if deleteAttempts != 2 {
+		t.Fatalf("expected 2 deletion attempts, got %d", deleteAttempts)
+	}
+
+	err = cli.Get(ctx, client.ObjectKeyFromObject(trainJob), &jobsetv1alpha2.JobSet{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("expected JobSet to be deleted, got: %v", err)
 	}
 }

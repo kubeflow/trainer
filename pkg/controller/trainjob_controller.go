@@ -164,8 +164,9 @@ func (r *TrainJobReconciler) reconcileObjects(ctx context.Context, runtime jobru
 	// suspended TrainJobs (e.g. a gang-scheduling PodGroup, which would otherwise keep
 	// reserving scheduler queue capacity indefinitely).
 	toDelete, err := runtime.DeleteObjects(ctx, trainJob)
+	var deleteErrs []error
 	if err != nil {
-		return errors.Join(applyErr, fmt.Errorf("resolving objects to delete: %w", err))
+		deleteErrs = append(deleteErrs, fmt.Errorf("resolving objects to delete: %w", err))
 	}
 	for _, object := range toDelete {
 		var deleteOptions []client.DeleteOption
@@ -173,10 +174,10 @@ func (r *TrainJobReconciler) reconcileObjects(ctx context.Context, runtime jobru
 			deleteOptions = append(deleteOptions, client.Preconditions{UID: &uid})
 		}
 		if err := client.IgnoreNotFound(r.client.Delete(ctx, object, deleteOptions...)); err != nil {
-			return errors.Join(applyErr, fmt.Errorf("deleting %s: %w", klog.KObj(object), err))
+			deleteErrs = append(deleteErrs, fmt.Errorf("deleting %s: %w", klog.KObj(object), err))
 		}
 	}
-	return applyErr
+	return errors.Join(applyErr, errors.Join(deleteErrs...))
 }
 
 func (r *TrainJobReconciler) reconcileDeadline(ctx context.Context, trainJob *trainer.TrainJob) ctrl.Result {

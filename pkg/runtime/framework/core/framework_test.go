@@ -2961,3 +2961,69 @@ func TestRunEnforceSchedulingPlugins(t *testing.T) {
 		})
 	}
 }
+
+type testComponentDeleter struct {
+	name   string
+	objs   []client.Object
+	err    error
+	called *bool
+}
+
+func (p *testComponentDeleter) Name() string {
+	return p.name
+}
+
+func (p *testComponentDeleter) Delete(context.Context, *trainer.TrainJob) ([]client.Object, error) {
+	if p.called != nil {
+		*p.called = true
+	}
+	return p.objs, p.err
+}
+
+func TestRunComponentDeleterPluginsPreservesObjectsOnError(t *testing.T) {
+	wantObj := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "jobset",
+			Namespace: metav1.NamespaceDefault,
+		},
+	}
+	ignoredObj := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "partial-volcano-result",
+			Namespace: metav1.NamespaceDefault,
+		},
+	}
+
+	pluginErr := errors.New("volcano PodGroup lookup failed")
+	successfulPluginCalled := false
+
+	fwk := &Framework{
+		componentDeleterPlugins: []framework.ComponentDeleterPlugin{
+			&testComponentDeleter{
+				name: "volcano",
+				objs: []client.Object{ignoredObj},
+				err:  pluginErr,
+			},
+			&testComponentDeleter{
+				name:   "jobset",
+				objs:   []client.Object{wantObj},
+				called: &successfulPluginCalled,
+			},
+		},
+	}
+
+	gotObjs, err := fwk.RunComponentDeleterPlugins(
+		context.Background(),
+		&trainer.TrainJob{},
+	)
+
+	if !errors.Is(err, pluginErr) {
+		t.Fatalf("expected plugin error to be propagated, got: %v", err)
+	}
+	if !successfulPluginCalled {
+		t.Fatal("expected successful plugin to execute after failing plugin")
+	}
+	if diff := cmp.Diff([]client.Object{wantObj}, gotObjs); diff != "" {
+		t.Errorf("unexpected deletion objects (-want,+got):\\n%s", diff)
+	}
+}
