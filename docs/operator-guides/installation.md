@@ -136,10 +136,13 @@ jobset-controller-manager-54968bd57b-88dk4            1/1     Running   0       
 kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0          65s
 ```
 
-Either way, both pods must reach `Running` with `READY` at `1/1`, so that both controllers
-answer their readiness probes. `RESTARTS` is normally `0` on a fresh install; a count that
-keeps climbing means the controller is crash-looping, so check its logs before going on.
-The JobSet pod name is the only difference between the two install methods.
+Either way, both pods must reach `Running` with every container ready, so that each
+controller answers its readiness probes. Without an injected sidecar that is `READY 1/1`
+for both pods, which is what the examples above show. An admission webhook that injects a
+sidecar adds a container, so a healthy pod then reports `2/2`, and the `READY` column is
+where that shows up. `RESTARTS` is normally `0` on a fresh install; a count that keeps
+climbing means the controller is crash-looping, so check its logs before going on. The
+JobSet pod name is the only difference between the two install methods.
 
 ## Change the Feature Gates Configuration
 
