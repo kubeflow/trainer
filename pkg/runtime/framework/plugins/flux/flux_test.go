@@ -894,12 +894,18 @@ func TestEntrypointRestoresPythonLinks(t *testing.T) {
 	}
 
 	// The interpreter has to be reachable through bin/, which is what the PATH holds.
+	// Both sides are resolved: the temporary root can itself be a symlink, as on macOS
+	// where t.TempDir sits under /var, and then only the resolved spellings match.
 	link := filepath.Join(viewroot, "bin", "python3")
 	resolved, err := filepath.EvalSymlinks(link)
 	if err != nil {
 		t.Fatalf("Expected %s to resolve to the interpreter, got %v. Output:\n%s", link, err, out)
 	}
-	if resolved != interpreter {
+	want, err := filepath.EvalSymlinks(interpreter)
+	if err != nil {
+		t.Fatalf("Expected %s to resolve, got %v", interpreter, err)
+	}
+	if resolved != want {
 		t.Errorf("Expected %s to resolve to %s, got %s. Output:\n%s", link, interpreter, resolved, out)
 	}
 	// The lib/ links point at the view's bin path, so they are checked as links.
