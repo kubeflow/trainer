@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"al.essio.dev/pkg/shellescape"
 	gocmp "github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
@@ -884,7 +885,9 @@ func TestEntrypointRestoresPythonLinks(t *testing.T) {
 	}
 
 	harnessPath := filepath.Join(dir, "harness.sh")
-	if err := os.WriteFile(harnessPath, []byte("#!/bin/bash\nviewroot="+viewroot+"\n"+block), 0o755); err != nil {
+	// viewroot goes into a shell script, so a temp path with a space or a metacharacter
+	// has to be quoted or the assignment splits.
+	if err := os.WriteFile(harnessPath, []byte("#!/bin/bash\nviewroot="+shellescape.Quote(viewroot)+"\n"+block), 0o755); err != nil {
 		t.Fatalf("Failed to write harness: %v", err)
 	}
 	cmd := exec.Command(bashPath, harnessPath)
@@ -909,12 +912,17 @@ func TestEntrypointRestoresPythonLinks(t *testing.T) {
 		t.Errorf("Expected %s to resolve to %s, got %s. Output:\n%s", link, interpreter, resolved, out)
 	}
 	// The lib/ links point at the view's bin path, so lib/python3 is checked as a link and
-	// not merely as an existing path: Lstat succeeds for a plain file too.
+	// not merely as an existing path: Lstat succeeds for a plain file too, and a symlink
+	// whose target is gone still has the mode bit, so the target is resolved as well.
 	libPython3 := filepath.Join(viewroot, "lib", "python3")
 	libInfo, err := os.Lstat(libPython3)
 	if err != nil {
 		t.Errorf("Expected the view's lib/python3 link to be kept, got %v. Output:\n%s", err, out)
 	} else if libInfo.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("Expected %s to be a symlink, got mode %v. Output:\n%s", libPython3, libInfo.Mode(), out)
+	} else if libResolved, err := filepath.EvalSymlinks(libPython3); err != nil {
+		t.Errorf("Expected %s to resolve to the interpreter, got %v. Output:\n%s", libPython3, err, out)
+	} else if libResolved != want {
+		t.Errorf("Expected %s to resolve to %s, got %s. Output:\n%s", libPython3, interpreter, libResolved, out)
 	}
 }
