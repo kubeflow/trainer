@@ -127,17 +127,19 @@ jobset-controller-6585cd9c45-gntxz                     1/1     Running   0      
 kubeflow-trainer-controller-manager-7455ffbf9b-n5t8c   1/1     Running   0          65s
 ```
 
-With Kustomize, JobSet comes from the manifests and its controller manager pod is
-`jobset-controller-manager-...`, which reports two containers:
+With Kustomize, JobSet comes from the manifests, so its controller manager pod keeps the
+upstream name `jobset-controller-manager-...`:
 
 ```bash
 NAME                                                  READY   STATUS    RESTARTS   AGE
-jobset-controller-manager-54968bd57b-88dk4            2/2     Running   0          65s
+jobset-controller-manager-54968bd57b-88dk4            1/1     Running   0          65s
 kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0          65s
 ```
 
-Either way, both pods must reach `Running` with no restarts. Only the JobSet pod name and
-its `READY` count differ between the two install methods.
+Either way, both pods must reach `Running` with `READY` at `1/1`, so that both controllers
+answer their readiness probes. `RESTARTS` is normally `0` on a fresh install; a count that
+keeps climbing means the controller is crash-looping, so check its logs before going on.
+The JobSet pod name is the only difference between the two install methods.
 
 ## Change the Feature Gates Configuration
 
