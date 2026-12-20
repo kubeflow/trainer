@@ -18,7 +18,7 @@ limitations under the License.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "trainer.runtimes.installer.name" . }}
+  name: {{ include "trainer.runtimes.installer.configMapName" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "trainer.runtimes.installer.labels" . | nindent 4 }}

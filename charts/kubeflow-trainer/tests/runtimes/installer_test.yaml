@@ -92,6 +92,19 @@ tests:
           path: spec.template.spec.containers[0].command[4]
           value: --ignore-not-found
 
+  - it: Should mount the ConfigMap of its own revision in the installer Job
+    template: templates/runtimes/installer-job.yaml
+    set:
+      runtimes:
+        defaultEnabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].name
+          value: manifests
+      - matchRegex:
+          path: spec.template.spec.volumes[0].configMap.name
+          pattern: "^kubeflow-trainer-runtimes-installer-[0-9a-f]{16}$"
+
   - it: Should not install packages at runtime in the installer Job
     template: templates/runtimes/installer-job.yaml
     set:

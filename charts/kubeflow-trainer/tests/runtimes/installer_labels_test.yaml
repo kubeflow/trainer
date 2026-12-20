@@ -68,3 +68,13 @@ tests:
       - matchRegex:
           path: data["runtimes.yaml"]
           pattern: "note: x__TRAINER_RUNTIMES_REVISION__"
+
+  - it: Should name the runtimes ConfigMap after the runtimes revision
+    set:
+      runtimes:
+        torchDistributed:
+          enabled: true
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: "^kubeflow-trainer-runtimes-installer-[0-9a-f]{16}$"

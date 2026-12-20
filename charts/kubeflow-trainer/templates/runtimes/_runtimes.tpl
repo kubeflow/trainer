@@ -31,6 +31,16 @@ Image of the built-in runtimes installer and cleanup Jobs.
 {{- end -}}
 
 {{/*
+Name of the ConfigMap that holds the built-in runtimes. It includes the
+revision, so a ConfigMap is never changed in place: an installer Pod from an
+earlier revision (for example one still running while an upgrade is retried)
+keeps reading the manifests that match its own prune selector.
+*/}}
+{{- define "trainer.runtimes.installer.configMapName" -}}
+{{ include "trainer.runtimes.installer.name" . }}-{{ include "trainer.runtimes.revision" . }}
+{{- end -}}
+
+{{/*
 Labels for the built-in runtimes installer resources.
 */}}
 {{- define "trainer.runtimes.installer.labels" -}}

@@ -80,7 +80,7 @@ spec:
       volumes:
         - name: manifests
           configMap:
-            name: {{ include "trainer.runtimes.installer.name" . }}
+            name: {{ include "trainer.runtimes.installer.configMapName" . }}
       {{- with .Values.runtimes.installer.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
