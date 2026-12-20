@@ -472,8 +472,9 @@ func (j *JobSet) syncPodNetwork(info *runtime.Info, trainJob *trainer.TrainJob) 
 // SyncParallelCount propagates PodSets.Count into template-level Parallelism/Completions.
 // PodSets.Count is the total number of Pods across all replicas, so each replicated Job
 // gets PodSets.Count / replicas Pods.
-// Completions follows the count too, except for a Job that is not the trainer and whose
-// count was not changed by the TrainJob (see runtime.EffectiveCompletions).
+// Completions follows the count too, except for a Job that is not the trainer, whose
+// count was not changed by the TrainJob, and when the JobSet does not restart in place
+// (see runtime.EffectiveCompletions).
 func (j *JobSet) syncParallelCount(info *runtime.Info) error {
 	if info == nil {
 		return nil
@@ -494,7 +495,7 @@ func (j *JobSet) syncParallelCount(info *runtime.Info) error {
 					return err
 				}
 				jobSpec := rJob.Template.Spec
-				completions := runtime.EffectiveCompletions(runtime.IsTrainerPodSet(ps), count, jobSpec.Parallelism, jobSpec.Completions)
+				completions := runtime.EffectiveCompletions(runtime.CompletionsFollowPodCount(info, ps), count, jobSpec.Parallelism, jobSpec.Completions)
 				jobSpec.Parallelism = &count
 				jobSpec.Completions = &completions
 				break
@@ -547,6 +548,10 @@ func (j *JobSet) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 			len(jobSetSpec.ReplicatedJobs),
 			len(info.TemplateSpec.PodSets),
 		)
+	}
+
+	if oldJobSet != nil {
+		keepExistingCompletions(info, jobSetSpec, oldJobSet)
 	}
 
 	for psIdx, ps := range info.TemplateSpec.PodSets {
@@ -634,6 +639,31 @@ func (j *JobSet) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 			WithBlockOwnerDeletion(true))
 
 	return []apiruntime.ApplyConfiguration{jobSet}, nil
+}
+
+// keepExistingCompletions keeps the completions that a replicated Job already has in the JobSet
+// when they follow the template rather than the Pod count. JobSet rejects an update that changes
+// the completions of an existing replicated Job, so a JobSet created before the template's
+// completions were preserved could otherwise not be suspended or resumed.
+func keepExistingCompletions(info *runtime.Info, jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, oldJobSet *jobsetv1alpha2.JobSet) {
+	for _, ps := range info.TemplateSpec.PodSets {
+		if runtime.CompletionsFollowPodCount(info, ps) {
+			continue
+		}
+		for rJobIdx := range jobSetSpec.ReplicatedJobs {
+			rJob := &jobSetSpec.ReplicatedJobs[rJobIdx]
+			if rJob.Name == nil || *rJob.Name != ps.Name || rJob.Template == nil || rJob.Template.Spec == nil {
+				continue
+			}
+			for _, oldRJob := range oldJobSet.Spec.ReplicatedJobs {
+				oldSpec := oldRJob.Template.Spec
+				if oldRJob.Name == ps.Name && oldSpec.Completions != nil &&
+					ptr.Equal(oldSpec.Parallelism, rJob.Template.Spec.Parallelism) {
+					rJob.Template.Spec.Completions = oldSpec.Completions
+				}
+			}
+		}
+	}
 }
 
 func (j *JobSet) Status(ctx context.Context, trainJob *trainer.TrainJob) (*trainer.TrainJobStatus, error) {

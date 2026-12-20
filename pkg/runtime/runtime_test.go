@@ -27,6 +27,7 @@ import (
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/utils/ptr"
+	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -968,6 +969,32 @@ func TestMaxTrainJobNameLength(t *testing.T) {
 			},
 			wantMaxLen: 32,
 		},
+		"dataset-initializer completions are ignored when the JobSet restarts in place": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					PodSets: []PodSet{
+						{
+							Name:  "dataset-initializer",
+							Count: ptr.To[int32](2),
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithFailurePolicy(jobsetv1alpha2ac.FailurePolicy().WithRestartStrategy(jobsetv1alpha2.InPlaceRestart)).
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName("dataset-initializer").
+								WithReplicas(1).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithParallelism(2).
+										WithCompletions(16),
+									),
+								),
+						),
+				},
+			},
+			wantMaxLen: 33,
+		},
 		"trainer node completions in the template do not change the limit": {
 			info: &Info{
 				TemplateSpec: TemplateSpec{
@@ -1237,7 +1264,7 @@ func TestFindByName(t *testing.T) {
 
 func TestEffectiveCompletions(t *testing.T) {
 	cases := map[string]struct {
-		isTrainer           bool
+		followsPodCount     bool
 		podsPerReplica      int32
 		templateParallelism *int32
 		templateCompletions *int32
@@ -1265,8 +1292,8 @@ func TestEffectiveCompletions(t *testing.T) {
 			templateCompletions: ptr.To[int32](3),
 			want:                3,
 		},
-		"trainer always follows the count": {
-			isTrainer:           true,
+		"a Job that follows the Pod count ignores template completions": {
+			followsPodCount:     true,
 			podsPerReplica:      2,
 			templateParallelism: ptr.To[int32](2),
 			templateCompletions: ptr.To[int32](8),
@@ -1275,7 +1302,7 @@ func TestEffectiveCompletions(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := EffectiveCompletions(tc.isTrainer, tc.podsPerReplica, tc.templateParallelism, tc.templateCompletions)
+			got := EffectiveCompletions(tc.followsPodCount, tc.podsPerReplica, tc.templateParallelism, tc.templateCompletions)
 			if got != tc.want {
 				t.Errorf("EffectiveCompletions() = %d, want %d", got, tc.want)
 			}
@@ -1305,6 +1332,51 @@ func TestIsTrainerPodSet(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := IsTrainerPodSet(tc.podSet); got != tc.want {
 				t.Errorf("IsTrainerPodSet() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompletionsFollowPodCount(t *testing.T) {
+	inPlaceRestart := jobsetv1alpha2ac.JobSetSpec().
+		WithFailurePolicy(jobsetv1alpha2ac.FailurePolicy().WithRestartStrategy(jobsetv1alpha2.InPlaceRestart))
+	recreate := jobsetv1alpha2ac.JobSetSpec().
+		WithFailurePolicy(jobsetv1alpha2ac.FailurePolicy().WithRestartStrategy(jobsetv1alpha2.Recreate))
+	cases := map[string]struct {
+		objApply any
+		podSet   PodSet
+		want     bool
+	}{
+		"trainer": {
+			objApply: recreate,
+			podSet:   PodSet{Name: constants.Node},
+			want:     true,
+		},
+		"initializer of a JobSet that recreates": {
+			objApply: recreate,
+			podSet:   PodSet{Name: constants.DatasetInitializer},
+			want:     false,
+		},
+		"initializer of a JobSet without a failure policy": {
+			objApply: jobsetv1alpha2ac.JobSetSpec(),
+			podSet:   PodSet{Name: constants.DatasetInitializer},
+			want:     false,
+		},
+		"initializer of a JobSet that restarts in place": {
+			objApply: inPlaceRestart,
+			podSet:   PodSet{Name: constants.DatasetInitializer},
+			want:     true,
+		},
+		"initializer without a JobSet": {
+			podSet: PodSet{Name: constants.DatasetInitializer},
+			want:   false,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			info := &Info{TemplateSpec: TemplateSpec{ObjApply: tc.objApply}}
+			if got := CompletionsFollowPodCount(info, tc.podSet); got != tc.want {
+				t.Errorf("CompletionsFollowPodCount() = %v, want %v", got, tc.want)
 			}
 		})
 	}
