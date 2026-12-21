@@ -31,6 +31,9 @@ type PodSpecPatchApplyConfiguration struct {
 	// schedulerName patches the scheduler for the Pods in the target job templates.
 	// When omitted, the scheduler specified in the runtime template is preserved.
 	SchedulerName *string `json:"schedulerName,omitempty"`
+	// priorityClassName patches the priority class for the Pods in the target job templates.
+	// When omitted, the priority class specified in the runtime template is preserved.
+	PriorityClassName *string `json:"priorityClassName,omitempty"`
 	// serviceAccountName patches the service account for the Pods in the target job templates.
 	ServiceAccountName *string `json:"serviceAccountName,omitempty"`
 	// volumes patches the Pod's volumes.
@@ -75,6 +78,14 @@ func PodSpecPatch() *PodSpecPatchApplyConfiguration {
 // If called multiple times, the SchedulerName field is set to the value of the last call.
 func (b *PodSpecPatchApplyConfiguration) WithSchedulerName(value string) *PodSpecPatchApplyConfiguration {
 	b.SchedulerName = &value
+	return b
+}
+
+// WithPriorityClassName sets the PriorityClassName field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PriorityClassName field is set to the value of the last call.
+func (b *PodSpecPatchApplyConfiguration) WithPriorityClassName(value string) *PodSpecPatchApplyConfiguration {
+	b.PriorityClassName = &value
 	return b
 }
 

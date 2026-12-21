@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -354,6 +355,8 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 							Obj(),
 					).
 					SchedulerName(constants.DatasetInitializer, "default-scheduler").
+					PriorityClassName(constants.DatasetInitializer, "runtime-priority").
+					PriorityClassName(constants.Node, "runtime-node-priority").
 					InitContainer(constants.DatasetInitializer, "override-init-container", "test:runtime",
 						[]corev1.EnvVar{
 							{
@@ -518,6 +521,7 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 													Template: &trainer.PodTemplatePatch{
 														Spec: &trainer.PodSpecPatch{
 															SchedulerName:      "volcano",
+															PriorityClassName:  "high-priority",
 															ServiceAccountName: ptr.To("override-sa"),
 															InitContainers: []trainer.ContainerPatch{
 																{
@@ -625,6 +629,8 @@ func TestTrainingRuntimeNewObjects(t *testing.T) {
 					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "uid").
 					SchedulerName(constants.DatasetInitializer, "default-scheduler").
 					SchedulerName(constants.Node, "volcano").
+					PriorityClassName(constants.DatasetInitializer, "runtime-priority").
+					PriorityClassName(constants.Node, "high-priority").
 					ServiceAccountName(constants.Node, "override-sa").
 					Replicas(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node).
 					Parallelism(1, constants.DatasetInitializer, constants.ModelInitializer).
@@ -2504,6 +2510,58 @@ test-job-node-0-1.test-job slots=8
 					Obj(),
 			},
 		},
+		"succeeded to build Volcano PodGroup with patched priorityClassName": {
+			trainingRuntime: testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").RuntimeSpec(
+				testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+					PodGroupPolicyVolcano(&trainer.VolcanoPodGroupPolicySource{}).
+					PriorityClassName(constants.Node, "runtime-priority").
+					Obj(),
+			).Obj(),
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("uid").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "example.com/priority-manager",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Spec: &trainer.JobSetSpecPatch{
+									ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+										Name: constants.Node,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{
+														PriorityClassName: "high-priority",
+													},
+												},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+				}).
+				Obj(),
+			wantObjs: []runtime.Object{
+				testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "uid").
+					Replicas(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node).
+					Parallelism(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node).
+					Completions(1, constants.DatasetInitializer, constants.ModelInitializer, constants.Node).
+					PriorityClassName(constants.Node, "high-priority").
+					PodAnnotationForJobs(volcanov1beta1.KubeGroupNameAnnotationKey, "test-job",
+						constants.DatasetInitializer, constants.ModelInitializer, constants.Node).
+					Obj(),
+				testingutil.MakeVolcanoPodGroup(metav1.NamespaceDefault, "test-job").
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "uid").
+					MinMember(3).
+					MinResources(&corev1.ResourceList{}).
+					PriorityClassName("high-priority").
+					Obj(),
+			},
+		},
 		// Failed test cases.
 		"missing trainingRuntime resource": {
 			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job-3").
@@ -2851,6 +2909,164 @@ func TestTrainingRuntimeValidateObjects(t *testing.T) {
 			wantErrs: field.ErrorList{
 				field.Forbidden(field.NewPath("spec", "trainer", "resourceClaimsPerNode"), ""),
 			},
+		},
+		"Volcano plugin validates patched priorityClassName when PriorityClass exists": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "example.com/priority-manager",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: constants.Node,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													PriorityClassName: "high-priority",
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			existingRuntime: testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").
+				RuntimeSpec(testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+					PodGroupPolicyVolcano(&trainer.VolcanoPodGroupPolicySource{}).
+					Obj()).
+				Obj(),
+			existingObjects: []client.Object{
+				&schedulingv1.PriorityClass{
+					ObjectMeta: metav1.ObjectMeta{Name: "high-priority"},
+					Value:      1000,
+				},
+			},
+			wantErrs: nil,
+		},
+		"Volcano plugin rejects patched priorityClassName when PriorityClass does not exist": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "example.com/priority-manager",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: constants.Node,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													PriorityClassName: "missing-priority",
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			existingRuntime: testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").
+				RuntimeSpec(testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+					PodGroupPolicyVolcano(&trainer.VolcanoPodGroupPolicySource{}).
+					Obj()).
+				Obj(),
+			wantErrs: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "templateSpec", "priorityClassName"), "missing-priority", ""),
+			},
+		},
+		"WorkloadAwareScheduling rejects TrainJob patching priorityClassName on only one ReplicatedJob of a shared PodGroup": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "example.com/priority-manager",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: constants.Node,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													PriorityClassName: "high-priority",
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			existingRuntime: testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").
+				RuntimeSpec(testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+					Scheduling(&trainer.TrainingRuntimeScheduling{}).
+					Obj()).
+				Obj(),
+			wantErrs: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "runtimePatches"), "high-priority", ""),
+			},
+		},
+		"WorkloadAwareScheduling allows TrainJob patching matching priorityClassName across all ReplicatedJobs of a shared PodGroup": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "example.com/priority-manager",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{
+									{
+										Name: constants.DatasetInitializer,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{PriorityClassName: "high-priority"},
+												},
+											},
+										},
+									},
+									{
+										Name: constants.ModelInitializer,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{PriorityClassName: "high-priority"},
+												},
+											},
+										},
+									},
+									{
+										Name: constants.Node,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{PriorityClassName: "high-priority"},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			existingRuntime: testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").
+				RuntimeSpec(testingutil.MakeTrainingRuntimeSpecWrapper(testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Spec).
+					Scheduling(&trainer.TrainingRuntimeScheduling{}).
+					Obj()).
+				Obj(),
+			wantErrs: nil,
 		},
 		"succeeds on create when the snapshot of a deleted TrainJob still exists": {
 			trainJob:        recreatedTrainJob,

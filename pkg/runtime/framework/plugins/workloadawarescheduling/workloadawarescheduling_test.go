@@ -1258,6 +1258,116 @@ func TestValidate(t *testing.T) {
 				field.Forbidden(podClaimsPathAt(0, 0), ""),
 			},
 		},
+		"TrainJob-level scheduling allows matching priorityClassName across all ReplicatedJobs": {
+			info: runtime.NewInfo(
+				runtime.WithScheduling(&trainer.TrainingRuntimeScheduling{}),
+				runtime.WithTemplateSpecObjApply(jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.DatasetInitializer).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+				)),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+		},
+		"TrainJob-level scheduling rejects mismatched priorityClassName across ReplicatedJobs": {
+			info: runtime.NewInfo(
+				runtime.WithScheduling(&trainer.TrainingRuntimeScheduling{}),
+				runtime.WithTemplateSpecObjApply(jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.DatasetInitializer).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec())))),
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+				)),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "runtimePatches"), "", ""),
+			},
+		},
+		"TrainJob-level scheduling allows update without runtimePatches changes even with mismatched priorities": {
+			info: runtime.NewInfo(
+				runtime.WithScheduling(&trainer.TrainingRuntimeScheduling{}),
+				runtime.WithTemplateSpecObjApply(jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.DatasetInitializer).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec())))),
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+				)),
+			),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(true).Obj(),
+		},
+		"TrainJob-level scheduling rejects update modifying runtimePatches with mismatched priorities": {
+			info: runtime.NewInfo(
+				runtime.WithScheduling(&trainer.TrainingRuntimeScheduling{}),
+				runtime.WithTemplateSpecObjApply(jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.DatasetInitializer).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec())))),
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+				)),
+			),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches([]trainer.RuntimePatch{nodeSelectorPatch}).
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "runtimePatches"), "", ""),
+			},
+		},
+		"per-ReplicatedJob scheduling rejects mismatched priorityClassName within a shared PodGroup": {
+			info: runtime.NewInfo(
+				runtime.WithScheduling(&trainer.TrainingRuntimeScheduling{
+					ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+						{TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer}},
+						{TargetReplicatedJobs: []string{constants.Node}},
+					},
+				}),
+				runtime.WithTemplateSpecObjApply(jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.DatasetInitializer).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("low-priority"))))),
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.ModelInitializer).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+				)),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "runtimePatches"), "", ""),
+			},
+		},
+		"per-ReplicatedJob scheduling allows different priorityClassNames across separate single-target PodGroups": {
+			info: runtime.NewInfo(
+				runtime.WithScheduling(&trainer.TrainingRuntimeScheduling{
+					ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+						{TargetReplicatedJobs: []string{constants.DatasetInitializer}},
+						{TargetReplicatedJobs: []string{constants.Node}},
+					},
+				}),
+				runtime.WithTemplateSpecObjApply(jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.DatasetInitializer).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("low-priority"))))),
+					jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).
+						WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+							WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("high-priority"))))),
+				)),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

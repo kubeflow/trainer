@@ -494,6 +494,15 @@ func (j *JobSetWrapper) SchedulerName(rJobName, schedulerName string) *JobSetWra
 	return j
 }
 
+func (j *JobSetWrapper) PriorityClassName(rJobName, priorityClassName string) *JobSetWrapper {
+	for i, rJob := range j.Spec.ReplicatedJobs {
+		if rJob.Name == rJobName {
+			j.Spec.ReplicatedJobs[i].Template.Spec.Template.Spec.PriorityClassName = priorityClassName
+		}
+	}
+	return j
+}
+
 func (j *JobSetWrapper) ServiceAccountName(rJobName string, serviceAccountName string) *JobSetWrapper {
 	for i, rJob := range j.Spec.ReplicatedJobs {
 		if rJob.Name == rJobName {
@@ -1326,6 +1335,15 @@ func (s *TrainingRuntimeSpecWrapper) SchedulerName(rJobName, schedulerName strin
 	for i, rJob := range s.Template.Spec.ReplicatedJobs {
 		if rJob.Name == rJobName {
 			s.Template.Spec.ReplicatedJobs[i].Template.Spec.Template.Spec.SchedulerName = schedulerName
+		}
+	}
+	return s
+}
+
+func (s *TrainingRuntimeSpecWrapper) PriorityClassName(rJobName, priorityClassName string) *TrainingRuntimeSpecWrapper {
+	for i, rJob := range s.Template.Spec.ReplicatedJobs {
+		if rJob.Name == rJobName {
+			s.Template.Spec.ReplicatedJobs[i].Template.Spec.Template.Spec.PriorityClassName = priorityClassName
 		}
 	}
 	return s

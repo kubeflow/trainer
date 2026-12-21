@@ -79,7 +79,7 @@ func newWorkloadBuilders(info *runtime.Info, trainJob *trainer.TrainJob) []*work
 				}), opts))
 			continue
 		}
-		// The runtime webhook ensures that the targets sharing the PodGroup use the same priorityClassName.
+		// The runtime and TrainJob webhooks ensure that the targets sharing the PodGroup use the same priorityClassName.
 		builders = append(builders, workloadbuilder.NewBuilder(newItem(templateName, entryPath, minCount(podSets, jobSetSpec, entry.TargetReplicatedJobs),
 			priorityClassName(jobSetSpec, entry.TargetReplicatedJobs[0]), workloadbuilder.WorkloadInput{
 				Policy:         compositePolicyInput(entry.SchedulingPolicy),
@@ -137,10 +137,12 @@ func minCount(podSets runtime.PodSets, jobSetSpec *jobsetv1alpha2ac.JobSetSpecAp
 
 // priorityClassName returns the priorityClassName of the ReplicatedJob Pod template.
 func priorityClassName(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, rJobName string) string {
-	if rJob := findReplicatedJob(jobSetSpec, rJobName); rJob != nil {
-		return ptr.Deref(rJob.Template.Spec.Template.Spec.PriorityClassName, "")
+	rJob := findReplicatedJob(jobSetSpec, rJobName)
+	if rJob == nil || rJob.Template == nil || rJob.Template.Spec == nil ||
+		rJob.Template.Spec.Template == nil || rJob.Template.Spec.Template.Spec == nil {
+		return ""
 	}
-	return ""
+	return ptr.Deref(rJob.Template.Spec.Template.Spec.PriorityClassName, "")
 }
 
 // findReplicatedJob finds the ReplicatedJob with the given name in the JobSet spec.
