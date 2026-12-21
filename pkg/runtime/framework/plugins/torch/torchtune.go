@@ -60,6 +60,13 @@ func validateTorchTune(runtimeInfo *runtime.Info, newObj *trainer.TrainJob) (adm
 		resourcesPerNode = ptr.Deref(jobTrainer.ResourcesPerNode, corev1.ResourceRequirements{})
 	}
 	_, config := getRecipeAndConfig(numNodes, numProcPerNode, runtime.GetNumGPUPerNode(&resourcesPerNode), newObj)
+	if singleDeviceConfigUnsupported(model, config) {
+		allErrs = append(allErrs, field.Invalid(
+			numProcPerNodeRefPath,
+			numProcPerNode,
+			fmt.Sprintf("%v is not shipped by TorchTune for %v, which only has distributed configs; request at least two devices", config, model),
+		))
+	}
 	if strings.Contains(config, constants.TorchTuneQLoRAFinetuneDistributedConfigSuffix) {
 		if model == constants.TORCHTUNE_MODEL_QWEN2_5_1_5B {
 			allErrs = append(allErrs, field.Invalid(runtimeRefNamePath, newObj.Spec.RuntimeRef.Name, fmt.Sprintf("QLoRA is not supported for %v model", model)))
@@ -102,6 +109,26 @@ func validateTorchTune(runtimeInfo *runtime.Info, newObj *trainer.TrainJob) (adm
 	}
 
 	return nil, allErrs
+}
+
+// singleDeviceConfigUnsupported reports whether the resolved config is a
+// single-device one that TorchTune does not ship for the model. TorchTune's
+// llama3_3 recipes are 70B_full, 70B_full_multinode, 70B_lora and 70B_qlora,
+// all of them distributed, so a single-device run fails on a missing config.
+func singleDeviceConfigUnsupported(model, config string) bool {
+	if model != constants.TORCHTUNE_MODEL_LLAMA3_3_70B {
+		return false
+	}
+	for _, suffix := range []string{
+		constants.TorchTuneFullFinetuneSingleDeviceConfigSuffix,
+		constants.TorchTuneLoRAFinetuneSingleDeviceConfigSuffix,
+		constants.TorchTuneQLoRAFinetuneSingleDeviceConfigSuffix,
+	} {
+		if strings.HasSuffix(config, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // getRecipeAndConfig returns the recipe and config file name based on the number of nodes,
