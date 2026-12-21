@@ -63,7 +63,7 @@ spec:
             persistentVolumeClaim:
               claimName: ml-team-training-pvc
         containers:
-          - name: trainer
+          - name: node
             volumeMounts:
               - name: training-data
                 mountPath: /workspace/data
@@ -92,7 +92,7 @@ spec:
                             persistentVolumeClaim:
                               claimName: ml-team-training-pvc
                         containers:
-                          - name: trainer
+                          - name: node
                             volumeMounts:
                               - name: training-data
                                 mountPath: /workspace/data
@@ -129,14 +129,20 @@ runtimePatches:
                       nodeSelector:
                         accelerator: nvidia-tesla-v100
                       containers:
-                        - name: trainer          # matches container name in the Runtime
+                        - name: node             # matches container name in the Runtime
                           volumeMounts:
                             - name: workspace
                               mountPath: /workspace
+                          resources:
+                            claims:              # DRA, requires the TrainJobDynamicResourceAllocation gate
+                              - name: gpu
                       volumes:
                         - name: workspace
                           persistentVolumeClaim:
                             claimName: user-pvc
+                      resourceClaims:
+                        - name: gpu
+                          resourceClaimTemplateName: gpu-claim-template
 ```
 
 ## Ownership Model
@@ -164,6 +170,38 @@ Some fields in `runtimePatches` can be modified when the TrainJob is **suspended
 runtime modifications that could cause inconsistency between running Pods and the declared spec.
 
 ## Common Use Cases
+
+### Custom Scheduler
+
+Override `schedulerName` for the training Pods without creating a separate runtime:
+
+```yaml
+spec:
+  runtimePatches:
+    - manager: example.com/training-platform
+      trainingRuntimeSpec:
+        template:
+          spec:
+            replicatedJobs:
+              - name: node
+                template:
+                  spec:
+                    template:
+                      spec:
+                        schedulerName: volcano
+```
+
+The scheduler name must be a non-empty DNS subdomain of at most 253 characters.
+If omitted, the runtime's scheduler configuration is preserved. Only the named
+ReplicatedJob is patched; initializer and other jobs keep their existing configuration.
+The selected scheduler must be installed and configured in the cluster.
+
+Changing `schedulerName` selects the scheduler; it does not enable gang scheduling
+or configure a queue. Configure the scheduler's grouping and queue integration separately;
+for example, see the [Volcano guide](job-scheduling/volcano).
+If the runtime sets `podGroupPolicy`, the patched scheduler must match it; otherwise the
+PodGroup is ignored and gang scheduling is lost.
+`schedulerName` is immutable once set.
 
 ### Custom Service Account and Node Selection
 
@@ -208,7 +246,7 @@ runtimePatches:
                           persistentVolumeClaim:
                             claimName: ml-team-training-pvc
                       containers:
-                        - name: trainer
+                        - name: node
                           volumeMounts:
                             - name: training-data
                               mountPath: /workspace/data
@@ -256,6 +294,42 @@ way to pass environment variables.
 
 ### Trainer Container Fields
 
-You cannot override `command`, `args`, `image`, or `resources` for the `trainer` container in the
+You cannot override `command`, `args`, or `image` for the `node` container in the
 `node` replicatedJob using `RuntimePatches`. Use the `Trainer` API fields in the TrainJob spec for
 those.
+
+Container `resources` can be patched, but for the `node` container `spec.trainer.resourcesPerNode`
+is merged on top of the patched requests and limits, and `spec.trainer.resourceClaimsPerNode` is
+merged on top of the patched claims. See the
+[Dynamic Resource Allocation guide](dynamic-resource-allocation) for details.
+
+### Pod-Level Resource Claims
+
+You can add DRA `resourceClaims` to the Pod spec and reference them from any container's
+`resources.claims`. This requires the `TrainJobDynamicResourceAllocation` feature gate. Pod-level
+`resourceClaims` merge with the runtime's entries by `name`, while a patched container
+`resources.claims` list replaces the runtime's list for that container. Every referenced claim
+must exist in the Pod's `resourceClaims`, otherwise the TrainJob is rejected. Like `volumes`,
+`resourceClaims` is immutable after creation.
+
+```yaml
+runtimePatches:
+  - manager: trainer.kubeflow.org/kubeflow-sdk
+    trainingRuntimeSpec:
+      template:
+        spec:
+          replicatedJobs:
+            - name: node
+              template:
+                spec:
+                  template:
+                    spec:
+                      resourceClaims:
+                        - name: gpu
+                          resourceClaimTemplateName: gpu-claim-template
+                      containers:
+                        - name: node
+                          resources:
+                            claims:
+                              - name: gpu
+```

@@ -1,6 +1,6 @@
 # kubeflow-trainer
 
-![Version: 2.2.1](https://img.shields.io/badge/Version-2.2.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square)
+![Version: 2.4.0](https://img.shields.io/badge/Version-2.4.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square)
 
 A Helm chart for deploying Kubeflow Trainer on Kubernetes.
 
@@ -44,6 +44,10 @@ helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
 > If you manage the CRDs out-of-band (previously via Helm's `--skip-crds` flag), set `--set crds.enabled=false` to skip
 > installing them with the chart.
 
+> [!NOTE]
+> Setting `dataCache.enabled=true` also installs LeaderWorkerSet as a chart dependency.
+> If LeaderWorkerSet is already installed in the cluster, add `--set dataCache.lws.install=false`.
+
 ### Install with ClusterTrainingRuntimes
 
 You can enable the default ClusterTrainingRuntimes together with the control plane in a single
@@ -80,6 +84,19 @@ helm uninstall [RELEASE_NAME]
 ```
 
 This removes all the Kubernetes resources associated with the chart and deletes the release, except for the `crds`, those will have to be removed manually.
+The CRDs are kept through the `helm.sh/resource-policy: keep` annotation (`crds.keep`, enabled by default), because deleting
+them would also delete every TrainJob and runtime in the cluster. To remove them with the release instead, set `crds.keep=false`
+on the release (for example with `helm upgrade --reuse-values --set crds.keep=false`) before uninstalling.
+
+Reinstalling the chart with the same release name and namespace adopts the kept CRDs, so they do not have to be removed first.
+Installing it under a different release name or namespace fails Helm's ownership check on the kept CRDs; either pass
+`--take-ownership` to `helm install` (Helm 3.17+), or point the CRDs at the new release before installing:
+
+```shell
+kubectl annotate crd trainjobs.trainer.kubeflow.org trainingruntimes.trainer.kubeflow.org \
+  clustertrainingruntimes.trainer.kubeflow.org optimizationjobs.trainer.kubeflow.org \
+  meta.helm.sh/release-name=[RELEASE_NAME] meta.helm.sh/release-namespace=[NAMESPACE] --overwrite
+```
 
 See [helm uninstall](https://helm.sh/docs/helm/helm_uninstall) for command documentation.
 
@@ -93,6 +110,70 @@ manager:
     traffic.sidecar.istio.io/excludeInboundPorts: "9443"
 ```
 
+### High availability
+
+Running more than one manager replica keeps `TrainJob`/`TrainingRuntime` admission available
+through routine disruptions such as node drains, autoscaler scale-down, or preemption. Since
+the webhooks default to `failurePolicy: Fail`, any moment with no Ready manager pod rejects all
+TrainJob and TrainingRuntime creates and updates, so the following settings matter once you run
+more than one replica:
+
+- `manager.affinity` is empty by default. To spread replicas across nodes, set a soft
+  (preferred) pod anti-affinity. It is a scheduling preference only, so it never blocks a pod
+  from being scheduled, including on a single-node cluster:
+
+```yaml
+  manager:
+    replicas: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: kubeflow-trainer
+                  app.kubernetes.io/instance: <release-name>
+                  app.kubernetes.io/component: manager
+```
+
+  Replace `<release-name>` with your Helm release name, so the rule only matches this
+  release's manager pods.
+
+- `manager.topologySpreadConstraints` is empty by default. Use it for stricter control over how
+  replicas spread across nodes or zones, for example:
+
+  ```yaml
+  manager:
+    replicas: 2
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: kubeflow-trainer
+            app.kubernetes.io/instance: <release-name>
+            app.kubernetes.io/component: manager
+  ```
+
+- `manager.podDisruptionBudget` is disabled by default. Use it with `manager.replicas` of 2 or
+  more, since a PodDisruptionBudget on a single replica blocks voluntary node drains:
+
+  ```yaml
+  manager:
+    replicas: 2
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+  ```
+
+- `manager.priorityClassName` is empty by default. Set it to an existing `PriorityClass` to
+  protect the manager from preemption, for example on clusters where it would otherwise run
+  at default priority alongside higher-priority GPU training workloads. The chart does not
+  create the `PriorityClass` itself.
+
 ## Values
 
 | Key | Type | Default | Description |
@@ -100,6 +181,7 @@ manager:
 | nameOverride | string | `""` | String to partially override release name. |
 | fullnameOverride | string | `""` | String to fully override release name. |
 | crds.enabled | bool | `true` | Whether to install the Trainer CRDs (TrainJob, TrainingRuntime, ClusterTrainingRuntime) with the chart. Set to `false` if you manage the CRDs outside of the chart (for example, applying them separately). This replaces Helm's built-in `--skip-crds` flag, which no longer applies now that the CRDs are chart templates. |
+| crds.keep | bool | `true` | Keep the CRDs on `helm uninstall` via the `helm.sh/resource-policy: keep` annotation. Deleting a CRD deletes every TrainJob, TrainingRuntime, ClusterTrainingRuntime and OptimizationJob in the cluster, so this is on by default; set to `false` to remove the CRDs with the release. |
 | jobset.install | bool | `true` | Whether to install jobset as a dependency managed by trainer. This must be set to `false` if jobset controller/webhook has already been installed into the cluster. |
 | jobset.fullnameOverride | string | `"jobset"` | String to fully override jobset release name. |
 | commonLabels | object | `{}` | Common labels to add to the resources. |
@@ -114,22 +196,34 @@ manager:
 | manager.labels | object | `{}` | Extra labels for manager resources (including the Deployment and pods). |
 | manager.volumes | list | `[]` | Volumes for manager pods. |
 | manager.nodeSelector | object | `{}` | Node selector for manager pods. |
-| manager.affinity | object | `{}` | Affinity for manager pods. |
+| manager.affinity | object | `{}` | Affinity for manager pods. See the chart README for a recommended anti-affinity when running multiple replicas. |
+| manager.topologySpreadConstraints | list | `[]` | Topology spread constraints for manager pods. Empty by default (no behavior change). See the chart README for an example. |
 | manager.tolerations | list | `[]` | List of node taints to tolerate for manager pods. |
+| manager.priorityClassName | string | `""` | Priority class name for manager pods. Empty by default: no PriorityClass is created by this chart, so the named class must already exist in the cluster. |
 | manager.env | list | `[]` | Environment variables for manager containers. |
 | manager.envFrom | list | `[]` | Environment variable sources for manager containers. |
 | manager.volumeMounts | list | `[]` | Volume mounts for manager containers. |
 | manager.resources | object | `{}` | Pod resource requests and limits for manager containers. |
 | manager.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Security context for manager containers. |
-| manager.config | object | `{"certManagement":{"enable":true,"webhookSecretName":"","webhookServiceName":""},"clientConnection":{"burst":100,"qps":50},"controller":{"groupKindConcurrency":{"clusterTrainingRuntime":1,"trainJob":5,"trainingRuntime":1}},"featureGates":{},"health":{"healthProbeBindAddress":":8081","livenessEndpointName":"healthz","readinessEndpointName":"readyz"},"leaderElection":{"leaderElect":true,"leaseDuration":"15s","renewDeadline":"10s","resourceName":"trainer.kubeflow.org","resourceNamespace":"","retryPeriod":"2s"},"metrics":{"bindAddress":":8443","secureServing":true},"statusServer":{"burst":10,"port":10443,"qps":5},"webhook":{"host":"","port":9443}}` | Controller manager configuration. This configuration is used to generate the ConfigMap for the controller manager. |
+| manager.config | object | `{"certManagement":{"enable":true,"secretName":"","serviceName":""},"clientConnection":{"burst":100,"qps":50},"controller":{"groupKindConcurrency":{"clusterTrainingRuntime":1,"trainJob":5,"trainingRuntime":1}},"featureGates":{},"health":{"healthProbeBindAddress":":8081","livenessEndpointName":"healthz","readinessEndpointName":"readyz"},"leaderElection":{"leaderElect":true,"leaseDuration":"15s","renewDeadline":"10s","resourceName":"trainer.kubeflow.org","resourceNamespace":"","retryPeriod":"2s"},"metrics":{"auth":{"enabled":false},"bindAddress":":8443","secureServing":true},"statusServer":{"burst":10,"port":10443,"qps":5},"webhook":{"host":"","port":9443}}` | Controller manager configuration. This configuration is used to generate the ConfigMap for the controller manager. |
+| manager.config.metrics.auth.enabled | bool | `false` | Whether to require Kubernetes RBAC authentication for /metrics. |
+| manager.config.certManagement.enable | bool | `true` | Enable automatic TLS certificate management. |
+| manager.config.certManagement.serviceName | string | `""` | Service name for TLS certificate DNS SAN. Defaults to controller manager service name if empty. |
+| manager.config.certManagement.secretName | string | `""` | Secret name for storing TLS certificates. Defaults to "kubeflow-trainer-webhook-cert" if empty. |
 | manager.config.clientConnection.qps | int | `50` | QPS rate limit for the manager's Kubernetes API client. Accepts fractional values (e.g. 0.5). |
 | manager.config.clientConnection.burst | int | `100` | Burst rate limit for the manager's Kubernetes API client |
 | manager.config.statusServer.port | int | `10443` | Port that the TrainJob status server serves on. |
-| manager.config.statusServer.qps | int | `5` | QPS rate limit for the TrainJob Status Server api client |
-| manager.config.statusServer.burst | int | `10` | Burst rate limit for the TrainJob Status Server api client |
+| manager.config.statusServer.qps | int | `5` | QPS rate limit for the TrainJob status server API client, used for both token reviews and status updates |
+| manager.config.statusServer.burst | int | `10` | Burst rate limit for the TrainJob status server API client, used for both token reviews and status updates |
+| manager.podDisruptionBudget | object | `{"enabled":false,"minAvailable":1}` | PodDisruptionBudget for manager pods. Disabled by default (no behavior change). Use it with `manager.replicas` of 2 or more, since a PDB on a single replica blocks node drains. |
+| manager.podDisruptionBudget.enabled | bool | `false` | Whether to create a PodDisruptionBudget for manager pods. |
+| manager.podDisruptionBudget.minAvailable | int | `1` | Minimum number of manager pods that must remain available during a voluntary disruption. |
+| prometheus.enabled | bool | `false` | Whether to create a Prometheus Operator ServiceMonitor. |
+| prometheus.labels | object | `{}` | Additional labels for selecting this ServiceMonitor from Prometheus. |
+| prometheus.authorization | object | `{"credentials":{"key":"token","name":""}}` | Secret-based authorization for authenticated metrics scraping. Required when metrics authentication is enabled. The Secret must be available in the ServiceMonitor namespace and readable by Prometheus. |
+| prometheus.tlsConfig | object | `{"ca":{"secret":{"key":"ca.crt","name":""}},"serverName":""}` | TLS settings for the ServiceMonitor. Empty values use the Trainer defaults. |
 | webhook.failurePolicy | string | `"Fail"` | Specifies how unrecognized errors are handled. Available options are `Ignore` or `Fail`. |
 | dataCache.enabled | bool | `false` | Enable/disable data cache support (LWS dependency, ClusterRole). Set to `true` to install data cache components. |
-| dataCache.lws.install | bool | `true` | Whether to install LeaderWorkerSet as a dependency. Set to `false` if LeaderWorkerSet is already installed in the cluster. |
 | dataCache.lws.fullnameOverride | string | `"lws"` | String to fully override LeaderWorkerSet release name. |
 | dataCache.cacheImage.registry | string | `"ghcr.io"` | Data cache image registry |
 | dataCache.cacheImage.repository | string | `"kubeflow/trainer/data-cache"` | Data cache image repository |

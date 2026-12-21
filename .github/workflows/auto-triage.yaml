@@ -1,0 +1,85 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Posts a triage comment when CodeRabbit auto-applies a priority label to an
+# issue. priority/important-soon gets no comment: it is a maintainer-facing
+# signal (patch-release candidate) and needs no action from the author.
+name: Issue auto-triage
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  issues: write
+
+jobs:
+  comment:
+    # Hard-coded list of labels that trigger a comment, and only when the
+    # label was applied by CodeRabbit (not by a human maintainer).
+    if: >-
+      github.event.sender.login == 'coderabbitai[bot]' &&
+      contains(fromJSON('["priority/awaiting-more-evidence", "priority/backlog"]'), github.event.label.name)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post triage comment
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const label = context.payload.label.name;
+
+            const messages = {
+              "priority/awaiting-more-evidence": `CodeRabbit has marked this issue as needing more evidence before it can be triaged.
+
+            To help the maintainers assess it, please make sure the description includes what is relevant for your report:
+
+            - **Bugs**: steps to reproduce, ideally a YAML manifest (for example the TrainJob spec), and logs showing the failure and its impact on users.
+            - **Performance**: benchmarks or profiling showing the actual impact.
+            - **Features**: the user benefit the change would deliver.
+
+            A maintainer will re-triage the issue once more detail is added. If it is not added, the issue may eventually be closed. Please don't message maintainers directly (for example on Slack) to speed this up -- follow our [guidelines for requesting reviews](https://www.kubeflow.org/docs/about/contributing/#requesting-pull-request-reviews).`,
+
+              "priority/backlog": `Thanks for raising this issue. CodeRabbit has provisionally given it a default priority, and it is in our backlog for triage alongside other issues.
+
+            Two things to be aware of:
+
+            - **Bandwidth is limited.** Review of this issue, or of any PR fixing it, may take some time. If this issue is affecting you, please comment describing how -- reports from multiple users help us prioritise. You can also add it to the [agenda](https://bit.ly/kf-trainer-meeting) of one of our community calls and discuss it with the maintainers. Please don't message maintainers directly (for example on Slack) to ask for reviews -- follow our [guidelines for requesting reviews](https://www.kubeflow.org/docs/about/contributing/#requesting-pull-request-reviews) instead.
+            - **We have not yet agreed to fix this.** A maintainer still needs to review the issue, agree it is worth fixing, and decide the best approach. It is fine to open a PR if that is the easiest way to propose a solution, but be aware it may need significant rework if the maintainers prefer a different approach, or it may be closed if we decide not to accept the issue.`,
+            };
+
+            // Hidden marker prefixes the posted comment; the dedup check
+            // matches on the marker alone so message edits never break it.
+            const marker = `<!-- auto-triage: ${label} -->`;
+            const body = marker + "\n" + messages[label];
+
+            // Skip if this workflow already posted for this label (e.g.
+            // CodeRabbit re-applies the label after an edit). Match on the
+            // marker AND the author, so a contributor comment containing the
+            // marker cannot suppress the triage message.
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            if (comments.some((c) => c.user.login === "github-actions[bot]" && c.body && c.body.includes(marker))) {
+              core.info(`Triage comment for ${label} already posted on issue ${context.issue.number}`);
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

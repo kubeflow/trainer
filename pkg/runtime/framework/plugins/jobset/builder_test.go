@@ -121,7 +121,7 @@ func TestBuilderInitializer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To("initializer-job"),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](3),
 						},
 					},
 				},
@@ -179,7 +179,7 @@ func TestBuilderInitializer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To("initializer-job"),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](2),
 						},
 					},
 				},
@@ -272,7 +272,7 @@ func TestBuilderInitializer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To("initializer-job"),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](3),
 						},
 					},
 				},
@@ -318,13 +318,13 @@ func TestBuilderInitializer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To("initializer-job"),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](2),
 						},
 					},
 				},
 			},
 		},
-		"dataset initializer ancestor with nil Initializer spec sets replicas to 1": {
+		"dataset initializer ancestor with nil Initializer spec preserves replicas from template": {
 			jobSet: makeJobSet(constants.DatasetInitializer, constants.DatasetInitializer, 3, "initializer-job"),
 			trainJob: &trainer.TrainJob{
 				Spec: trainer.TrainJobSpec{
@@ -354,7 +354,7 @@ func TestBuilderInitializer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To("initializer-job"),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](3),
 						},
 					},
 				},
@@ -434,7 +434,7 @@ func TestBuilderTrainer(t *testing.T) {
 		info       *runtime.Info
 		wantJobSet *jobsetv1alpha2ac.JobSetApplyConfiguration
 	}{
-		"trainer ancestor with image command and args": {
+		"trainer ancestor with command and args, leaving the image to the MLPolicy plugins": {
 			jobSet: makeJobSet(constants.AncestorTrainer, constants.Node, 4, constants.Node),
 			trainJob: &trainer.TrainJob{
 				Spec: trainer.TrainJobSpec{
@@ -457,7 +457,6 @@ func TestBuilderTrainer(t *testing.T) {
 											Containers: []corev1ac.ContainerApplyConfiguration{
 												{
 													Name:    ptr.To(constants.Node),
-													Image:   ptr.To("docker.io/my-org/train:latest"),
 													Command: []string{"torchrun", "--nproc_per_node=4"},
 													Args:    []string{"train.py", "--epochs=10"},
 												},
@@ -472,7 +471,7 @@ func TestBuilderTrainer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To(constants.Node),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](4),
 						},
 					},
 				},
@@ -559,13 +558,13 @@ func TestBuilderTrainer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To(constants.Node),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](4),
 						},
 					},
 				},
 			},
 		},
-		"trainer ancestor with resourcesPerNode": {
+		"trainer ancestor with resourcesPerNode leaves merge to trainingruntime": {
 			jobSet: makeJobSet(constants.AncestorTrainer, constants.Node, 2, constants.Node),
 			trainJob: &trainer.TrainJob{
 				Spec: trainer.TrainJobSpec{
@@ -583,47 +582,10 @@ func TestBuilderTrainer(t *testing.T) {
 					},
 				},
 			},
-			info: &runtime.Info{},
-			wantJobSet: &jobsetv1alpha2ac.JobSetApplyConfiguration{
-				Spec: &jobsetv1alpha2ac.JobSetSpecApplyConfiguration{
-					ReplicatedJobs: []jobsetv1alpha2ac.ReplicatedJobApplyConfiguration{
-						{
-							Template: &batchv1ac.JobTemplateSpecApplyConfiguration{
-								Spec: &batchv1ac.JobSpecApplyConfiguration{
-									Template: &corev1ac.PodTemplateSpecApplyConfiguration{
-										Spec: &corev1ac.PodSpecApplyConfiguration{
-											Containers: []corev1ac.ContainerApplyConfiguration{
-												{
-													Name: ptr.To(constants.Node),
-													Resources: &corev1ac.ResourceRequirementsApplyConfiguration{
-														Limits: &corev1.ResourceList{
-															"nvidia.com/gpu":      resource.MustParse("2"),
-															corev1.ResourceMemory: resource.MustParse("16Gi"),
-														},
-														Requests: &corev1.ResourceList{
-															corev1.ResourceCPU:    resource.MustParse("4"),
-															corev1.ResourceMemory: resource.MustParse("8Gi"),
-														},
-													},
-												},
-											},
-										},
-									},
-								},
-								ObjectMetaApplyConfiguration: &metav1ac.ObjectMetaApplyConfiguration{
-									Labels: map[string]string{
-										constants.LabelTrainJobAncestor: constants.AncestorTrainer,
-									},
-								},
-							},
-							Name:     ptr.To(constants.Node),
-							Replicas: ptr.To[int32](1),
-						},
-					},
-				},
-			},
+			info:       &runtime.Info{},
+			wantJobSet: makeJobSet(constants.AncestorTrainer, constants.Node, 2, constants.Node),
 		},
-		"trainer ancestor with nil Trainer spec sets replicas to 1": {
+		"trainer ancestor with nil Trainer spec preserves replicas from template": {
 			jobSet: makeJobSet(constants.AncestorTrainer, constants.Node, 5, constants.Node),
 			trainJob: &trainer.TrainJob{
 				Spec: trainer.TrainJobSpec{
@@ -654,7 +616,7 @@ func TestBuilderTrainer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To(constants.Node),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](5),
 						},
 					},
 				},
@@ -730,7 +692,6 @@ func TestBuilderTrainer(t *testing.T) {
 											Containers: []corev1ac.ContainerApplyConfiguration{
 												{
 													Name:    ptr.To(constants.Node),
-													Image:   ptr.To("registry.example/train:combined"),
 													Command: []string{"mpirun"},
 													Env: []corev1ac.EnvVarApplyConfiguration{
 														{
@@ -746,11 +707,6 @@ func TestBuilderTrainer(t *testing.T) {
 															Value: ptr.To("present-once"),
 														},
 													},
-													Resources: &corev1ac.ResourceRequirementsApplyConfiguration{
-														Limits: &corev1.ResourceList{
-															corev1.ResourceMemory: resource.MustParse("48Gi"),
-														},
-													},
 												},
 											},
 										},
@@ -763,7 +719,7 @@ func TestBuilderTrainer(t *testing.T) {
 								},
 							},
 							Name:     ptr.To(constants.Node),
-							Replicas: ptr.To[int32](1),
+							Replicas: ptr.To[int32](3),
 						},
 					},
 				},
@@ -836,14 +792,7 @@ func TestBuilderTrainer(t *testing.T) {
 									Template: &corev1ac.PodTemplateSpecApplyConfiguration{
 										Spec: &corev1ac.PodSpecApplyConfiguration{
 											Containers: []corev1ac.ContainerApplyConfiguration{
-												{
-													Name: ptr.To(constants.Node),
-													Resources: &corev1ac.ResourceRequirementsApplyConfiguration{
-														Limits: &corev1.ResourceList{
-															corev1.ResourceMemory: resource.MustParse("32Gi"),
-														},
-													},
-												},
+												*corev1ac.Container().WithName(constants.Node),
 											},
 										},
 									},

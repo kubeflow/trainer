@@ -1,10 +1,10 @@
 # Operator Guides
 
-*Documentation for platform administrators deploying and managing Kubeflow Trainer in production.*
+_Documentation for platform administrators deploying and managing Kubeflow Trainer in production._
 
 This section contains guides for installing, configuring, and operating Kubeflow Trainer in Kubernetes clusters.
 
-----
+---
 
 ## Installation & Migration
 
@@ -23,6 +23,13 @@ Install Kubeflow Trainer using kubectl or Helm
 :link-type: doc
 
 Migrate from Kubeflow Training Operator v1 to Trainer v2
+::::
+
+::::{grid-item-card} Migration from Katib
+:link: katib-migration
+:link-type: doc
+
+Migrate Katib Experiments to OptimizationJob
 ::::
 
 :::::
@@ -60,6 +67,20 @@ Customize job templates for different frameworks
 Customize training runtime configuration with RuntimePatches
 ::::
 
+::::{grid-item-card} Dynamic Resource Allocation (DRA)
+:link: dynamic-resource-allocation
+:link-type: doc
+
+Use Kubernetes DRA to allocate hardware resources for TrainJobs
+::::
+
+::::{grid-item-card} Workload-Aware Scheduling
+:link: workload-aware-scheduling
+:link-type: doc
+
+Workload-Aware Scheduling for TrainJobs with the Kubernetes Workload and PodGroup APIs
+::::
+
 :::::
 
 ## Advanced Configuration
@@ -78,12 +99,12 @@ Understand the plugin-based extension architecture
 :link: job-scheduling/index
 :link-type: doc
 
-Integrate with Volcano, Kueue, Coscheduling, and KAI Scheduler
+Integrate with Kueue, Slurm Bridge, KAI Scheduler, Coscheduling, and Volcano
 ::::
 
 :::::
 
-----
+---
 
 ```{toctree}
 :hidden:
@@ -91,10 +112,13 @@ Integrate with Volcano, Kueue, Coscheduling, and KAI Scheduler
 
 installation
 migration
+katib-migration
 runtime
 ml-policy
 job-template
 runtime-patches
+dynamic-resource-allocation
+workload-aware-scheduling
 extension-framework
 job-scheduling/index
 ```

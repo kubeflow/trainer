@@ -2,12 +2,15 @@
 
 How to schedule a job with gang-scheduling
 
-:::{admonition} Old Version
-:class: warning
-This page is about **Kubeflow Training Operator V1**, for the latest information check
-[the Kubeflow Trainer V2 documentation](../../overview/index.md).
+:::{admonition} End of Life
+:class: danger
+**Kubeflow Training Operator V1 will reach end of life on June 4 2027** and will receive no
+further releases, bug fixes, security patches, or support from the maintainers after
+that date.
 
-Follow [this guide for migrating to Kubeflow Trainer V2](../../operator-guides/migration.md).
+These guides cover the legacy V1 APIs and will be removed after End of Life. Follow [the migration guide](../../operator-guides/migration.md) to move your
+workloads to the `TrainJob` API, or see [the Kubeflow Trainer documentation](../../overview/index.md) for
+the latest information.
 :::
 
 This guide describes how to use [Kueue](https://kueue.sigs.k8s.io/), [Volcano Scheduler](https://github.com/volcano-sh/volcano), [KAI Scheduler](https://github.com/NVIDIA/KAI-Scheduler) and [Scheduler Plugins with coscheduling](https://github.com/kubernetes-sigs/scheduler-plugins/blob/2502825c671063af5b2aa78a1d34b24917f2def4/pkg/coscheduling/README.md) to support gang-scheduling in Kubeflow, to allow jobs to run multiple pods at the same time.

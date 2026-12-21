@@ -34,37 +34,37 @@ tests:
           pattern: "kind: Configuration"
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "healthProbeBindAddress: :8081"
+          pattern: 'healthProbeBindAddress: ":8081"'
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "bindAddress: :8443"
+          pattern: 'bindAddress: ":8443"'
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "port: 9443"
 
-  - it: should use custom webhook service and secret names from config
+  - it: should use custom service and secret names from config
     set:
       manager:
         config:
           certManagement:
-            webhookServiceName: "custom-webhook-service"
-            webhookSecretName: "custom-webhook-secret"
+            serviceName: "custom-webhook-service"
+            secretName: "custom-webhook-secret"
     asserts:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "webhookServiceName: custom-webhook-service"
+          pattern: "serviceName: custom-webhook-service"
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "webhookSecretName: custom-webhook-secret"
+          pattern: "secretName: custom-webhook-secret"
 
-  - it: should auto-generate webhook service and secret names when not provided
+  - it: should auto-generate service and secret names when not provided
     asserts:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "webhookServiceName: kubeflow-trainer-controller-manager"
+          pattern: "serviceName: kubeflow-trainer-controller-manager"
       - matchRegex:
           path: data["controller_manager_config.yaml"]
-          pattern: "webhookSecretName: kubeflow-trainer-webhook-cert"
+          pattern: "secretName: kubeflow-trainer-webhook-cert"
 
   - it: should enable leader election by default
     asserts:
@@ -107,6 +107,35 @@ tests:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "burst: 100"
+
+  - it: should configure metrics authentication
+    set:
+      manager.config.metrics.auth.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: |
+            (?s)metrics:\s+bindAddress: ":8443"\s+secureServing: true\s+auth:\s+enabled: true
+
+  - it: should render bind addresses as strings
+    set:
+      manager.config.health.healthProbeBindAddress: "0"
+      manager.config.metrics.bindAddress: "0"
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: 'healthProbeBindAddress: "0"'
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: 'bindAddress: "0"'
+
+  - it: should fail when authentication is enabled without secure serving
+    set:
+      manager.config.metrics.auth.enabled: true
+      manager.config.metrics.secureServing: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "manager.config.metrics.auth.enabled requires manager.config.metrics.secureServing to be true"
 
   - it: should render custom clientConnection qps and burst
     set:

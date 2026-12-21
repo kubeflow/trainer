@@ -18,8 +18,10 @@ package config
 
 import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/util/tlsconfig"
 )
 
 // validate validates the configuration.
@@ -62,6 +64,17 @@ func validate(cfg *configapi.Configuration) field.ErrorList {
 			allErrs = append(allErrs, field.Invalid(field.NewPath("statusServer", "burst"), *cfg.StatusServer.Burst, "must be greater than or equal to 0"))
 		}
 	}
+
+	// Metrics authentication sends bearer tokens to the metrics endpoint, so it
+	// must not be served over plain HTTP. The Helm chart enforces the same rule.
+	if cfg.Metrics.Auth != nil && ptr.Deref(cfg.Metrics.Auth.Enabled, false) && !ptr.Deref(cfg.Metrics.SecureServing, true) {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("metrics", "auth", "enabled"), true, "requires metrics.secureServing to be true"))
+	}
+
+	// Validate TLS options: versions, cipher suites, and curve preferences
+	// must be recognized by this build, otherwise controller startup fails
+	// instead of silently ignoring the unrecognized values.
+	allErrs = append(allErrs, tlsconfig.Validate(cfg.TLS, field.NewPath("tls"))...)
 
 	return allErrs
 }
