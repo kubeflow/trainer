@@ -580,6 +580,7 @@ job_name = client.optimize(
     algorithm=RandomSearch(random_state=42),
 )
 
+# Polls the OptimizationJob conditions itself, so no separate status read is needed first.
 client.wait_for_job_status(job_name, job_type=JobType.OPTIMIZATION)
 best = client.get_optimization_results(job_name)  # Result(parameters={...}, metrics=[...])
 ```
@@ -623,12 +624,13 @@ condition is in progress, and per-trial state (including `Running`) is available
 [kubeflow/trainer#3743](https://github.com/kubeflow/trainer/issues/3743).
 `wait_for_job_status(job_type=JobType.OPTIMIZATION)` therefore fails fast: it raises on the
 first poll that observes `Failed`, with the condition reason in the message, exactly as it
-does for a `Failed` TrainJob. It does not cancel trials that are still running; callers that
-want them stopped call `delete_job(name, job_type=JobType.OPTIMIZATION)`, which cascades to
-the owned `TrainJob`s.
+does for a `Failed` TrainJob. Once the job is terminal, the controller deletes the trial
+`TrainJob`s that are still running (`cleanupActiveTrials`), so callers do not need to stop
+them. `delete_job(name, job_type=JobType.OPTIMIZATION)` removes the OptimizationJob itself,
+which cascades to the owned `TrainJob`s.
 
 **Backend scope.** `optimize()` and the methods above are implemented for the Kubernetes
-backend only. `optimize()` on `LocalProcessBackendConfig` or `ContainerBackendConfig` raises
+backend only (`KubernetesBackendConfig`, the default). `optimize()` on `LocalProcessBackendConfig` or `ContainerBackendConfig` raises
 `NotImplementedError`. Local execution of optimization jobs needs a client-side search loop
 and suggestion provider that do not exist today and is out of scope for this KEP (previously
 tracked in [kubeflow/sdk#153](https://github.com/kubeflow/sdk/issues/153), closed as not
@@ -741,6 +743,12 @@ entirely and lets the Katib dependency drop out with the backend in the final mi
 (9.6). The same pattern applies to algorithms: `RandomSearch`/`GridSearch` dataclasses stay
 backend-neutral, and the Katib `_to_katib_spec()` conversion moves behind the Katib backend.
 
+Only the algorithms the controller supports are exposed. The advanced algorithms deferred in
+Section 4 (custom algorithms, TPE, Gaussian Process, ASHA, Hyperband) get SDK types when the
+CRD adds them. `GridSearch()` maps to `searchAlgorithm.grid {}`, but the controller
+currently marks every non-random job `Failed` with `UnsupportedSearchAlgorithm`, so the SDK
+rejects `GridSearch()` with a `ValueError` until controller support lands.
+
 The trainer-native mapping — numeric bounds serialized as strings to satisfy the CRD
 `Double` pattern:
 
@@ -757,8 +765,9 @@ The trainer-native mapping — numeric bounds serialized as strings to satisfy t
 
 
 Constraints surfaced client-side as `ValueError` before submission, matching CRD validation:
-exactly one objective (multi-objective is a Phase 2/3 CRD goal), and
-`TrialConfig.max_failed_trials` is rejected until a `TrialPolicy` exists in the CRD.
+exactly one objective (multi-objective is a Phase 2/3 CRD goal),
+`TrialConfig.max_failed_trials` is rejected until a `TrialPolicy` exists in the CRD, and
+`GridSearch()` is rejected until the controller supports grid search.
 
 ### 9.5. Results and Trial History
 
@@ -777,12 +786,21 @@ CRs. Transition plan:
 1. **Introduce** `TrainerClient().optimize()` targeting `OptimizationJob` (this section).
   The Katib-backed `OptimizerClient` remains untouched and fully supported.
 2. **Deprecate** `OptimizerClient` with a warning once the OptimizationJob controller is
-  released and feature parity for Random/Grid search is verified.
+  released and feature parity for random search (and grid search, once the controller
+  supports it) is verified.
 3. **Remove** the Katib backend in a future SDK major/minor release, per the standard
   Kubeflow deprecation policy.
 
-Because both paths share the `Search`/`Objective`/`TrialConfig` types, user migration is
-limited to swapping `OptimizerClient().optimize(...)` for `TrainerClient().optimize(...)`.
+Because both paths share the `Search`/`Objective`/`TrialConfig` types, the job definition
+carries over, but a full workflow needs these changes:
+
+- Swap `OptimizerClient().optimize(...)` for `TrainerClient().optimize(...)`.
+- The existing lifecycle methods (`get_job()`, `list_jobs()`, `wait_for_job_status()`,
+  `delete_job()`, `get_job_events()`) take a `job_type` argument; pass
+  `job_type=JobType.OPTIMIZATION` for an OptimizationJob.
+- `get_best_results()` is named `get_optimization_results()`.
+- Limitations of the new path: exactly one objective, no `max_failed_trials`, and no
+  `GridSearch()` until the controller supports it.
 
 ### 9.7. Implementation Notes & Open Questions
 
@@ -790,9 +808,6 @@ limited to swapping `OptimizerClient().optimize(...)` for `TrainerClient().optim
 in [kubeflow/sdk#726](https://github.com/kubeflow/sdk/pull/726) (held pending this design).
 It validates the type mappings above against a mocked Kubernetes API; E2E validation is
 blocked until the OptimizationJob controller merges.
-- **Resolved (2026-12-02 call):** the existing `get_job()`/`list_jobs()`/
-`wait_for_job_status()`/`delete_job()`/`get_job_events()` methods take a `job_type`
-argument; `get_best_results()` is named `get_optimization_results()`.
 - **Open:** convergence with the proposed `TrainJobTemplate.train()`/`.optimize()`
 convenience methods ([kubeflow/sdk#347](https://github.com/kubeflow/sdk/pull/347),
 [kubeflow/sdk#366](https://github.com/kubeflow/sdk/pull/366)); those would delegate to the
