@@ -2393,19 +2393,31 @@ func TestIsAccelerateWithoutTopology(t *testing.T) {
 		},
 		"trl CLI": {
 			command: []string{"trl", "sft"},
-			args:    []string{"--model_name_or_path=/workspace/model"},
-			want:    true,
+		},
+		"no command and accelerate launch in args": {
+			args: []string{"accelerate", "launch", "train.py"},
 		},
 		"num_machines is set": {
 			command: []string{"accelerate", "launch"},
 			args:    []string{"--num_machines", "2", "train.py"},
 		},
 		"num-machines is set with an equals sign": {
-			command: []string{"trl", "sft"},
-			args:    []string{"--num-machines=2"},
+			command: []string{"accelerate", "launch"},
+			args:    []string{"--num-machines=2", "train.py"},
 		},
 		"config_file is set": {
 			command: []string{"accelerate", "launch", "--config_file=/etc/accelerate.yaml", "train.py"},
+		},
+		"config_file is set for the training script only": {
+			command: []string{"accelerate", "launch", "train.py", "--config_file", "training.yaml"},
+			want:    true,
+		},
+		"config_file is set for the training module only": {
+			command: []string{"accelerate", "launch", "-m", "pkg.train", "--config_file", "training.yaml"},
+			want:    true,
+		},
+		"num_machines is set before the training module": {
+			command: []string{"accelerate", "launch", "--num_machines", "2", "-m", "pkg.train"},
 		},
 	}
 	for name, tc := range cases {
@@ -2966,7 +2978,7 @@ func TestTorchValidate(t *testing.T) {
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
 				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
 					NumNodes(2).
-					Container("test:trainjob", []string{"trl", "sft"}, nil, corev1.ResourceList{}).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
 					Obj(),
 				).
 				Obj(),
@@ -2977,7 +2989,7 @@ func TestTorchValidate(t *testing.T) {
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
 				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
 					NumNodes(1).
-					Container("test:trainjob", []string{"trl", "sft"}, nil, corev1.ResourceList{}).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
 					Obj(),
 				).
 				Obj(),
@@ -2987,14 +2999,14 @@ func TestTorchValidate(t *testing.T) {
 			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
 				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
 					NumNodes(2).
-					Container("test:trainjob", []string{"trl", "sft"}, nil, corev1.ResourceList{}).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
 					Obj(),
 				).
 				Obj(),
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
 				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
 					NumNodes(2).
-					Container("test:trainjob", []string{"trl", "sft"}, nil, corev1.ResourceList{}).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
 					Obj(),
 				).
 				Obj(),

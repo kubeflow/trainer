@@ -130,27 +130,33 @@ func (t *Torch) Validate(_ context.Context, runtimeInfo *runtime.Info, oldObj, n
 	return warnings, allErrs
 }
 
-// isAccelerateWithoutTopology returns true if the command runs the Accelerate launcher, directly or
-// through the TRL CLI, without the flags or the config file that give it the number of machines.
+// isAccelerateWithoutTopology returns true if the command runs "accelerate launch" without the flag
+// or the config file that gives it the number of machines.
 func isAccelerateWithoutTopology(command, args []string) bool {
-	cmd := slices.Concat(command, args)
-	if len(cmd) == 0 {
+	// Without a command, the runtime's command runs and args are only its arguments.
+	if len(command) == 0 {
 		return false
 	}
-	switch path.Base(cmd[0]) {
-	case "trl":
-	case "accelerate":
-		if len(cmd) < 2 || cmd[1] != "launch" {
+	cmd := slices.Concat(command, args)
+	if path.Base(cmd[0]) != "accelerate" || len(cmd) < 2 || cmd[1] != "launch" {
+		return false
+	}
+	launchArgs := cmd[2:]
+	for i, arg := range launchArgs {
+		if !strings.HasPrefix(arg, "-") {
+			// Everything after the training script or module belongs to the script, not to Accelerate.
+			if strings.HasSuffix(arg, ".py") || i > 0 && (launchArgs[i-1] == "-m" || launchArgs[i-1] == "--module") {
+				return true
+			}
+			continue
+		}
+		flag, _, _ := strings.Cut(arg, "=")
+		switch strings.ReplaceAll(flag, "-", "_") {
+		case "__num_machines", "__config_file":
 			return false
 		}
-	default:
-		return false
 	}
-	return !slices.ContainsFunc(cmd[1:], func(arg string) bool {
-		flag, _, _ := strings.Cut(arg, "=")
-		flag = strings.ReplaceAll(flag, "-", "_")
-		return flag == "__num_machines" || flag == "__config_file"
-	})
+	return true
 }
 
 func validateEnvInjectionTargets(info *runtime.Info, fldPath *field.Path) field.ErrorList {
