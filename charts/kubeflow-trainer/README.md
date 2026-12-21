@@ -13,7 +13,7 @@ This chart bootstraps a [Kubernetes Trainer](https://github.com/kubeflow/trainer
 ## Prerequisites
 
 - Helm >= 3
-- Kubernetes >= 1.31
+- Kubernetes >= 1.32
 
 ## Usage
 

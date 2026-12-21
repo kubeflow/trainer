@@ -22,6 +22,10 @@ version: 2.4.0
 
 type: application
 
+# The CRDs use CEL rules that API servers older than 1.32 reject. The "-0" suffix also allows
+# versions that Helm treats as pre-releases, such as v1.32.1-gke.100.
+kubeVersion: ">=1.32.0-0"
+
 dependencies:
 - name: jobset
   repository: oci://registry.k8s.io/jobset/charts
