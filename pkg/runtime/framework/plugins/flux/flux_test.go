@@ -863,7 +863,13 @@ func TestEntrypointRestoresPythonLinks(t *testing.T) {
 	const blockEnd = "# Ensure we have flux's python on the path"
 	block := script[strings.Index(script, blockStart):strings.Index(script, blockEnd)]
 
-	dir := t.TempDir()
+	// The block runs under a path that contains a space on purpose: the entrypoint
+	// passes viewroot to find, rm and ln, and an unquoted expansion there splits the
+	// argument, leaves foundroot empty and skips the restoration.
+	dir := filepath.Join(t.TempDir(), "temp root")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("Failed to create the temporary root: %v", err)
+	}
 	viewroot := filepath.Join(dir, "view")
 	interpreter := filepath.Join(viewroot, "lib", "python3.11", "bin", "python3.11")
 	if err := os.MkdirAll(filepath.Dir(interpreter), 0o755); err != nil {

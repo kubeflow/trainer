@@ -32,9 +32,9 @@ export PATH=$PATH:${viewbin}
 cp -R ${viewbase}/software/* /opt/software/
 
 # Flux should use the Python with its install
-foundroot=$(find $viewroot -maxdepth 2 -type d -path $viewroot/lib/python3*) > /dev/null 2>&1
-pythonversion=$(basename ${foundroot})
-pythonversion=${viewroot}/bin/${pythonversion}
+foundroot=$(find "${viewroot}" -maxdepth 2 -type d -path "${viewroot}/lib/python3*") > /dev/null 2>&1
+pythonversion=$(basename "${foundroot}")
+pythonversion="${viewroot}/bin/${pythonversion}"
 echo "Python version: $pythonversion"
 echo "Python root: $foundroot"
 
@@ -42,12 +42,12 @@ echo "Python root: $foundroot"
 if [[ -f "${pythonversion}" ]]; then
    # The view ships links that no longer resolve. Replace them where the PATH finds
    # them, and keep the lib/ links the view's own scripts read.
-   rm -rf $viewroot/bin/python3
-   rm -rf $viewroot/bin/python
-   ln -s ${pythonversion} $viewroot/bin/python3 || true
-   ln -s ${pythonversion} $viewroot/bin/python  || true
-   ln -s ${pythonversion} $viewroot/lib/python  || true
-   ln -s ${pythonversion} $viewroot/lib/python3 || true
+   rm -rf "${viewroot}/bin/python3"
+   rm -rf "${viewroot}/bin/python"
+   ln -s "${pythonversion}" "${viewroot}/bin/python3" || true
+   ln -s "${pythonversion}" "${viewroot}/bin/python"  || true
+   ln -s "${pythonversion}" "${viewroot}/lib/python"  || true
+   ln -s "${pythonversion}" "${viewroot}/lib/python3" || true
 fi
 
 # Ensure we have flux's python on the path
