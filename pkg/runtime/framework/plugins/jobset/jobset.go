@@ -244,7 +244,7 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 	}
 
 	// Validate volumeMounts and tolerations introduced by runtime patches.
-	allErrs = append(allErrs, validateRuntimePatchesPodSpec(jobSetSpec, runtimePatchesPath, newObj)...)
+	allErrs = append(allErrs, validateRuntimePatchesPodSpec(jobSetSpec, runtimePatchesPath, oldObj, newObj)...)
 
 	// numNodes is the total number of nodes across all trainer replicas, so it must be
 	// divisible by replicas to have the same number of nodes in every replicated Job.
@@ -275,12 +275,16 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 }
 
 // validateRuntimePatchesPodSpec validates volumeMounts and tolerations introduced by each runtime patch.
-func validateRuntimePatchesPodSpec(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, runtimePatchesPath *field.Path, trainJob *trainer.TrainJob) field.ErrorList {
+func validateRuntimePatchesPodSpec(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration, runtimePatchesPath *field.Path, oldObj, trainJob *trainer.TrainJob) field.ErrorList {
 	var allErrs field.ErrorList
 
 	if len(trainJob.Spec.RuntimePatches) == 0 {
 		return allErrs
 	}
+
+	// A TrainJob stored with a malformed toleration key stays updatable (e.g. can be suspended)
+	// as long as its runtime patches don't change.
+	patchesChanged := oldObj == nil || !equality.Semantic.DeepEqual(oldObj.Spec.RuntimePatches, trainJob.Spec.RuntimePatches)
 
 	// For each runtime patch, validate the fields it introduces
 	for i, patch := range trainJob.Spec.RuntimePatches {
@@ -311,7 +315,7 @@ func validateRuntimePatchesPodSpec(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyC
 			for t, tol := range patchPodSpec.Tolerations {
 				tolerationPath := podSpecPath.Child("tolerations").Index(t)
 				// Validate key is a qualified name, which Kubernetes requires when it creates the Pod.
-				if len(tol.Key) > 0 {
+				if patchesChanged && len(tol.Key) > 0 {
 					if errs := validation.IsQualifiedName(tol.Key); len(errs) > 0 {
 						allErrs = append(allErrs, field.Invalid(tolerationPath.Child("key"), tol.Key, strings.Join(errs, "; ")))
 					}
