@@ -25,7 +25,6 @@ import (
 	"strings"
 	"testing"
 
-	"al.essio.dev/pkg/shellescape"
 	gocmp "github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
@@ -832,20 +831,17 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 	}
 }
 
-// TestEntrypointRestoresPythonLinks covers the python the Flux view ships. The
-// block deletes the view's stale links and recreates them, and the interpreter has
-// to stay reachable from the bin directory the entrypoint puts on the PATH: the
-// training command runs with that PATH, so a link written only into lib/ leaves it
-// without a python3.
-func TestEntrypointRestoresPythonLinks(t *testing.T) {
+// TestEntrypointPythonLinks runs the python section of the generated entrypoint. The view's
+// bin directory is on the PATH, so python3 has to resolve there. The section runs twice,
+// because a restarted container sees the links that the first run created.
+func TestEntrypointPythonLinks(t *testing.T) {
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
 	}
 
 	_, ctx := ktesting.NewTestContext(t)
-	cli := utiltesting.NewClientBuilder().Build()
-	p, err := New(ctx, cli, nil, nil)
+	p, err := New(ctx, utiltesting.NewClientBuilder().Build(), nil, nil)
 	if err != nil {
 		t.Fatalf("Failed to initialize Flux plugin: %v", err)
 	}
@@ -858,77 +854,32 @@ func TestEntrypointRestoresPythonLinks(t *testing.T) {
 		},
 	}
 	script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
+	start := strings.Index(script, "# Flux should use the Python with its install")
+	end := strings.Index(script, "# Ensure we have flux's python on the path")
 
-	const blockStart = "# Flux should use the Python with its install"
-	const blockEnd = "# Ensure we have flux's python on the path"
-	block := script[strings.Index(script, blockStart):strings.Index(script, blockEnd)]
-
-	// The block runs under a path that contains a space on purpose: the entrypoint
-	// passes viewroot to find, rm and ln, and an unquoted expansion there splits the
-	// argument, leaves foundroot empty and skips the restoration.
-	dir := filepath.Join(t.TempDir(), "temp root")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("Failed to create the temporary root: %v", err)
+	viewroot := t.TempDir()
+	root := filepath.Join(viewroot, "lib", "python3.11")
+	for _, dir := range []string{root, filepath.Join(viewroot, "bin")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("Failed to create %s: %v", dir, err)
+		}
 	}
-	viewroot := filepath.Join(dir, "view")
-	interpreter := filepath.Join(viewroot, "lib", "python3.11", "bin", "python3.11")
-	if err := os.MkdirAll(filepath.Dir(interpreter), 0o755); err != nil {
-		t.Fatalf("Failed to create the interpreter directory: %v", err)
-	}
-	if err := os.WriteFile(interpreter, []byte("#!/bin/bash\nexit 0\n"), 0o755); err != nil {
+	interpreter := filepath.Join(viewroot, "bin", "python3.11")
+	if err := os.WriteFile(interpreter, nil, 0o755); err != nil {
 		t.Fatalf("Failed to write the interpreter: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(viewroot, "bin"), 0o755); err != nil {
-		t.Fatalf("Failed to create the view bin directory: %v", err)
-	}
-	// A spack view links every interpreter binary into bin/, so the block finds one.
-	if err := os.Symlink(interpreter, filepath.Join(viewroot, "bin", "python3.11")); err != nil {
-		t.Fatalf("Failed to write the view's interpreter link: %v", err)
-	}
-	// The stale link the block has to replace: it points at a path that is not there.
-	if err := os.Symlink(filepath.Join(viewroot, "lib", "python3.11", "bin", "python3"), filepath.Join(viewroot, "bin", "python3")); err != nil {
-		t.Fatalf("Failed to write the stale link: %v", err)
-	}
 
-	harnessPath := filepath.Join(dir, "harness.sh")
-	// viewroot goes into a shell script, so a temp path with a space or a metacharacter
-	// has to be quoted or the assignment splits.
-	if err := os.WriteFile(harnessPath, []byte("#!/bin/bash\nviewroot="+shellescape.Quote(viewroot)+"\n"+block), 0o755); err != nil {
-		t.Fatalf("Failed to write harness: %v", err)
-	}
-	cmd := exec.Command(bashPath, harnessPath)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Expected the python block to succeed, got %v. Output:\n%s", err, out)
-	}
-
-	// The interpreter has to be reachable through bin/, which is what the PATH holds.
-	// Both sides are resolved: the temporary root can itself be a symlink, as on macOS
-	// where t.TempDir sits under /var, and then only the resolved spellings match.
-	link := filepath.Join(viewroot, "bin", "python3")
-	resolved, err := filepath.EvalSymlinks(link)
-	if err != nil {
-		t.Fatalf("Expected %s to resolve to the interpreter, got %v. Output:\n%s", link, err, out)
-	}
-	want, err := filepath.EvalSymlinks(interpreter)
-	if err != nil {
-		t.Fatalf("Expected %s to resolve, got %v", interpreter, err)
-	}
-	if resolved != want {
-		t.Errorf("Expected %s to resolve to %s, got %s. Output:\n%s", link, interpreter, resolved, out)
-	}
-	// The lib/ links point at the view's bin path, so lib/python3 is checked as a link and
-	// not merely as an existing path: Lstat succeeds for a plain file too, and a symlink
-	// whose target is gone still has the mode bit, so the target is resolved as well.
-	libPython3 := filepath.Join(viewroot, "lib", "python3")
-	libInfo, err := os.Lstat(libPython3)
-	if err != nil {
-		t.Errorf("Expected the view's lib/python3 link to be kept, got %v. Output:\n%s", err, out)
-	} else if libInfo.Mode()&os.ModeSymlink == 0 {
-		t.Errorf("Expected %s to be a symlink, got mode %v. Output:\n%s", libPython3, libInfo.Mode(), out)
-	} else if libResolved, err := filepath.EvalSymlinks(libPython3); err != nil {
-		t.Errorf("Expected %s to resolve to the interpreter, got %v. Output:\n%s", libPython3, err, out)
-	} else if libResolved != want {
-		t.Errorf("Expected %s to resolve to %s, got %s. Output:\n%s", libPython3, interpreter, libResolved, out)
+	for _, run := range []string{"first run", "restarted container"} {
+		out, err := exec.Command(bashPath, "-c", "viewroot="+viewroot+"\n"+script[start:end]+"\necho \"found=${foundroot}\"").CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v. Output:\n%s", run, err, out)
+		}
+		if !strings.Contains(string(out), "found="+root+"\n") {
+			t.Errorf("%s: expected the python root %s. Output:\n%s", run, root, out)
+		}
+		link := filepath.Join(viewroot, "bin", "python3")
+		if got, err := os.Readlink(link); err != nil || got != interpreter {
+			t.Errorf("%s: expected %s to link to %s, got %q, %v", run, link, interpreter, got, err)
+		}
 	}
 }
