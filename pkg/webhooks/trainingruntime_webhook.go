@@ -203,6 +203,11 @@ func validateScheduling(ctx context.Context, newSpec, oldSpec *trainer.TrainingR
 			if _, ok := replicas[name]; !ok {
 				allErrs = append(allErrs, field.Invalid(targetsPath.Index(j), name, schedulingTargetNotFoundErrorMsg))
 			}
+			// Two entries targeting the same ReplicatedJob would compile two PodGroupTemplates with
+			// the same name, and the Workload is rejected as a duplicate map key.
+			if targeted.Has(name) {
+				allErrs = append(allErrs, field.Duplicate(targetsPath.Index(j), name))
+			}
 			targeted.Insert(name)
 		}
 		// A ReplicatedJob has a single Pod template shared by all of its replicas (Jobs), so a
