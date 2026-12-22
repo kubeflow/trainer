@@ -2813,6 +2813,71 @@ func TestTorchValidate(t *testing.T) {
 				Obj(),
 			wantError: nil,
 		},
+		"full fine-tuning on a single device is not supported for llama3.3-70b": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
+					Obj(),
+				),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					NumNodes(1).
+					NumProcPerNode(1).
+					Container("ghcr.io/kubeflow/trainer/torchtune-trainer", []string{"tune", "run"}, nil, corev1.ResourceList{}).
+					Obj(),
+				).
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "torchtune-llama3.3-70b").
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(
+					field.NewPath("spec").Child("trainer").Child("numProcPerNode"),
+					intstr.FromInt32(1),
+					"must use at least 2 devices for llama3_3/70B model, TorchTune has no llama3_3/70B_full_single_device config",
+				),
+			},
+		},
+		"lora on a single device is not supported for llama3.3-70b": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
+					Obj(),
+				),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					NumNodes(1).
+					NumProcPerNode(1).
+					Container("ghcr.io/kubeflow/trainer/torchtune-trainer", []string{"tune", "run"}, []string{"model.lora_attn_modules=[q_proj, v_proj, output_proj]"}, corev1.ResourceList{}).
+					Obj(),
+				).
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "torchtune-llama3.3-70b").
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(
+					field.NewPath("spec").Child("trainer").Child("numProcPerNode"),
+					intstr.FromInt32(1),
+					"must use at least 2 devices for llama3_3/70B model, TorchTune has no llama3_3/70B_lora_single_device config",
+				),
+			},
+		},
+		"full fine-tuning on two devices is supported for llama3.3-70b": {
+			info: runtime.NewInfo(
+				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+					WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
+					Obj(),
+				),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					NumNodes(1).
+					NumProcPerNode(2).
+					Container("ghcr.io/kubeflow/trainer/torchtune-trainer", []string{"tune", "run"}, nil, corev1.ResourceList{}).
+					Obj(),
+				).
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "torchtune-llama3.3-70b").
+				Obj(),
+		},
 		"immutable runtime config must not be set in trainer args": {
 			info: runtime.NewInfo(
 				runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().

@@ -17,18 +17,12 @@ limitations under the License.
 package torch
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	"k8s.io/utils/ptr"
 	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -281,99 +275,5 @@ func TestExtractOverridesFromRuntime(t *testing.T) {
 				t.Errorf("Unexpected overrides (-want,+got):\n%s", diff)
 			}
 		})
-	}
-}
-
-func TestSingleDeviceConfigUnsupported(t *testing.T) {
-	cases := map[string]struct {
-		model  string
-		config string
-		want   bool
-	}{
-		"70B full single device": {
-			model:  constants.TORCHTUNE_MODEL_LLAMA3_3_70B,
-			config: constants.TORCHTUNE_MODEL_LLAMA3_3_70B + constants.TorchTuneFullFinetuneSingleDeviceConfigSuffix,
-			want:   true,
-		},
-		"70B lora single device": {
-			model:  constants.TORCHTUNE_MODEL_LLAMA3_3_70B,
-			config: constants.TORCHTUNE_MODEL_LLAMA3_3_70B + constants.TorchTuneLoRAFinetuneSingleDeviceConfigSuffix,
-			want:   true,
-		},
-		"70B qlora single device": {
-			model:  constants.TORCHTUNE_MODEL_LLAMA3_3_70B,
-			config: constants.TORCHTUNE_MODEL_LLAMA3_3_70B + constants.TorchTuneQLoRAFinetuneSingleDeviceConfigSuffix,
-			want:   true,
-		},
-		"70B full distributed": {
-			model:  constants.TORCHTUNE_MODEL_LLAMA3_3_70B,
-			config: constants.TORCHTUNE_MODEL_LLAMA3_3_70B + constants.TorchTuneFullFinetuneMultiDevicesConfigSuffix,
-			want:   false,
-		},
-		"70B multinode": {
-			model:  constants.TORCHTUNE_MODEL_LLAMA3_3_70B,
-			config: constants.TORCHTUNE_MODEL_LLAMA3_3_70B + constants.TorchTuneFullFinetuneMultiNodesConfigSuffix,
-			want:   false,
-		},
-		"70B lora distributed": {
-			model:  constants.TORCHTUNE_MODEL_LLAMA3_3_70B,
-			config: constants.TORCHTUNE_MODEL_LLAMA3_3_70B + constants.TorchTuneLoRAFinetuneDistributedConfigSuffix,
-			want:   false,
-		},
-		"1B single device is shipped": {
-			model:  constants.TORCHTUNE_MODEL_LLAMA3_2_1B,
-			config: constants.TORCHTUNE_MODEL_LLAMA3_2_1B + constants.TorchTuneFullFinetuneSingleDeviceConfigSuffix,
-			want:   false,
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			if got := singleDeviceConfigUnsupported(tc.model, tc.config); got != tc.want {
-				t.Errorf("singleDeviceConfigUnsupported(%q, %q) = %v, want %v", tc.model, tc.config, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestValidateTorchTuneRejectsUnshippedSingleDeviceConfig(t *testing.T) {
-	const runtimeRef = "torchtune-llama3.3-70b"
-	model := constants.TORCHTUNE_MODEL_LLAMA3_3_70B
-
-	info := runtime.NewInfo(
-		runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
-			WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().TorchPolicy().Obj()).
-			Obj(),
-		),
-		runtime.WithPodSet(constants.Node, ptr.To(constants.AncestorTrainer), 1,
-			corev1.PodSpec{
-				Containers: []corev1.Container{{
-					Name: constants.Node,
-					Resources: corev1.ResourceRequirements{
-						Requests: corev1.ResourceList{"example.com/gpu": resource.MustParse("1")},
-					},
-				}},
-			},
-			corev1ac.PodSpec(),
-		),
-	)
-
-	newObj := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "torchtune-job").
-		Trainer(utiltesting.MakeTrainJobTrainerWrapper().
-			NumNodes(1).
-			NumProcPerNode(1).
-			Container("ghcr.io/kubeflow/trainer/torchtune-trainer", constants.TorchTuneEntrypoint, nil, nil).
-			Obj(),
-		).
-		RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), runtimeRef).
-		Obj()
-
-	_, errs := validateTorchTune(info, newObj)
-	if len(errs) != 1 {
-		t.Fatalf("validateTorchTune() returned %d errors, want 1: %v", len(errs), errs)
-	}
-	config := model + constants.TorchTuneFullFinetuneSingleDeviceConfigSuffix
-	want := fmt.Sprintf("%v is not shipped by TorchTune for %v, which only has distributed configs; request at least two devices", config, model)
-	if !strings.Contains(errs[0].Detail, want) {
-		t.Errorf("error detail = %q, want it to contain %q", errs[0].Detail, want)
 	}
 }
