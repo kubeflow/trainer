@@ -150,27 +150,25 @@ def test_load_config(test_name, test_config, expected):
 
 
 @dataclass(frozen=True)
-class DownloadDatasetCase:
+class TestCase:
     """One download_dataset scenario: how the API answers, and what must happen."""
 
     name: str
     config: dict
     expected_train_job_name: str
-    train_job_lookup_status: int | None = None
     service_account_status: int | None = None
     service_status: int | None = None
     lws_create_status: int | None = None
     lws_ready_status: int | None = None
     expected_error: type[BaseException] | None = None
-    expect_service_created: bool = True
     expect_lws_created: bool = True
     expect_service_account_deleted: bool = False
     expect_rollback_precondition: bool = False
 
 
-def _scenario(name, train_job_name, **overrides):
+def scenario(name, train_job_name, **overrides):
     """A scenario with the default cache config, so each case states only what differs."""
-    case = DownloadDatasetCase(
+    case = TestCase(
         name=name,
         config={
             "storage_uri": "cache://test_schema/test_table",
@@ -187,7 +185,7 @@ def _scenario(name, train_job_name, **overrides):
 @pytest.mark.parametrize(
     "test_case",
     [
-        DownloadDatasetCase(
+        TestCase(
             name="Full configuration with all substitutions",
             config={
                 "storage_uri": "cache://test_schema/test_table",
@@ -203,7 +201,7 @@ def _scenario(name, train_job_name, **overrides):
             },
             expected_train_job_name="full-job",
         ),
-        DownloadDatasetCase(
+        TestCase(
             name="Default values with minimal configuration",
             config={
                 "storage_uri": "cache://minimal_test_schema/minimal_test_table",
@@ -214,7 +212,7 @@ def _scenario(name, train_job_name, **overrides):
             },
             expected_train_job_name="minimal-job",
         ),
-        DownloadDatasetCase(
+        TestCase(
             name="Mixed configuration with some defaults",
             config={
                 "storage_uri": "cache://mixed_schema/mixed_table",
@@ -227,7 +225,7 @@ def _scenario(name, train_job_name, **overrides):
             },
             expected_train_job_name="mixed-job",
         ),
-        DownloadDatasetCase(
+        TestCase(
             name="Minimal config uses defaults for optional fields",
             config={
                 "storage_uri": "cache://required_schema/required_table",
@@ -238,7 +236,7 @@ def _scenario(name, train_job_name, **overrides):
             },
             expected_train_job_name="required-job",
         ),
-        _scenario(
+        scenario(
             "Service failure stops before the LeaderWorkerSet",
             "service-failure-job",
             service_status=403,
@@ -247,7 +245,7 @@ def _scenario(name, train_job_name, **overrides):
             expect_service_account_deleted=True,
             expect_rollback_precondition=True,
         ),
-        _scenario(
+        scenario(
             "A ServiceAccount this attempt did not create survives the failure",
             "preexisting-sa-job",
             service_account_status=409,
@@ -255,13 +253,13 @@ def _scenario(name, train_job_name, **overrides):
             expected_error=ApiException,
             expect_lws_created=False,
         ),
-        _scenario(
+        scenario(
             "A LeaderWorkerSet create failure keeps the ServiceAccount",
             "lws-failure-job",
             lws_create_status=500,
             expected_error=ApiException,
         ),
-        _scenario(
+        scenario(
             "A LeaderWorkerSet that never becomes ready keeps the ServiceAccount",
             "lws-not-ready-job",
             lws_ready_status=500,
@@ -312,13 +310,6 @@ def test_download_dataset(test_case):
         }
 
         # First call reads the TrainJob, the next one the LeaderWorkerSet status.
-        train_job_lookup = (
-            mock_training_job
-            if test_case.train_job_lookup_status is None
-            else ApiException(
-                status=test_case.train_job_lookup_status, reason="TrainJobLookupFailed"
-            )
-        )
         lws_lookup = (
             mock_lws_ready
             if test_case.lws_ready_status is None
@@ -327,7 +318,7 @@ def test_download_dataset(test_case):
             )
         )
         mock_custom_api.get_namespaced_custom_object.side_effect = [
-            train_job_lookup,
+            mock_training_job,
             lws_lookup,
         ]
 
@@ -364,10 +355,7 @@ def test_download_dataset(test_case):
         mock_client.CoreV1Api.assert_called_once_with(mock_api_client)
         mock_client.CustomObjectsApi.assert_called_once_with(mock_api_client)
 
-        if test_case.expect_service_created:
-            mock_core_v1.create_namespaced_service.assert_called_once()
-        else:
-            mock_core_v1.create_namespaced_service.assert_not_called()
+        mock_core_v1.create_namespaced_service.assert_called_once()
 
         if test_case.expect_lws_created:
             mock_custom_api.create_namespaced_custom_object.assert_called_once()
