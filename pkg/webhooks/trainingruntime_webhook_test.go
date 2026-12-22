@@ -416,6 +416,18 @@ func TestValidateScheduling(t *testing.T) {
 				field.Invalid(schedulingPath.Child("replicatedJobs").Index(1).Child("job"), "", ""),
 			},
 		},
+		"per-ReplicatedJob scheduling entries target the same ReplicatedJob": {
+			enableWAS: true,
+			newSpec: runtimeSpec(&trainer.TrainingRuntimeScheduling{
+				ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+					{TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer, constants.Node}},
+					{TargetReplicatedJobs: []string{constants.Node}},
+				},
+			}),
+			wantError: field.ErrorList{
+				field.Duplicate(schedulingPath.Child("replicatedJobs").Index(1).Child("targetReplicatedJobs").Index(0), ""),
+			},
+		},
 		"scheduling is rejected by the workloadbuilder validation": {
 			enableWAS: true,
 			newSpec: runtimeSpec(&trainer.TrainingRuntimeScheduling{
@@ -550,50 +562,6 @@ func TestValidateScheduling(t *testing.T) {
 			gotErr := validateScheduling(context.Background(), tc.newSpec, tc.oldSpec)
 			if diff := cmp.Diff(tc.wantError, gotErr, cmpopts.IgnoreFields(field.Error{}, "Detail", "BadValue")); len(diff) != 0 {
 				t.Errorf("validateScheduling() mismatch (-want,+got):\n%s", diff)
-			}
-		})
-	}
-}
-
-func TestValidateSchedulingDuplicateTargets(t *testing.T) {
-	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
-	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobWorkloadAwareScheduling, true)
-
-	replicatedJobs := []jobsetv1alpha2.ReplicatedJob{
-		{Name: "node"},
-		{Name: "launcher"},
-	}
-	targetsPath := field.NewPath("spec", "scheduling", "replicatedJobs").Index(1).Child("targetReplicatedJobs")
-
-	cases := map[string]struct {
-		entries   []trainer.ReplicatedJobScheduling
-		wantError field.ErrorList
-	}{
-		"disjoint entries": {
-			entries: []trainer.ReplicatedJobScheduling{
-				{TargetReplicatedJobs: []string{"node", "launcher"}},
-			},
-		},
-		"overlapping entries": {
-			entries: []trainer.ReplicatedJobScheduling{
-				{TargetReplicatedJobs: []string{"node", "launcher"}},
-				{TargetReplicatedJobs: []string{"node"}},
-			},
-			wantError: field.ErrorList{
-				field.Duplicate(targetsPath.Index(0), "node"),
-			},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			spec := &trainer.TrainingRuntimeSpec{
-				Scheduling: &trainer.TrainingRuntimeScheduling{ReplicatedJobs: tc.entries},
-			}
-			spec.Template.Spec.ReplicatedJobs = replicatedJobs
-			got := validateScheduling(context.Background(), spec, nil)
-			if diff := cmp.Diff(tc.wantError, got, cmpopts.IgnoreFields(field.Error{}, "Detail")); len(diff) != 0 {
-				t.Errorf("Unexpected errors (-want, +got): %s", diff)
 			}
 		})
 	}
