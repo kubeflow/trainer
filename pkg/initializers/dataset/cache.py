@@ -18,7 +18,6 @@ from urllib.parse import urlparse
 
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
-from kubernetes.utils import parse_quantity
 
 import pkg.initializers.types.types as types
 import pkg.initializers.utils.utils as utils
@@ -60,65 +59,10 @@ def parse_cache_storage_uri(storage_uri: str) -> tuple[str, str]:
     return schema_name, table_name
 
 
-def _is_owned_by_train_job(obj: dict, train_job_uid: str) -> bool:
+def is_owned_by_train_job(obj: dict, train_job_uid: str) -> bool:
     """Return True if the Kubernetes object lists train_job_uid in ownerReferences."""
     owner_refs = obj.get("metadata", {}).get("ownerReferences") or []
     return any(ref.get("uid") == train_job_uid for ref in owner_refs)
-
-
-def _quantities_match(expected, actual) -> bool:
-    """Return True if two Kubernetes resource quantities represent equal values."""
-    if isinstance(expected, bool) or isinstance(actual, bool):
-        return False
-    try:
-        return parse_quantity(expected) == parse_quantity(actual)
-    except (ValueError, TypeError):
-        return expected == actual
-
-
-def _specs_match(
-    expected,
-    actual,
-    _in_resources: bool = False,
-    _in_quantities: bool = False,
-) -> bool:
-    """Return True if actual contains every expected spec field with matching values.
-
-    Extra keys injected by Kubernetes server-side defaulting (such as imagePullPolicy
-    or rolloutStrategy) are ignored on dicts, while lists must match in length and
-    element order. Resource values under ``resources.requests`` and
-    ``resources.limits`` are compared by parsed Kubernetes quantity.
-    """
-    if isinstance(expected, dict):
-        if not isinstance(actual, dict):
-            return False
-        for k, v in expected.items():
-            if k not in actual:
-                return False
-            child_in_quantities = _in_quantities or (
-                _in_resources and k in ("requests", "limits")
-            )
-            child_in_resources = k == "resources"
-            if not _specs_match(
-                v,
-                actual[k],
-                _in_resources=child_in_resources,
-                _in_quantities=child_in_quantities,
-            ):
-                return False
-        return True
-    if isinstance(expected, list):
-        if not isinstance(actual, list) or len(expected) != len(actual):
-            return False
-        return all(
-            _specs_match(exp_item, act_item)
-            for exp_item, act_item in zip(expected, actual)
-        )
-    if _in_quantities:
-        return _quantities_match(expected, actual)
-    if isinstance(expected, bool) or isinstance(actual, bool):
-        return type(expected) is type(actual) and expected == actual
-    return expected == actual
 
 
 class CacheInitializer(utils.DatasetProvider):
@@ -351,13 +295,28 @@ class CacheInitializer(utils.DatasetProvider):
                     plural="leaderworkersets",
                     name=lws_name,
                 )
-                if not _is_owned_by_train_job(existing_lws, owner_ref_dict["uid"]):
+                if not is_owned_by_train_job(existing_lws, owner_ref_dict["uid"]):
                     logging.error(
                         f"LeaderWorkerSet {lws_name} already exists but is not owned "
                         f"by TrainJob {train_job_name} (uid={owner_ref_dict['uid']})"
                     )
                     raise e
-                if not _specs_match(lws_body["spec"], existing_lws.get("spec")):
+
+                dry_run_lws = custom_api.patch_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    name=lws_name,
+                    body=lws_body,
+                    dry_run="All",
+                    field_manager="cache-initializer",
+                    force=True,
+                    _content_type="application/apply-patch+yaml",
+                )
+                if not dry_run_lws or dry_run_lws.get("spec") != existing_lws.get(
+                    "spec"
+                ):
                     logging.error(
                         f"LeaderWorkerSet {lws_name} already exists with a "
                         "different spec"

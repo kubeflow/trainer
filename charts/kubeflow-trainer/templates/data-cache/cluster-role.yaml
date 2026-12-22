@@ -26,7 +26,7 @@ rules:
       - leaderworkerset.x-k8s.io
     resources:
       - leaderworkersets
-    verbs: ["create", "get", "list", "watch"]
+    verbs: ["create", "get", "list", "patch", "watch"]
   - apiGroups:
       - ""
     resources:
