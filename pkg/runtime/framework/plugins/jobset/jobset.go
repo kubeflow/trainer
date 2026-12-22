@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -309,6 +310,12 @@ func validateRuntimePatchesPodSpec(jobSetSpec *jobsetv1alpha2ac.JobSetSpecApplyC
 			// Validate Tolerations from this patch
 			for t, tol := range patchPodSpec.Tolerations {
 				tolerationPath := podSpecPath.Child("tolerations").Index(t)
+				// Validate key is a qualified name, which Kubernetes requires when it creates the Pod.
+				if len(tol.Key) > 0 {
+					if errs := validation.IsQualifiedName(tol.Key); len(errs) > 0 {
+						allErrs = append(allErrs, field.Invalid(tolerationPath.Child("key"), tol.Key, strings.Join(errs, "; ")))
+					}
+				}
 				// Validate operator (if specified)
 				if tol.Operator != "" && !slices.Contains([]corev1.TolerationOperator{corev1.TolerationOpEqual, corev1.TolerationOpExists, corev1.TolerationOpLt, corev1.TolerationOpGt}, tol.Operator) {
 					allErrs = append(allErrs, field.NotSupported(tolerationPath.Child("operator"), tol.Operator, []string{string(corev1.TolerationOpEqual), string(corev1.TolerationOpExists), string(corev1.TolerationOpLt), string(corev1.TolerationOpGt)}))

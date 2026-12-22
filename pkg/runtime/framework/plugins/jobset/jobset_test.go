@@ -4247,3 +4247,81 @@ func TestBuild(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRuntimePatchesPodSpecTolerationKey(t *testing.T) {
+	tolerationPath := field.NewPath("spec", "runtimePatches").Index(0).
+		Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+		Child("template", "spec", "template", "spec", "tolerations").Index(0)
+
+	trainJobWithTolerations := func(tolerations []corev1.Toleration) *trainer.TrainJob {
+		return &trainer.TrainJob{
+			Spec: trainer.TrainJobSpec{
+				RuntimePatches: []trainer.RuntimePatch{{
+					Manager: "example.com/manager",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: "node",
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{Tolerations: tolerations},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}},
+			},
+		}
+	}
+
+	cases := map[string]struct {
+		tolerations []corev1.Toleration
+		wantError   field.ErrorList
+	}{
+		"qualified key": {
+			tolerations: []corev1.Toleration{{
+				Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule,
+			}},
+		},
+		"qualified key with dots": {
+			tolerations: []corev1.Toleration{{
+				Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule,
+			}},
+		},
+		"empty key": {
+			tolerations: []corev1.Toleration{{
+				Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule,
+			}},
+		},
+		"key with a space": {
+			tolerations: []corev1.Toleration{{
+				Key: "bad key", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule,
+			}},
+			wantError: field.ErrorList{
+				field.Invalid(tolerationPath.Child("key"), "bad key", ""),
+			},
+		},
+		"key with two separators": {
+			tolerations: []corev1.Toleration{{
+				Key: "nvidia.com/gpu/extra", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule,
+			}},
+			wantError: field.ErrorList{
+				field.Invalid(tolerationPath.Child("key"), "nvidia.com/gpu/extra", ""),
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := validateRuntimePatchesPodSpec(&jobsetv1alpha2ac.JobSetSpecApplyConfiguration{}, field.NewPath("spec", "runtimePatches"), trainJobWithTolerations(tc.tolerations))
+			if diff := cmp.Diff(tc.wantError, got, cmpopts.IgnoreFields(field.Error{}, "Detail")); len(diff) != 0 {
+				t.Errorf("Unexpected errors (-want, +got): %s", diff)
+			}
+		})
+	}
+}
