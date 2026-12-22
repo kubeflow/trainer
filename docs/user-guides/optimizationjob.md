@@ -46,8 +46,10 @@ runtimes. For the example below, you need:
   [TrainJob progress and training metrics](trainjob-progress.md) for status server prerequisites
   and configuration.
 - Capacity for two concurrent trials requesting one CPU and 256 MiB of memory each, with a
-  512 MiB memory limit, plus the search algorithm Pod. The cluster must be able to pull the
-  example's Python image and `ghcr.io/kubeflow/katib/suggestion-optuna:v0.19.0`.
+  512 MiB memory limit, plus the search algorithm Pod, which requests 50m CPU and 100 MiB of
+  memory, with limits of 500m CPU and 256 MiB. If the namespace has a ResourceQuota, it must
+  leave room for both. The cluster must be able to pull the example's Python image and
+  `ghcr.io/kubeflow/katib/suggestion-optuna:v0.19.0`.
 
 Check the installed resources:
 
