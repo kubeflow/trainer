@@ -19,8 +19,8 @@
 # still exit zero. Only the failures this script can tolerate are handled below.
 set -eu
 
-fluxuser=$(whoami)
-fluxuid=$(id -u $fluxuser)
+# The uid may have no passwd entry (e.g. runAsUser), so do not look up its name.
+fluxuid=$(id -u)
 
 # Ensure spack view is on the path, wherever it is mounted
 viewbase="/mnt/flux"
@@ -33,19 +33,15 @@ fluxpath=${viewbin}/flux
 # Important to add AFTER in case software in container duplicated (e.g., Python)
 export PATH=$PATH:${viewbin}
 
-# Copy mount software to /opt/software. The listing is its own step so a missing
-# or unreadable mount stops the pod instead of reading as empty, and it counts the
-# same entries the glob copies, so a mount holding only hidden files is empty.
-# Empty output is the one tolerated case; a failed listing or copy is terminal.
-softwarefiles=$(ls ${software})
-if [ -n "${softwarefiles}" ]; then
-    cp -R ${software}/* /opt/software/
-fi
+# Copy mount software to /opt/software. Copying the directory contents tolerates an
+# empty mount, while a missing mount or a failed copy stops the pod.
+cp -R ${software}/. /opt/software/
 
 # Flux should use the Python with its install
 # A view without a python3 directory is tolerated: the image may not ship one.
-foundroot=$(find $viewroot -maxdepth 2 -type d -path $viewroot/lib/python3* 2>/dev/null || true)
-pythonversion=$(basename ${foundroot} 2>/dev/null || true)
+# The pattern is quoted because a restarted container also has the lib/python3 link below.
+foundroot=$(find $viewroot -maxdepth 2 -type d -path "$viewroot/lib/python3*")
+pythonversion=$(basename "${foundroot}")
 pythonversion=${viewroot}/bin/${pythonversion}
 echo "Python version: $pythonversion"
 echo "Python root: $foundroot"
@@ -86,7 +82,8 @@ command="$@"
 
 # Copy mounted curve to expected location
 curvepath=/mnt/flux/config/etc/curve/curve.cert
-cp /curve/curve.cert ${curvepath}
+# -f replaces the read-only copy that a previous run of this container left behind
+cp -f /curve/curve.cert ${curvepath}
 
 # Remove group and other read
 chmod o-r ${curvepath}
