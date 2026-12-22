@@ -14,9 +14,7 @@
 
 #!/bin/sh
 
-# Fail closed: a setup step that fails has to stop the init container, because the
-# application container reads this shared view. Only the failures this script can
-# tolerate are handled explicitly.
+# Fail closed: the application container relies on everything this script prepares.
 set -eu
 
 fluxroot=%s
@@ -47,9 +45,8 @@ hosts="%s"
 # Echo hosts here in case the main container needs to generate
 echo "${hosts}" > ${installRoot}/etc/flux/system/hostlist
 
-# Write the broker configuration. The file is replaced rather than appended to, so an
-# init container that is retried in the same Pod leaves one valid document behind
-# instead of a second copy of every table.
+# Write the broker configuration. Replace the file, since a retried init container
+# would otherwise append a second copy that Flux refuses to parse.
 mkdir -p ${installRoot}/etc/flux/config
 cat <<EOT > ${installRoot}/etc/flux/config/broker.toml
 %s
@@ -68,25 +65,15 @@ mkdir -p $viewroot/view
 
 # Now prepare to copy finished spack view over
 echo "Moving content from /opt/view to be in shared volume at $viewroot"
-# Note that /opt/view is a symlink to here. The view directory is quoted and
-# checked: an image without one used to leave the copy below matching nothing.
-view="/opt/views/._view/$(ls /opt/views/._view/ | head -n 1)"
-if [ ! -d "${view}" ]; then
-    echo "no view found under /opt/views/._view" >&2
-    exit 1
-fi
+# Note that /opt/view is a symlink to here
+view=$(ls /opt/views/._view/)
+view="/opt/views/._view/${view}"
 
 # We have to move both of these paths - spack makes link to /opt/software
-# /opt/software will need to be restored in application container. An image
-# without software is tolerated by copying nothing, so the application container
-# still finds an empty directory rather than a missing one.
-cp -R "${view}"/* $viewroot/view
-mkdir -p $viewroot/software
-if [ -d /opt/software ]; then
-    cp -R /opt/software/. $viewroot/software/
-fi
+# /opt/software will need to be restored in application container
+cp -R ${view}/* $viewroot/view
+cp -R /opt/software $viewroot/
 
-# This is a marker to indicate the copy is done. It is written only after every
-# copy above succeeded, so the operator cannot read it over an incomplete view.
+# This is a marker to indicate the copy is done
 touch $viewroot/flux-operator-done.txt
 echo "Application is done."

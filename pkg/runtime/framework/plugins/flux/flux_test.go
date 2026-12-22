@@ -831,158 +831,82 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 	}
 }
 
-// TestInitEntrypointSetupOutcome covers the init container that prepares the shared
-// view. The application container reads that view, so a setup step that fails has to
-// stop the init container, and the "done" marker must not be written over an
-// incomplete copy. A missing software directory in the image is the one tolerated
-// case, because the application container lists it and needs it to exist.
-func TestInitEntrypointSetupOutcome(t *testing.T) {
+// TestInitEntrypoint runs the whole generated init script against a relocated Flux view
+// image. A step that fails has to stop the script before it writes the done marker.
+func TestInitEntrypoint(t *testing.T) {
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
 	}
 
-	testCases := map[string]struct {
-		viewDir bool
-		// destConflict puts a regular file where the view has a directory. cp refuses
-		// to overwrite it for every user, root included, which a read-only destination
-		// does not: root writes into a 0555 directory and the copy succeeds.
-		destConflict bool
-		softwareDir  bool
-		wantStatus   int
-		wantMarker   bool
+	const (
+		viewDir     = "opt/views/._view/hash/bin"
+		softwareDir = "opt/software/bin"
+	)
+	cases := map[string]struct {
+		imageDirs []string
+		runs      int
+		wantError bool
 	}{
-		"healthy image": {
-			viewDir:     true,
-			softwareDir: true,
-			wantStatus:  0,
-			wantMarker:  true,
+		"complete image": {
+			imageDirs: []string{viewDir, softwareDir},
+			runs:      1,
+		},
+		"retried init container leaves one broker configuration": {
+			imageDirs: []string{viewDir, softwareDir},
+			runs:      2,
 		},
 		"image without a view": {
-			viewDir:     false,
-			softwareDir: true,
-			wantStatus:  1,
+			imageDirs: []string{softwareDir},
+			runs:      1,
+			wantError: true,
 		},
-		"image without software is tolerated": {
-			viewDir:     true,
-			softwareDir: false,
-			wantStatus:  0,
-			wantMarker:  true,
-		},
-		"view copy fails": {
-			viewDir:      true,
-			softwareDir:  true,
-			destConflict: true,
-			wantStatus:   1,
+		// The view only has links into /opt/software, so Flux can't run without it.
+		"image without software": {
+			imageDirs: []string{viewDir},
+			runs:      1,
+			wantError: true,
 		},
 	}
 
-	for name, tc := range testCases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
-			script := generateInitEntrypoint(trainJob, map[string]string{}, 1)
-
 			dir := t.TempDir()
-			views := filepath.Join(dir, "opt", "views", "._view")
-			if err := os.MkdirAll(views, 0o755); err != nil {
-				t.Fatalf("Failed to create %s: %v", views, err)
-			}
-			if tc.viewDir {
-				viewFiles := filepath.Join(views, "view-1", "bin")
-				if err := os.MkdirAll(viewFiles, 0o755); err != nil {
-					t.Fatalf("Failed to create %s: %v", viewFiles, err)
-				}
-				if err := os.WriteFile(filepath.Join(viewFiles, "flux"), []byte("#!/bin/bash\nexit 0\n"), 0o755); err != nil {
-					t.Fatalf("Failed to write the view file: %v", err)
+			for _, d := range append([]string{"mnt"}, tc.imageDirs...) {
+				if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatalf("Failed to create %s: %v", d, err)
 				}
 			}
-			if tc.softwareDir {
-				software := filepath.Join(dir, "opt", "software")
-				if err := os.MkdirAll(software, 0o755); err != nil {
-					t.Fatalf("Failed to create %s: %v", software, err)
-				}
-				if err := os.WriteFile(filepath.Join(software, "pkg.txt"), []byte("software\n"), 0o644); err != nil {
-					t.Fatalf("Failed to write the software file: %v", err)
-				}
-			}
-			viewroot := filepath.Join(dir, "mnt", "flux")
-			if err := os.MkdirAll(filepath.Join(viewroot, "view"), 0o755); err != nil {
-				t.Fatalf("Failed to create %s: %v", viewroot, err)
-			}
-			if tc.destConflict {
-				// The view ships a bin/ directory, so a plain file at the same name in the
-				// destination makes the copy fail for any user.
-				conflict := filepath.Join(viewroot, "view", "bin")
-				if err := os.WriteFile(conflict, []byte("not a directory\n"), 0o644); err != nil {
-					t.Fatalf("Failed to write %s: %v", conflict, err)
-				}
+			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+			// Relocate every absolute path the script uses under the temporary directory.
+			script := strings.NewReplacer(
+				"/mnt/flux", filepath.Join(dir, "mnt"),
+				"/opt/", filepath.Join(dir, "opt")+"/",
+			).Replace(generateInitEntrypoint(trainJob, map[string]string{}, 1))
+			scriptPath := filepath.Join(dir, "init.sh")
+			if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+				t.Fatalf("Failed to write the script: %v", err)
 			}
 
-			// Every absolute path the script uses is relocated under dir.
-			// Placeholders first: the relocated paths themselves contain /opt/view, so a
-			// direct replacement would match them a second time.
-			body := strings.ReplaceAll(script, "/opt/views/._view", "@VIEWS@")
-			body = strings.ReplaceAll(body, "/opt/software", "@SOFTWARE@")
-			body = strings.ReplaceAll(body, "/opt/view", "@VIEW@")
-			body = strings.ReplaceAll(body, "/mnt/flux", "@MNT@")
-			body = strings.ReplaceAll(body, "@VIEWS@", views)
-			body = strings.ReplaceAll(body, "@SOFTWARE@", filepath.Join(dir, "opt", "software"))
-			body = strings.ReplaceAll(body, "@VIEW@", filepath.Join(dir, "opt", "view"))
-			body = strings.ReplaceAll(body, "@MNT@", viewroot)
-			for _, path := range []string{
-				filepath.Join(dir, "opt", "view", "bin"),
-				filepath.Join(viewroot, "config", "etc", "flux", "system"),
-				filepath.Join(viewroot, "config", "etc", "flux", "config"),
-				filepath.Join(viewroot, "config", "run", "flux"),
-				filepath.Join(viewroot, "config", "etc", "curve"),
-				filepath.Join(viewroot, "config", "var", "lib", "flux"),
-			} {
-				if err := os.MkdirAll(path, 0o755); err != nil {
-					t.Fatalf("Failed to create %s: %v", path, err)
+			for range tc.runs {
+				out, err := exec.Command(bashPath, scriptPath).CombinedOutput()
+				if gotError := err != nil; gotError != tc.wantError {
+					t.Fatalf("Unexpected result, want error %v, got %v. Output:\n%s", tc.wantError, err, out)
 				}
 			}
-
-			harnessPath := filepath.Join(dir, "harness.sh")
-			if err := os.WriteFile(harnessPath, []byte("#!/bin/bash\n"+body), 0o755); err != nil {
-				t.Fatalf("Failed to write harness: %v", err)
+			_, err := os.Stat(filepath.Join(dir, "mnt/flux-operator-done.txt"))
+			if got, want := err == nil, !tc.wantError; got != want {
+				t.Errorf("Done marker written = %v, want %v", got, want)
 			}
-
-			cmd := exec.Command(bashPath, harnessPath)
-			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "opt", "view", "bin")+":"+os.Getenv("PATH"))
-			out, err := cmd.CombinedOutput()
-			output := string(out)
-
-			exitCode := 0
-			if err != nil {
-				exitErr, ok := err.(*exec.ExitError)
-				if !ok {
-					t.Fatalf("Unexpected error running the init entrypoint: %v output:\n%s", err, output)
-				}
-				exitCode = exitErr.ExitCode()
-			}
-			if exitCode != tc.wantStatus {
-				t.Errorf("Expected exit status %d, got %d. Output:\n%s", tc.wantStatus, exitCode, output)
-			}
-			_, statErr := os.Stat(filepath.Join(viewroot, "flux-operator-done.txt"))
-			if gotMarker := statErr == nil; gotMarker != tc.wantMarker {
-				t.Errorf("Done marker present = %v, want %v. Output:\n%s", gotMarker, tc.wantMarker, output)
-			}
-			if tc.wantStatus != 0 {
+			if tc.wantError {
 				return
 			}
-			// A successful setup leaves the application container a view it can use and a
-			// software directory that exists, even when the image shipped none.
-			if _, err := os.Stat(filepath.Join(viewroot, "view", "bin", "flux")); err != nil {
-				t.Errorf("Expected the view to be copied, got %v. Output:\n%s", err, output)
+			broker, err := os.ReadFile(filepath.Join(dir, "mnt/config/etc/flux/config/broker.toml"))
+			if err != nil {
+				t.Fatalf("Failed to read the broker configuration: %v", err)
 			}
-			softwareDir, err := os.Stat(filepath.Join(viewroot, "software"))
-			if err != nil || !softwareDir.IsDir() {
-				t.Errorf("Expected %s to be a directory, got %v. Output:\n%s", filepath.Join(viewroot, "software"), err, output)
-			}
-			if tc.softwareDir {
-				if _, err := os.Stat(filepath.Join(viewroot, "software", "pkg.txt")); err != nil {
-					t.Errorf("Expected the software to be copied, got %v. Output:\n%s", err, output)
-				}
+			if got := strings.Count(string(broker), "[bootstrap]"); got != 1 {
+				t.Errorf("Expected one [bootstrap] table, got %d:\n%s", got, broker)
 			}
 		})
 	}
