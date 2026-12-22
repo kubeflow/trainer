@@ -25,19 +25,12 @@ translation. The TRL runtime does not use the `trl` CLI. The CLI passes control 
 `accelerate launch`, which does not read `PET_*`. It then runs single-process training and still
 reports success. This KEP records that failure as a limitation and defers support for accelerate.
 
-**Client side (`kubeflow/sdk`).** The client work has two phases.
+**Client side (`kubeflow/sdk`).** Phase 1 adds TRL through `BuiltinTrainer`, next to
+`TorchTuneConfig`. `FrameworkConfig` describes a framework's label, entrypoint and argument
+rendering. `BuiltinTrainer.config` accepts `TorchTuneConfig | SFTTrainer | DPOTrainer | GRPOTrainer`.
+The TRL trainer configs are owned by Kubeflow.
 
-- **Phase 1 (this KEP).** TRL ships through the existing `BuiltinTrainer`, next to
-  `TorchTuneConfig`. We add `FrameworkConfig`, an abstract config that knows its framework
-  label, its entrypoint and how to render itself as arguments. We also add a registry keyed on
-  the framework label. `TorchTuneConfig` becomes a `FrameworkConfig`, and
-  `BuiltinTrainer.config` widens from `TorchTuneConfig` to `FrameworkConfig`. TRL arrives as
-  `TRLConfig`. Its typed `trainer` slot holds a Kubeflow-owned trainer config, such as
-  `DPOTrainer`.
-- **Phase 2 (later, or a follow-up KEP).** The SDK moves to the `BaseTrainer` /
-  `ConfigTrainer` / `FuncTrainer` hierarchy. TRL then moves from `BuiltinTrainer` to
-  `ConfigTrainer`. This is a breaking change for users. See
-  [Phase 2: the move to `ConfigTrainer`](#phase-2-the-move-to-configtrainer).
+The Phase 2 `ConfigTrainer` design is out of scope for this KEP and moves to a separate design doc that will be linked from [PR #3930](https://github.com/kubeflow/trainer/pull/3930).
 
 The contract between the two sides already exists, and it is narrow. It contains the framework
 label and the container `command` to which the SDK appends rendered arguments. The runtime is
@@ -98,16 +91,10 @@ trainer. Other frameworks such as Axolotl use its trainers internally (see
 
 **Client side**
 
-4. Introduce `FrameworkConfig` and a framework registry. Then the SDK resolves the entrypoint
-   and how to render the arguments from the config, not from a TorchTune branch. This removes
-   the four hardcoded TorchTune couplings.
-5. Add `TRLConfig` with typed, Kubeflow-owned trainer configs (`SFTTrainer`, `DPOTrainer`,
-   `GRPOTrainer`). This proves the extension model with no new top-level trainer class.
-6. Provide an extension point for community config-driven frameworks. The extension point is a
-   `FrameworkConfig` subclass in any package. Importing the package registers the subclass.
-7. In Phase 1, keep full backward compatibility with `CustomTrainer`,
-   `CustomTrainerContainer`, `BuiltinTrainer` and `TrainerClient.train()`. Phase 2 is the only
-   planned breaking change, and this KEP documents it in advance.
+4. Introduce `FrameworkConfig` so configs describe their entrypoint and render their arguments.
+5. Add typed, Kubeflow-owned `SFTTrainer`, `DPOTrainer` and `GRPOTrainer` configs.
+6. Keep backward compatibility with `CustomTrainer`, `CustomTrainerContainer`,
+   `BuiltinTrainer` and `TrainerClient.train()` in Phase 1.
 
 ### Non-Goals
 
@@ -125,21 +112,16 @@ trainer. Other frameworks such as Axolotl use its trainers internally (see
    would involve.
 5. **The SDK trainer hierarchy in Phase 1.** The `BaseTrainer` / `FuncTrainer` /
    `ConfigTrainer` refactor from [sdk#285](https://github.com/kubeflow/sdk/issues/285) is
-   Phase 2. It happens later in this KEP or in a follow-up KEP. TRL does not need it to ship.
-   sdk#285 still tracks the per-framework trainer classes (`TorchTrainer`, `DeepSpeedTrainer`,
-   `JAXTrainer`, `XGBoostTrainer`), `RuntimeConfig` and runtime auto-discovery.
-6. **Deprecating `CustomTrainer` or `BuiltinTrainer` in Phase 1.** Both stay supported and
-   unchanged in Phase 1. Phase 2 replaces `BuiltinTrainer` with `ConfigTrainer`. See
-   [Phase 2: the move to `ConfigTrainer`](#phase-2-the-move-to-configtrainer).
-7. **In-tree Axolotl, LlamaFactory or Unsloth runtimes.** This KEP proposes only TRL. Other
-   frameworks are follow-up work that uses the same extension point.
+   out of scope. The Phase 2 `ConfigTrainer` design is out of scope for this KEP and moves to a separate design doc that will be linked from [PR #3930](https://github.com/kubeflow/trainer/pull/3930).
+6. **Deprecating `CustomTrainer` or `BuiltinTrainer` in Phase 1.** Both stay supported.
+7. **In-tree Axolotl, LlamaFactory or Unsloth runtimes.** This KEP proposes only TRL.
+
 8. **Changes to `TrainJobTemplate`.**
 
 ## Proposal
 
 Add a TRL runtime image and manifest on the server. On the client, replace the hardcoded
-TorchTune branch with a framework registry that any config-driven framework can join. TRL is
-the first framework to join it.
+TorchTune handling with config-based argument rendering. Add direct trainer configs for TRL.
 
 ### User Stories
 
@@ -159,7 +141,7 @@ As a data scientist, I fine-tune a model with TRL from the SDK. I use the same
 from kubeflow.trainer import TrainerClient
 from kubeflow.trainer.types import (
     BuiltinTrainer, HuggingFaceDatasetInitializer, HuggingFaceModelInitializer,
-    Initializer, SFTTrainer, TRLConfig,
+    Initializer, SFTTrainer,
 )
 
 TrainerClient().train(
@@ -169,11 +151,7 @@ TrainerClient().train(
         dataset=HuggingFaceDatasetInitializer(storage_uri="hf://trl-lib/Capybara"),
     ),
     trainer=BuiltinTrainer(
-        config=TRLConfig(
-            trainer=SFTTrainer(packing=True),
-            learning_rate=2e-5,
-            num_nodes=2,
-        ),
+        config=SFTTrainer(packing=True),
     ),
 )
 ```
@@ -190,7 +168,7 @@ I submit the job. It does not become a flag that TRL silently ignores at runtime
 from kubeflow.trainer import TrainerClient
 from kubeflow.trainer.types import (
     BuiltinTrainer, HuggingFaceDatasetInitializer, HuggingFaceModelInitializer,
-    GRPOTrainer, Initializer, TRLConfig,
+    GRPOTrainer, Initializer,
 )
 
 TrainerClient().train(
@@ -199,27 +177,16 @@ TrainerClient().train(
         dataset=HuggingFaceDatasetInitializer(storage_uri="hf://trl-lib/tldr"),
     ),
     trainer=BuiltinTrainer(
-        config=TRLConfig(
-            trainer=GRPOTrainer(
-                beta=0.04,
-                num_generations=8,
-                reward_funcs=["think_format_reward"],
-            ),
-            learning_rate=1e-6,
-            num_nodes=2,
-            resources_per_node={"gpu": 1},
+        config=GRPOTrainer(
+            beta=0.04,
+            num_generations=8,
+            reward_funcs=["think_format_reward"],
         ),
     ),
 )
 ```
 
 The config carries only TRL flags. The source of the model and dataset does not change.
-
-#### Story 4: Community adds a framework out of tree
-
-As a maintainer of another config-driven framework, I publish a runtime image labelled with my
-framework. I also publish a `FrameworkConfig` subclass in my own package. Importing my package
-registers it. Neither the Trainer controller nor the SDK needs a commit.
 
 ### Notes/Constraints/Caveats
 
@@ -246,8 +213,8 @@ the TODO to add it once JobSet supports elastic jobs. Choosing torchrun does not
 | **A silently degraded run looks like success.** The `trl-demo` failure exited 0 on both pods. So a two-node job that trained two isolated copies looked the same as one that trained jointly. The torchrun-first design removes that one cause, but not the whole class. | The E2E test checks the achieved world size from the logs, not just `Complete`. To close the class, the Trainer needs a runtime→status channel. That channel is out of scope here. See [Open Questions](#open-questions). |
 | **TRL's surface is not frozen**, and typed configs that copy its flags will drift. TRL moved PPO to `trl.experimental`, then removed it from the package completely. | The configs target the *script flags*, not the Python API. So a TRL upgrade changes the image, not the SDK types. Drift stays inside the trainer config classes. The launch-path proof runs again on every `trl` version bump. |
 | **TRL ignores unknown flags.** `trl/scripts/*.py` parse with `fail_with_unknown_args=False`. So TRL drops a misapplied flag and does not reject it. | With the typed trainer configs, a wrong-trainer parameter raises a `TypeError` in the SDK at construction time, before the TrainJob exists. This is the main reason for the config shape in [Choosing the config shape](#choosing-the-config-shape). |
-| **`extra_args` reopens the silent-ignore hole** for any flag that goes through it. Those flags are not typed, and TRL will not reject them. | This is by design. It is the escape hatch for the 161 shared flags, and the docs mark it as unvalidated. The SDK still checks everything that the KEP types at construction. |
-| **A framework registered twice** (in-tree and out-of-tree) claims the same label. | Registration is explicit and import-ordered. A later registration wins. This rule lets a fork shadow a stalled in-tree config. The behavior is documented, not silent. |
+| **`extra_args` reopens the silent-ignore hole** for any flag that goes through it. Those flags are not typed, and TRL will not reject them. | This is by design. It is the escape hatch for shared flags that are not typed, and the docs mark it as unvalidated. The SDK still checks everything that the KEP types at construction. |
+
 
 ## Design Details
 
@@ -403,7 +370,7 @@ The difference from TorchTune is where the training arguments are built:
 |---|---|---|
 | Launcher | `tune run` | `torchrun` |
 | Rendezvous | a command-line argument, so the plugin rewrites the command (`torch.go:175-201`) | environment, so the command is left alone |
-| Who builds the arguments | the plugin, in Go: `torchtune.go` picks the recipe, adds `--config`, and appends the path overrides read from the runtime | the SDK, in Python: `TRLConfig.to_args()`, passed through unchanged as `args` |
+| Who builds the arguments | the plugin, in Go: `torchtune.go` picks the recipe, adds `--config`, and appends the path overrides read from the runtime | the SDK, in Python: `config.to_args()`, passed through unchanged as `args` |
 | Go needed | the existing branch | none |
 
 So supporting TRL adds no logic to the controller.
@@ -453,7 +420,7 @@ flags that the SDK sets per job. A copy of the TorchTune layout would therefore 
 runtimes that differ only in a default flag value. The method is not an axis either. The
 manifest's `sft` module is the raw-YAML default. An SDK-submitted `TrainJob` carries
 `command: [torchrun, -m]`, with the trainer's module as the first entry of `args`
-(`TRLConfig.to_args()`). So one runtime serves SFT, DPO and GRPO alike.
+(`config.to_args()`). So one runtime serves SFT, DPO and GRPO alike.
 
 A runtime is still required, because the image must carry `trl` and its dependencies. The
 default `torch-distributed` runtime cannot run TRL.
@@ -469,23 +436,12 @@ runtime cover GRPO through `trl.scripts.grpo`. There is no custom training scrip
 The GRPO work in #3718 lands as the `GRPOTrainer` and the GRPO E2E test, not as a separate image.
 
 **The server side stops here.** It is an image and a manifest, with no control-plane code.
+
 ### Client Side (`kubeflow/sdk`)
 
 #### Phases
 
-| Phase | Trainer class | What ships |
-|---|---|---|
-| **Phase 1** (this KEP) | `BuiltinTrainer` | `FrameworkConfig`, the registry, and `TRLConfig` next to `TorchTuneConfig` |
-| **Phase 2** (later, or a follow-up KEP) | `ConfigTrainer` | The `BaseTrainer` / `ConfigTrainer` / `FuncTrainer` hierarchy from sdk#285 |
-
-Phase 1 gives users TRL now. It does not wait for the hierarchy refactor, and the refactor does
-not block it. The rest of this section describes Phase 1.
-
-**TRL is not supported in both `BuiltinTrainer` and `ConfigTrainer`.** When Phase 2 ships,
-`TRLConfig` moves to `ConfigTrainer`, and `BuiltinTrainer` stops accepting it. The SDK does not
-keep two code paths for one framework. Users who start with TRL in Phase 1 must change their
-code in Phase 2. [Phase 2: the move to `ConfigTrainer`](#phase-2-the-move-to-configtrainer)
-shows the change.
+Phase 1 gives users TRL through `BuiltinTrainer`. The Phase 2 `ConfigTrainer` design is out of scope for this KEP and moves to a separate design doc that will be linked from [PR #3930](https://github.com/kubeflow/trainer/pull/3930).
 
 #### Current limitations
 
@@ -505,7 +461,7 @@ CUSTOM_TRAINER`. A runtime labelled `trl` therefore resolves to `CUSTOM_TRAINER`
 would then try to build a training-function command for it. Until `get_runtime_trainer()`
 changes, TorchTune is the only config-driven framework that can run.
 
-#### `FrameworkConfig` and the registry
+#### `FrameworkConfig`
 
 A config knows three things that nothing else knows. It knows the framework label it claims and
 the entrypoint that runs it. It also knows how it renders itself as that entrypoint's arguments.
@@ -534,168 +490,45 @@ and `--dataset_name`. TorchTune needs `dataset.data_files=`. Only the config kno
 spelling. The staged paths are SDK constants (`constants.MODEL_PATH`, `DATASET_PATH`), so the
 config never imports a backend.
 
-The framework label resolves through a registry, not through a constant. The registry serves
-exactly one lookup, in `get_runtime_trainer()`. It is also the out-of-tree extension path:
-
-```python
-# kubeflow/trainer/types/registry.py
-_FRAMEWORK_CONFIGS: dict[str, type["FrameworkConfig"]] = {}
-
-def register_framework(cls):
-    """Claim the framework label declared in cls.framework."""
-    if not (cls.framework and cls.command):
-        raise ValueError(f"{cls.__name__} must declare a framework and a command")
-    _FRAMEWORK_CONFIGS[cls.framework] = cls
-    return cls
-
-def get_framework(framework: str) -> Optional[type["FrameworkConfig"]]:
-    return _FRAMEWORK_CONFIGS.get(framework)
-```
-
-The registry uses an explicit decorator. This matches how the control plane registers its
-plugins by hand in `plugins/registry.go`. [sdk#310](https://github.com/kubeflow/sdk/pull/310) is
-the PoC for this shape. There is no automatic discovery. Code must import a config before it can
-construct it, and the import registers it.
-
 `TorchTuneConfig` keeps every field and its signature. It gains `framework = "torchtune"` and
 `command = ("tune", "run")`. It also gains a `to_args()` that delegates to the existing emitter.
 Last, it gains a `to_initializer_args()` that carries the `dataset.data_files=` / `data_dir=`
 overrides it emits today.
 
-#### `TRLConfig` and the trainer configs
+#### TRL trainer configs
 
-`TRLConfig` holds the fields that all TRL trainers share. It also has one typed slot,
-`trainer`, which holds the config for the TRL trainer to run. The class in that slot selects
-the script module. The slot classes take their names from TRL's trainers: `SFTTrainer`,
-`DPOTrainer` and `GRPOTrainer`. Users import them from `kubeflow.trainer.types`:
+Kubeflow owns the `SFTTrainer`, `DPOTrainer` and `GRPOTrainer` configs. Each selects its
+TRL script module and is passed directly to `BuiltinTrainer`:
 
 ```python
-from kubeflow.trainer.types import BuiltinTrainer, DPOTrainer, TRLConfig
+from kubeflow.trainer.types import BuiltinTrainer, DPOTrainer
 
-BuiltinTrainer(config=TRLConfig(trainer=DPOTrainer(beta=0.1), learning_rate=5e-7))
+BuiltinTrainer(config=DPOTrainer(beta=0.1))
 ```
 
-```python
-# kubeflow/trainer/types/trl.py
+The proposed shared `TRLTrainerConfig` base holds the shared rendering methods. Which fields
+live on it remains an open question. Its `to_args()` renders the
+module name first, followed by shared flags, trainer-specific flags and `extra_args`. Bools
+become store_true flags and lists expand after their flag. Placement fields are not rendered.
+Its `to_initializer_args()` renders the initializer flags. The command is `torchrun -m`.
 
-@dataclass(kw_only=True)
-class TRLTrainerConfig(abc.ABC):
-    """Kubeflow-owned config for one TRL trainer. The subclass selects trl.scripts.<module>."""
-    module: ClassVar[str]
+TRL shares 161 flags across its trainers. Where shared fields such as `learning_rate` and
+`num_train_epochs` live remains open. Options include copying them onto each trainer config or
+using the shared `TRLTrainerConfig` base. Placement fields such as `num_nodes` and
+`resources_per_node` could also live on `BuiltinTrainer`. See [Open Questions](#open-questions).
 
-    @abstractmethod
-    def to_args(self) -> list[str]:
-        """Render the trainer-specific flags."""
-
-
-@dataclass(kw_only=True)
-class SFTTrainer(TRLTrainerConfig):
-    module: ClassVar[str] = "sft"
-    loss_type: Optional[Literal["nll", "dft", "chunked_nll"]] = None
-    packing: Optional[bool] = None
-    completion_only_loss: Optional[bool] = None
-
-
-@dataclass(kw_only=True)
-class DPOTrainer(TRLTrainerConfig):
-    module: ClassVar[str] = "dpo"
-    beta: Optional[float] = None                    # deviation from the reference model
-    loss_type: Optional[list[str]] = None           # combinable; weighted by loss_weights
-    loss_weights: Optional[list[float]] = None
-
-
-@dataclass(kw_only=True)
-class GRPOTrainer(TRLTrainerConfig):
-    module: ClassVar[str] = "grpo"
-    beta: Optional[float] = None                    # KL coefficient
-    loss_type: Optional[Literal[
-        "grpo", "dr_grpo", "dapo", "bnpo", "cispo", "sapo", "luspo", "vespo"]] = None
-    num_generations: Optional[int] = None
-    # Upstream reward_funcs lives on GRPOScriptArguments, not GRPOConfig;
-    # merged here on purpose so one object covers the trainer's whole surface.
-    reward_funcs: Optional[list[str]] = None
-
-
-@register_framework
-@dataclass(kw_only=True)
-class TRLConfig(FrameworkConfig):
-    framework: ClassVar[str] = "trl"
-    # torchrun launches TRL's plain training script as a module; to_args()
-    # supplies the module name as the first positional argument, so the full
-    # argv is `torchrun -m trl.scripts.<module> --flag value ...`.
-    command: ClassVar[tuple[str, ...]] = ("torchrun", "-m")
-
-    trainer: TRLTrainerConfig                        # the typed slot
-
-    # No model or dataset fields: both come from train(initializer=...),
-    # exactly as for TorchTuneConfig.
-    learning_rate: Optional[float] = None
-    num_train_epochs: Optional[int] = None
-    per_device_train_batch_size: Optional[int] = None
-    bf16: Optional[bool] = None
-
-    use_peft: Optional[bool] = None
-    lora_r: Optional[int] = None
-    lora_alpha: Optional[int] = None
-    lora_target_modules: Optional[list[str]] = None
-
-    # Kubeflow placement, never rendered as flags. Mirrors TorchTuneConfig.
-    num_nodes: Optional[int] = None
-    resources_per_node: Optional[dict] = None
-
-    # Escape hatch for the shared TRL flags this class does not type.
-    extra_args: Optional[dict[str, str]] = None
-
-    def to_args(self) -> list[str]:
-        """[trl.scripts.<module>, --flag, value, ...]: the module name first
-        (torchrun's -m positional), then shared flags, the trainer's own, then
-        extra_args. Bools become store_true flags, lists expand after their
-        flag. num_nodes and resources_per_node are never rendered."""
-        return (
-            [f"trl.scripts.{self.trainer.module}"]
-            + self._shared_args()
-            + self.trainer.to_args()
-            + self._extra_args()
-        )
-
-    def to_initializer_args(self, initializer) -> list[str]:
-        """--model_name_or_path=/workspace/model and
-        --dataset_name=/workspace/dataset/<subpath>, using the same subpath
-        helper as TorchTuneConfig. Absent initializer: raises ValueError."""
-```
-
-##### Why the shared fields sit on the outer config
-
-The fields on `TRLConfig` are the ones that TRL itself shares. `SFTConfig`, `DPOConfig` and
-`GRPOConfig` all inherit HF `TrainingArguments`. TRL's own `GRPOConfig` docstring says it
-"includes only the parameters that are specific to GRPO training. For a full list of training
-arguments, please refer to the `TrainingArguments` documentation." If we split along the same
-seam, we declare each field once. The split then matches upstream, and we do not invent one.
-
-The split is also lopsided, and that makes it worth making once. **161 flags are shared**
-(`TrainingArguments` 133, `ModelConfig` 19, `ScriptArguments` 6, `DatasetMixtureConfig` 3).
-Against this, 11 to 79 flags are method-specific, and GRPO has the 79. Under a per-method design,
-those 161 would be re-frozen in every exported constructor.
-
-The model and dataset are not fields at all. See
-[Where the model and dataset come from](#where-the-model-and-dataset-come-from).
-
-`num_nodes` and `resources_per_node` are not TRL flags at all. They are Kubeflow placement
-knobs. They sit here because `TorchTuneConfig` already carries them and `BuiltinTrainer` has no
-fields of its own. `to_args()` never renders them.
-
-`extra_args` is the escape hatch for the shared flags that this class does not type. 161 flags
-are too many to list. A user who needs `--gradient_accumulation_steps` should not have to wait
-for an SDK release. The SDK renders it last, so it can also override anything above it.
+`extra_args` is an escape hatch for flags that are not typed. It follows the other flags from
+`to_args()` and can override them. Initializer flags follow `extra_args`, so it cannot override
+`--model_name_or_path`, `--dataset_name` or `--output_dir`.
 
 ##### Where the model and dataset come from
 
 They come from `train(initializer=...)`, and from nowhere else. This is exactly as for
 TorchTune, whose config has no model or dataset fields either. The SDK writes the `Initializer`
 into `TrainJob.spec.initializer` as it does today. The runtime's initializer jobs download into
-`/workspace`. `TRLConfig.to_initializer_args()` renders `--model_name_or_path=/workspace/model`
-and `--dataset_name=/workspace/dataset/<subpath>`. The subpath derivation already exists for
-TorchTune's `dataset.data_files=` override. It becomes a shared helper, not a second copy.
+`/workspace`. `to_initializer_args()` renders `--model_name_or_path=/workspace/model`,
+`--dataset_name=/workspace/dataset/<subpath>` and `--output_dir=/workspace/output`. The subpath
+derivation already exists for TorchTune's `dataset.data_files=` override. It becomes a shared helper, not a second copy.
 
 There are three reasons for having no string fields on the config:
 
@@ -706,7 +539,7 @@ There are three reasons for having no string fields on the config:
 - **No tie-break rule.** Two ways to name a model need a rule for when both are set. One way
   does not.
 
-If a user submits a `TRLConfig` without an `Initializer`, the SDK raises a `ValueError`.
+If a user submits a TRL trainer config without an `Initializer`, the SDK raises a `ValueError`.
 Otherwise, the runtime's initializer jobs would start with no `STORAGE_URI` and fail late. A
 shortcut such as `Initializer.from_hf(model=..., dataset=...)` can come later. It would help
 TorchTune users equally. It is not part of this KEP.
@@ -731,18 +564,14 @@ field in the Kubeflow class changes, not the whole surface.
 
 #### Choosing the config shape
 
-We considered four shapes. The one above is C. The full comparison, with the upstream field
-counts behind it, is in the [design note](https://claude.ai/code/artifact/29468417-11ca-42d8-a8d2-b23c0939a14c).
+We considered four shapes in a design note. Per-method configs (B) are chosen.
 
-| | **A. Flat + method enum** | **B. Per-method configs** | **C. Typed slot** (chosen) | **D. C + shared model/dataset specs** |
+| | **A. Flat + method enum** | **B. Per-method configs** (chosen) | **C. Typed slot** | **D. Shared model/dataset specs** |
 |---|---|---|---|---|
-| Call | `TRLConfig(method=TRLMethod.GRPO, beta=0.04)` | `BuiltinTrainer(config=GRPOTrainer(...))` | `TRLConfig(trainer=GRPOTrainer(...), ...)` | four nested objects |
-| Objects per job | 1 | 1 | 2 | 4 |
-| Wrong-method parameter | accepted, then **silently dropped by TRL** | `TypeError` at construction | `TypeError` at construction | as C |
-| Conflicting field types | **cannot be typed** | each declared once, correctly | each declared once, correctly | as C |
-| The 161 shared flags | one signature | **re-frozen in every export** | one signature | one signature |
-| Registry | one config per framework ✓ | **N configs claim one label** | one config per framework ✓ | one config per framework ✓ |
-| Adding a method | one enum member + one map entry | one dataclass + a new export + registry change | one dataclass | one dataclass |
+| Call | flat config with a method enum | `BuiltinTrainer(config=GRPOTrainer(...))` | outer config with a typed trainer slot | nested shared specs |
+| Wrong-method parameter | accepted, then silently dropped by TRL | `TypeError` at construction | `TypeError` at construction | as C |
+| Conflicting field types | cannot be typed | typed per method | typed per method | as C |
+| Shared fields | one signature | location open | outer config | shared specs |
 
 **Why A cannot be typed.** The same parameter name has a different type and different valid
 values per method. We verified this against TRL's config sources:
@@ -761,18 +590,14 @@ different defaults. No annotation can disambiguate them.
 `parser.parse_args_and_config(fail_with_unknown_args=False)`. So when an argument does not
 belong to the method that TRL runs, TRL **ignores** it. It does not reject it. A user who sets `num_generations` on an
 SFT job gets a successful run that silently ignored it. Shape A pushes that detection nowhere.
-The typed slot turns it into a `TypeError` before the TrainJob is created.
+Per-method configs turn it into a `TypeError` before the TrainJob is created.
 
 The current draft's `_METHOD_SCOPED_FIELDS` map was an attempt to recover this at runtime. We
 have to maintain this information either way. If we express it as subclasses, we remove a
 hand-maintained map, and we do not add one.
 
-**Why not B.** B reads best at the call site, and it is closest to TRL's own shape. But the
-registry is keyed one config per framework label. If three classes claim `trl`, the registry
-needs a redesign to represent one framework's internal methods. B would also copy the 161 shared
-flags into every public signature. So one new shared field would touch three frozen
-constructors, then six, then eighteen. The other choice is to move them into a shared base. At
-that point the base *is* the outer config, without the single entry point.
+**Why B.** Per-method configs are close to TRL's own shape and catch wrong-method
+parameters at construction. The location of shared fields remains open.
 
 **Why not D.** It is tempting to group the shared fields further into model, dataset and
 training specs. But the surface is shared only as a concept. TRL wants `--dataset_name`, and
@@ -780,91 +605,32 @@ LlamaFactory wants `--dataset`. TorchTune wants Hydra overrides like `model.lora
 could not use the block at all. D also costs four objects per job for one framework. And it is a
 one-way door: moving fields into `config.model` later is a breaking change.
 
-**Precedent.** The typed slot is the ordinary shape for "one of N variants, plus shared
-settings". Keras `compile(optimizer=...)` takes an `Optimizer` instance with the shared
-hyperparameters on the base class. `tf.data.Options` holds nested typed option objects
-(`autotune`, `threading`, `experimental_optimization`). The scikit-learn meta-estimators take
-estimator *objects* as parameters (`GridSearchCV(estimator=..., cv=...)`). In the Trainer's own
-API, `MLPolicy` carries an `MLPolicySource` union whose member selects the behaviour. TRL itself
-uses this shape, with one config class per trainer.
+##### Naming the trainer configs
 
-##### Naming the slot: `trainer`
-
-The slot and its classes use TRL's trainer names. TRL has one trainer per technique
-(`SFTTrainer`, `DPOTrainer`, `GRPOTrainer`), and its users already know those names. So the
-slot is `trainer`, and the Kubeflow classes are `SFTTrainer`, `DPOTrainer` and `GRPOTrainer`.
-This follows the guiding principle of this KEP: for now, stay consistent with TRL.
-
-The classes are Kubeflow-owned. They are not TRL's classes and do not import TRL. See
-[Kubeflow-owned trainer configs](#kubeflow-owned-trainer-configs).
-
-Two name clashes are known:
-
-- **TRL's own classes.** `trl.DPOTrainer` and `kubeflow.trainer.types.DPOTrainer` share a
-  name. In a notebook, the last import wins. Users who import both must use the module
-  namespace, for example `types.DPOTrainer`.
-- **The SDK `*Trainer` suffix.** In the SDK today, a `*Trainer` class (`CustomTrainer`,
-  `BuiltinTrainer`) is the object a user passes to `train(trainer=...)`. `DPOTrainer` goes one
-  level deeper, inside `TRLConfig`. So `train(trainer=...)` and `TRLConfig(trainer=...)` use
-  one word for two levels.
-
-[Open Questions](#open-questions) records both clashes. The fallback is `*Config` names such as
-`TRLDPOConfig`.
+The Kubeflow-owned classes use TRL's trainer names: `SFTTrainer`, `DPOTrainer` and
+`GRPOTrainer`. They do not import TRL. These names can clash with TRL's own classes and with
+the SDK's `*Trainer` suffix for objects passed to `train(trainer=...)`. Users importing both
+can use a module namespace. [Open Questions](#open-questions) records the naming decision.
 
 #### Wiring it up
 
-In Phase 1, `BuiltinTrainer` stays where it is and keeps its construction signature. Only its
-`config` field widens from `TorchTuneConfig` to `FrameworkConfig`. Both entry points then
-accept any framework:
+In Phase 1, `BuiltinTrainer.config` widens to
+`TorchTuneConfig | SFTTrainer | DPOTrainer | GRPOTrainer`:
 
 ```python
-BuiltinTrainer(config=TorchTuneConfig(...))   # today, still valid
-BuiltinTrainer(config=TRLConfig(...))         # new, same machinery
+BuiltinTrainer(config=TorchTuneConfig(...))
+BuiltinTrainer(config=SFTTrainer(...))
 ```
 
-Three call sites change, and each one *loses* a branch:
+The SDK identifies the supported in-tree frameworks and selects their commands and trainer
+types. The backend renders `config.to_args() + config.to_initializer_args(initializer)`.
+For TRL, `extra_args` comes before initializer flags, including
+`--output_dir=/workspace/output`.
 
-- **`get_runtime_trainer()` resolves the command through the registry.** This replaces the
-  `framework == TORCH_TUNE` branch at `utils.py:152-159` and removes
-  `constants.TORCH_TUNE_COMMAND`:
-
-  ```python
-  if config_cls := registry.get_framework(framework):
-      trainer.set_command(config_cls.command)
-  elif ml_policy.torch is not None:
-      trainer.set_command(constants.TORCH_COMMAND)
-  # ... mpi, default unchanged
-  ```
-
-- **`trainer_type` comes from the registry.** It is `BUILTIN_TRAINER` when `get_framework()`
-  finds a registered config, and `CUSTOM_TRAINER` otherwise. This replaces `utils.py:125-129` and
-  removes the `TORCH_TUNE` constant. The framework label stays the only discovery key.
-
-- **The backend has no framework branch.** One line removes the `isinstance` check at
-  `utils.py:465`, and it does not move the check to a new place. The line is
-  `trainer_cr.args = config.to_args() + config.to_initializer_args(initializer)`. `command` still
-  comes from the runtime, exactly as today.
-
-`RuntimeTrainer.command` stays the field that consumers read. It is not config-specific.
-`command[0] == "mpirun"` drives MPI detection. `get_runtime_packages` rewrites it for
-single-process. The localprocess backend joins it into an entrypoint. If we moved it onto the
-config, all of those would need a special case.
-
-After this, a new framework adds no lines to `utils.py` and none to the backends. That is the
-one-time change this KEP pays for.
-
-Two details stay the same as on the TorchTune path:
-
-- **Initializer-derived path arguments move onto the config.** Today, the backend computes
-  TorchTune's `dataset.data_files=` / `data_dir=` overrides from the HF dataset initializer.
-  These overrides become `TorchTuneConfig.to_initializer_args()`. TRL's `--model_name_or_path` /
-  `--dataset_name` are `TRLConfig.to_initializer_args()`. Both use one shared subpath helper,
-  and the backend stops knowing either spelling.
-- **`TorchTuneConfig.to_args()` delegates to the existing emitter.** `get_args_from_peft_config`
-  maps `LoraConfig` onto nested `model.*` keys. A flat `key=value` walk would emit `lora_rank=8`
-  instead of `model.lora_rank=8`, and the job would fail. The emitters move verbatim to
-  `types/torchtune.py`. They hold no Kubernetes logic. If they stayed in the backend, `types.py`
-  would have to import a backend module.
+`RuntimeTrainer.command` remains the field consumers read. TorchTune's initializer path
+overrides move to `TorchTuneConfig.to_initializer_args()`. TRL trainer configs render their
+own initializer flags using the shared subpath helper. `TorchTuneConfig.to_args()` delegates
+to the existing emitter so `LoraConfig` continues to produce nested `model.*` keys.
 
 `LoraConfig` is **not** reused for TRL. It is TorchTune-shaped. `apply_lora_to_output` and
 `quantize_base` have no TRL analogue. TRL's PEFT surface is `--use_peft` / `--lora_r` /
@@ -884,13 +650,11 @@ We selected TRL on three grounds. First, its per-method scripts cover what the S
 express at all today: DPO and GRPO. Second, it is the engine, not a wrapper. LlamaFactory and
 Axolotl are both built on the HF `Trainer` and PEFT. So an in-tree TRL trainer adds capability.
 An in-tree wrapper would add a second surface over the same engine. Third, its scripts take
-flags, so `TRLConfig` renders straight into `args`. A file-first framework would need the SDK to
+flags, so the trainer config renders straight into `args`. A file-first framework would need the SDK to
 stage a ConfigMap or volume first.
 
-Choosing TRL first closes no doors. Every alternative reaches the SDK out of tree as a
-`FrameworkConfig` subclass. That is why LlamaFactory is the reference out-of-tree framework. An
-Unsloth-accelerated image is still labelled `framework: trl`. So it resolves to the same config,
-and the user chooses it with `train(runtime=...)`. It needs no SDK field.
+An Unsloth-accelerated image can still use the `trl` framework label and be selected with
+`train(runtime=...)`.
 
 ### Migration and Backward Compatibility
 
@@ -909,54 +673,14 @@ and the user chooses it with `train(runtime=...)`. It needs no SDK field.
 | Aspect | Impact |
 |---|---|
 | `CustomTrainer`, `CustomTrainerContainer` | **No change.** All fields retained. |
-| `BuiltinTrainer` | **Construction signature unchanged**. It produces byte-identical `TrainJob` arguments for TorchTune. `config` widens to `FrameworkConfig`. Not deprecated in Phase 1. |
+| `BuiltinTrainer` | **Construction signature unchanged**. It produces byte-identical `TrainJob` arguments for TorchTune. `config` widens to `TorchTuneConfig | SFTTrainer | DPOTrainer | GRPOTrainer`. Not deprecated in Phase 1. |
 | `TorchTuneConfig` | **No change** to fields or signature. It gains two `ClassVar`s, `to_args()` and `to_initializer_args()`. Deprecated with the TorchTune runtimes. See [Deprecation](#deprecation). |
 | `TrainerClient.train()` | **No change** to the signature. |
 | `TrainJobTemplate` | **No change.** |
 | Python version | No new floor. `kw_only=True` needs 3.10, which is already the SDK's minimum. |
-| Public exports | New names only: `FrameworkConfig`, `TRLConfig`, `TRLTrainerConfig`, `SFTTrainer`, `DPOTrainer`, `GRPOTrainer`. Nothing removed or renamed. |
+| Public exports | New names only: `FrameworkConfig`, `TRLTrainerConfig`, `SFTTrainer`, `DPOTrainer`, `GRPOTrainer`. Nothing removed or renamed. |
 
-#### Phase 2: the move to `ConfigTrainer`
-
-Phase 2 is a **breaking change** for SDK users. `ConfigTrainer` replaces `BuiltinTrainer`. A
-config that works with `BuiltinTrainer` in Phase 1 must move to `ConfigTrainer`:
-
-```python
-# Phase 1
-TrainerClient().train(
-    initializer=initializer,
-    trainer=BuiltinTrainer(config=TRLConfig(...)),
-)
-
-# Phase 2
-TrainerClient().train(
-    initializer=initializer,
-    trainer=ConfigTrainer(config=TRLConfig(...)),
-)
-```
-
-What users must change:
-
-- Replace `BuiltinTrainer` with `ConfigTrainer`. The config object stays the same.
-- TorchTune users make the same change, as long as TorchTune is still supported (see
-  [Deprecation](#deprecation)).
-
-What does not change:
-
-- `TRLConfig`, its `trainer` slot and its fields.
-- The runtime, the framework label and the rendered `TrainJob`.
-
-The SDK has no written policy for breaking API changes. `RELEASE.md` only defines version
-numbers, and the SDK is at `0.x`. This KEP proposes this rule for Phase 2:
-
-1. The release that adds `ConfigTrainer` also makes `BuiltinTrainer` show a deprecation
-   warning.
-2. `BuiltinTrainer` stays for at least two SDK minor releases after that release. This is the
-   same window as the Trainer's runtime deprecation policy.
-3. After that, a minor release can remove `BuiltinTrainer`.
-
-The Phase 2 design (class names, fields, the `FuncTrainer` side) is decided in Phase 2, not
-here.
+The Phase 2 `ConfigTrainer` design is out of scope for this KEP and moves to a separate design doc that will be linked from [PR #3930](https://github.com/kubeflow/trainer/pull/3930).
 
 ### Test Plan
 
@@ -985,23 +709,24 @@ Client side:
 - `to_args()` for each of `SFTTrainer`, `DPOTrainer`, `GRPOTrainer`: the module name is
   the first element. Bools render as store_true flags. Lists expand after their flag.
 - Passing a parameter that belongs to another trainer raises `TypeError`.
-- `TRLConfig.to_initializer_args()` raises `ValueError` without an `Initializer`. With one, it
-  yields the `/workspace` model and dataset paths.
+- `TRLTrainerConfig.to_initializer_args()` raises `ValueError` without an `Initializer`. With one, it
+  yields the model and dataset paths and `--output_dir=/workspace/output`.
 - `TorchTuneConfig.to_initializer_args()` matches the `dataset.data_files=` / `data_dir=` output
   of the current backend code byte for byte.
-- `num_nodes` and `resources_per_node` never appear in `to_args()` output. `extra_args` renders
-  last.
-- `register_framework` rejects a config declaring no framework or no command.
-- `get_runtime_trainer()` resolves `trainer_type` and `command` from the registry for both
-  `torchtune` and `trl`, and falls through to torch/mpi/default for unregistered labels.
+- `num_nodes` and `resources_per_node` never appear in `to_args()` output. `extra_args` follows
+  the other `to_args()` flags but precedes the initializer flags and cannot override them.
+- `get_runtime_trainer()` resolves `trainer_type` and `command` for `torchtune` and `trl`,
+  and falls through to torch/mpi/default for other labels.
+
 - `TorchTuneConfig.to_args()` emits nested `model.*` keys for `LoraConfig`, matching the
   current emitter byte for byte.
 
 #### Integration tests
 
-- With the `trl-distributed` runtime installed, `BuiltinTrainer(config=TRLConfig(...))` resolves
+- With the `trl-distributed` runtime installed, `BuiltinTrainer(config=SFTTrainer(...))` resolves
   it by label and yields `trainer_type == BUILTIN_TRAINER`. It emits `command: [torchrun, -m]`
   with `args == config.to_args() + config.to_initializer_args(initializer)` (module name first).
+  The initializer arguments include `--output_dir=/workspace/output` and follow `extra_args`.
   This is the **cross-repo contract**: it fails if either side changes the label or the launch
   shape.
 - `BuiltinTrainer(config=TorchTuneConfig(...))` produces byte-identical `TrainJob` arguments to
@@ -1039,15 +764,13 @@ An image with no manifest is unreachable.
 
 | Phase | Contents |
 |---|---|
-| C1 | `FrameworkConfig`, the registry, `TorchTuneConfig` migrated onto it, `BuiltinTrainer.config` widened, the three call-site changes, and unit tests. No user-visible change yet. |
-| C2 | `TRLConfig` and the three trainer configs. Public exports. Integration tests, including the cross-repo contract |
-| C3 | Docs on sdk.kubeflow.org and an operator guide for building a runtime image for a new framework |
+| C1 | `FrameworkConfig`, `TorchTuneConfig` migrated onto it, `BuiltinTrainer.config` widened, call-site changes, and unit tests. No user-visible change yet. |
+| C2 | The three TRL trainer configs, public exports and integration tests, including the cross-repo contract. |
+| C3 | SDK documentation for TRL. |
 
-C1 is a pure refactor with no behaviour change, so it can merge on its own. C2 makes TRL
-reachable from Python.
+C1 is a pure refactor with no behaviour change. C2 makes TRL reachable from Python.
 
-C1 to C3 are Phase 1. Phase 2 (`ConfigTrainer`) is planned after them, in this KEP or a
-follow-up KEP. It does not block any C phase.
+The Phase 2 `ConfigTrainer` design is out of scope for this KEP and moves to a separate design doc that will be linked from [PR #3930](https://github.com/kubeflow/trainer/pull/3930).
 
 ### Graduation Criteria
 
@@ -1057,24 +780,17 @@ follow-up KEP. It does not block any C phase.
   default. A two-node TRL job completes with `world_size == numNodes × numProcPerNode`. E2E
   verifies this value, and does not rely on the job status. The torch plugin is unchanged, and a
   test asserts it.
-- *Client:* `FrameworkConfig` and the registry are implemented. `TorchTuneConfig` runs through
-  them with byte-identical output. `TRLConfig` with SFT is exported and works end to end. All
-  existing tests pass.
+- *Client:* `FrameworkConfig` is implemented. `TorchTuneConfig` produces byte-identical output.
+  `SFTTrainer` is exported and works end to end. All existing tests pass.
 
 **Beta**
 
 - `dpo` and `grpo` exercised end to end, not only `sft`.
-- An out-of-tree config, published **paired with an out-of-tree runtime image**. This proves both
-  halves of the extension path. LlamaFactory is the reference: it is torchrun-wrapped rather
-  than torchrun-native.
-- The torchrun-first launch pattern documented on kubeflow.org as operator guidance for building
-  a runtime image.
-- SDK reference docs for `TRLConfig` and the trainer configs.
+- SDK reference docs for the trainer configs.
 
 **GA**
 
-- `TRLConfig` stable for a release, with the TRL version pin exercised by CI on every bump.
-- At least one community `FrameworkConfig` subclass in the wild.
+- TRL trainer configs stable for a release, with the TRL version pin exercised by CI on every bump.
 - A runtime can report its achieved world size to `TrainJob` status. Then a run that degrades
   silently is observable (see [Open Questions](#open-questions)).
 
@@ -1099,9 +815,8 @@ deprecation follows the
 5. The TorchTune runtimes can be removed two Trainer minor releases after the deprecation, not
    earlier.
 
-`TorchTuneConfig` stays in the SDK until its runtimes are removed. It then follows the same
-SDK rule as `BuiltinTrainer` in [Phase 2](#phase-2-the-move-to-configtrainer): a deprecation
-warning first, and removal no earlier than two SDK minor releases later.
+`TorchTuneConfig` stays in the SDK until its runtimes are removed. Its eventual removal needs
+an SDK deprecation plan.
 
 ## Open Questions
 
@@ -1119,13 +834,8 @@ this when a second config-driven framework is in scope.
    scope here. But without it, "the TrainJob succeeded" is not evidence that distributed
    training happened. [KEP-2779](../2779-trainjob-progress/README.md) already establishes a
    runtime→status channel that this mechanism could reuse.
-2. **How far does dynamic registration go?** *Partly answered.* The SDK registry in this KEP
-   is explicit: importing a config registers it. The server side shows that a new runtime needs
-   no control-plane registration, only an image and a manifest. Open:
-   - Should the SDK discover frameworks automatically, for example through Python entry
-     points, instead of by import?
-   - Should the Trainer *provision* runtimes for frameworks it does not ship, for example from
-     a catalog CR?
+2. **Dynamic registration is out of scope for phase 1.**
+
 3. **Should accelerate get its own plugin later?** The launcher-only options are in
    [What torchrun gives up](#what-torchrun-gives-up). They are an accelerate config file per
    job, the Megatron-LM plugin and TPU. These options are the reasons the question will return.
@@ -1148,22 +858,21 @@ this when a second config-driven framework is in scope.
    which may justify a second TRL runtime. Deferred until there is a working GRPO E2E to measure.
 7. **Which frameworks after TRL?** This KEP ships only TRL in tree. LlamaFactory, Axolotl and
    Unsloth are candidates (see [Which framework, and why TRL](#which-framework-and-why-trl)).
-   Open: which of them, if any, Kubeflow ships in tree, and which stay out of tree as a
-   `FrameworkConfig` subclass. An open point from the call: Unsloth may fit better as an option
+   Open: which of them, if any, Kubeflow ships in tree. An open point from the call: Unsloth may fit better as an option
    of the TRL runtime than as a separate framework.
 8. **Which TRL trainers after SFT, DPO and GRPO?** TRL also has stable `RewardTrainer` and
    `RLOOTrainer`, each with a `trl/scripts/` module. `KTOTrainer` is exported at the top level,
    but a copy also exists under `trl/experimental/`, so its status needs a check. ORPO is
    experimental. Open: which of these Kubeflow adds, and when.
-9. **Are the `*Trainer` slot names final?** The call chose TRL's trainer names (`DPOTrainer`).
-   Two clashes are known (see [Naming the slot: `trainer`](#naming-the-slot-trainer)):
-   `trl.DPOTrainer` in the same notebook, and the SDK's `*Trainer` suffix for objects passed to
-   `train(trainer=...)`. The fallback is `*Config` names such as `TRLDPOConfig`. This needs a
-   decision before the first release, because public names are frozen once shipped.
-10. **Is the Phase 2 deprecation rule right?** The SDK has no written policy for breaking
-    changes. This KEP proposes a warning first, and removal no earlier than two SDK minor
-    releases later (see [Phase 2](#phase-2-the-move-to-configtrainer)). Maintainers should
-    approve the rule or name a better one.
+9. **Are the `*Trainer` config names final?** The names can clash with TRL's classes and
+   the SDK's `*Trainer` suffix. The fallback is `*Config` names such as `TRLDPOConfig`.
+10. **What deprecation rule should Phase 2 use?** The SDK has no written policy for breaking
+    changes. The Phase 2 `ConfigTrainer` design is out of scope for this KEP and moves to a separate design doc that will be linked from [PR #3930](https://github.com/kubeflow/trainer/pull/3930).
+11. **Where should shared and placement fields live?** Options for shared fields such as
+    `learning_rate` and `num_train_epochs` include copying them onto each trainer config or
+    using the shared base `TRLTrainerConfig`. Placement fields such as `num_nodes` and
+    `resources_per_node` could also go on `BuiltinTrainer`.
+
 ## Implementation History
 
 - **2026-02-11**: KEP drafted in `kubeflow/sdk` as `docs/proposals/285-specialized-trainers`,
@@ -1176,10 +885,8 @@ this when a second config-driven framework is in scope.
   It confirmed torchrun as the launcher and recorded the `accelerate launch` route as a
   limitation.
 - **2026-08-30**: config-shape options compared in a
-  [design note](https://claude.ai/code/artifact/29468417-11ca-42d8-a8d2-b23c0939a14c). We chose
+  design note. We chose
   the typed slot.
-- **2026-09-09**: model and dataset come from `Initializer` only, as for TorchTune. `TRLConfig`
-  has no string fields.
 - **2026-09-02**: reviewed on the Kubeflow Trainer community call. The client-side design here
   supersedes the parallel SDK proposal in
   [sdk#627](https://github.com/kubeflow/sdk/pull/627), which covered the same ground. Agreed:
@@ -1187,11 +894,14 @@ this when a second config-driven framework is in scope.
   the general SDK trainer hierarchy inherited from sdk#285. Give `TRLConfig` a typed per-method
   slot instead of a flat config with a method enum. Do **not** mirror TorchTune's
   per-model-family runtime layout, because the model family is not a TRL axis.
+- **2026-09-09**: model and dataset come from `Initializer` only, as for TorchTune. `TRLConfig`
+  has no string fields.
 - **2026-10**: reviewed on the Kubeflow Trainer community call, with the goal to merge in
   November. Agreed: Phase 1 ships TRL through `BuiltinTrainer`, and the `ConfigTrainer`
   refactor is Phase 2 or a follow-up KEP. TRL is not supported in both trainers. The slot uses
   TRL's trainer names (`trainer=DPOTrainer(...)`). Kubeflow owns its config classes, with a
   subset of TRL's fields. TorchTune is deprecated once TRL lands. The server side is unchanged.
+- **2026-12-16**: reviewed on the Kubeflow SDK call. Agreed: remove the client-side registry (dynamic registration is out of scope for phase 1); drop the `TRLConfig` wrapper, so `BuiltinTrainer.config` is `TorchTuneConfig | SFTTrainer | DPOTrainer | GRPOTrainer`; move the Phase 2 `ConfigTrainer` design to a separate doc. Open: where the shared and placement fields go.
 
 ## Drawbacks
 
@@ -1199,15 +909,11 @@ this when a second config-driven framework is in scope.
   must track upstream. TRL moves fast: it moved PPO to a new location in a minor release. To
   reduce this risk, the pin lives in an image and in a proof script that CI runs, not in the
   control plane.
-- **The SDK gains an indirection.** `BuiltinTrainer.config` is no longer one concrete type. To
-  read the code, you must follow the registry to find what a label resolves to. The
-  alternative is a branch per framework in shared code, which is what this replaces.
+
+
 - **Two repositories must stay in step** on the framework label and the launch shape. One
   integration test asserts the contract, but it can only run where both are installed.
-- **Phase 1 TRL users must change their code in Phase 2.** TRL is not supported in both
-  `BuiltinTrainer` and `ConfigTrainer`, so these users must replace `BuiltinTrainer` with
-  `ConfigTrainer`. We accept this cost because users get TRL now, without waiting for the
-  refactor. The change is one class name, and the config stays the same.
+
 
 ## Alternatives
 
@@ -1221,10 +927,8 @@ cannot be typed. Also, someone must maintain the runtime map by hand anyway. See
 
 ### B. Top-level per-method configs
 
-`BuiltinTrainer(config=GRPOTrainer(...))`, with no outer TRL config. This shape reads best at
-the call site. But three classes would claim the `trl` label, in a registry keyed to one config
-per framework. The 161 shared flags would then be frozen again in every public signature, or
-moved into a base. That base then *is* the outer config. See
+`BuiltinTrainer(config=GRPOTrainer(...))` is the chosen shape. It provides typed per-method
+fields and a flat call. The location of shared and placement fields remains open. See
 [Choosing the config shape](#choosing-the-config-shape).
 
 ### D. Shared model, dataset and training specs
@@ -1240,10 +944,8 @@ The trainer does nothing different per framework. It passes `command` and `to_ar
 backend. So a subclass per framework would put into the type hierarchy a distinction that exists
 only in data. It also makes every framework a new exported class name and frozen public API. It
 would also deprecate `BuiltinTrainer` for a `TorchTuneTrainer` successor, with no change in
-behaviour. Phase 2 replaces `BuiltinTrainer` too. But it uses one `ConfigTrainer` for all
-config-driven frameworks, not one class per framework. *What it gets right:* typed
-per-framework fields and a flatter call. The accepted design keeps the typed fields, on the
-config. The cost is one level of nesting.
+behaviour. *What it gets right:* typed per-framework fields and a flatter call. The accepted
+design keeps the typed fields on the config. The Phase 2 `ConfigTrainer` design is out of scope for this KEP and moves to a separate design doc that will be linked from [PR #3930](https://github.com/kubeflow/trainer/pull/3930).
 
 ### One runtime per base model, mirroring TorchTune
 
@@ -1277,7 +979,7 @@ version in the controller's release cycle.
   proposal), [sdk#310 registry PoC](https://github.com/kubeflow/sdk/pull/310)
 - Proof of concept: [`poc/trl-torch-plugin`](https://github.com/YassinNouh21/trainer/tree/01b96f38608467d96acfc01c7500d49ebeca5d6f)
   — the TRL image, runtime manifest, example TrainJob and the launch-path proof script
-- Config-shape comparison: [design note](https://claude.ai/code/artifact/29468417-11ca-42d8-a8d2-b23c0939a14c)
+- Config-shape comparison: design note
 - [Runtime guide — the framework label](https://www.kubeflow.org/docs/components/trainer/operator-guides/runtime/)
 - [SDK types](https://github.com/kubeflow/sdk/blob/main/kubeflow/trainer/types/types.py),
   [SDK TrainerClient](https://github.com/kubeflow/sdk/blob/main/kubeflow/trainer/api/trainer_client.py)
