@@ -503,3 +503,92 @@ def test_download_dataset_does_not_delete_preexisting_service_account():
             cache_initializer_instance.download_dataset()
 
         mock_core_v1.delete_namespaced_service_account.assert_not_called()
+
+
+def test_download_dataset_keeps_service_account_when_lws_create_fails():
+    """Once the LeaderWorkerSet create has been attempted its Pods may already
+    use the ServiceAccount, so a failure there must not delete it."""
+    cache_initializer_instance = CacheInitializer()
+
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "lws-failure-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client"
+    ) as mock_client:
+        mock_core_v1 = MagicMock()
+        mock_custom_api = MagicMock()
+        mock_client.CoreV1Api.return_value = mock_core_v1
+        mock_client.CustomObjectsApi.return_value = mock_custom_api
+        mock_core_v1.create_namespaced_service_account.return_value = MagicMock(
+            metadata=MagicMock(uid="sa-uid-123")
+        )
+        mock_custom_api.get_namespaced_custom_object.return_value = {
+            "apiVersion": "trainer.kubeflow.org/v1alpha1",
+            "kind": "TrainJob",
+            "metadata": {"name": "lws-failure-job", "uid": "test-uid"},
+        }
+        mock_custom_api.create_namespaced_custom_object.side_effect = ApiException(
+            status=500, reason="InternalError"
+        )
+
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
+
+        mock_core_v1.create_namespaced_service.assert_called_once()
+        mock_custom_api.create_namespaced_custom_object.assert_called_once()
+        mock_core_v1.delete_namespaced_service_account.assert_not_called()
+
+
+def test_download_dataset_keeps_service_account_when_lws_never_becomes_ready():
+    """A failure while waiting for the LeaderWorkerSet leaves the Pods running
+    against the ServiceAccount, so the rollback must not delete it."""
+    cache_initializer_instance = CacheInitializer()
+
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "lws-not-ready-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client"
+    ) as mock_client:
+        mock_core_v1 = MagicMock()
+        mock_custom_api = MagicMock()
+        mock_client.CoreV1Api.return_value = mock_core_v1
+        mock_client.CustomObjectsApi.return_value = mock_custom_api
+        mock_core_v1.create_namespaced_service_account.return_value = MagicMock(
+            metadata=MagicMock(uid="sa-uid-123")
+        )
+        mock_custom_api.get_namespaced_custom_object.side_effect = [
+            {
+                "apiVersion": "trainer.kubeflow.org/v1alpha1",
+                "kind": "TrainJob",
+                "metadata": {"name": "lws-not-ready-job", "uid": "test-uid"},
+            },
+            ApiException(status=500, reason="InternalError"),
+        ]
+
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
+
+        mock_custom_api.create_namespaced_custom_object.assert_called_once()
+        mock_core_v1.delete_namespaced_service_account.assert_not_called()
