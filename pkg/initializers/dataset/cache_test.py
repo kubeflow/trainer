@@ -400,7 +400,8 @@ def test_download_dataset_stops_when_train_job_lookup_fails():
             status=404, reason="NotFound"
         )
 
-        cache_initializer_instance.download_dataset()
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
 
         mock_core_v1.create_namespaced_service_account.assert_not_called()
         mock_custom_api.create_namespaced_custom_object.assert_not_called()

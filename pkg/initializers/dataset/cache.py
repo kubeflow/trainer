@@ -132,7 +132,7 @@ class CacheInitializer(utils.DatasetProvider):
             )
         except ApiException as e:
             logging.error(f"Failed to get TrainJob {train_job_name}: {e}")
-            return
+            raise
 
         created_service_account_uid = None
 
@@ -154,9 +154,7 @@ class CacheInitializer(utils.DatasetProvider):
                 created_service_account = core_v1.create_namespaced_service_account(
                     namespace=namespace, body=service_account
                 )
-                created_service_account_uid = getattr(
-                    getattr(created_service_account, "metadata", None), "uid", None
-                )
+                created_service_account_uid = created_service_account.metadata.uid
                 logging.info(f"Created ServiceAccount {service_account.metadata.name}")
             except ApiException as e:
                 if e.status == 409:
@@ -300,6 +298,10 @@ class CacheInitializer(utils.DatasetProvider):
                     )
                 else:
                     raise e
+
+            # From here on the LeaderWorkerSet may exist and its pods use the
+            # ServiceAccount, so a later failure must not delete it.
+            created_service_account_uid = None
 
             # Create the LeaderWorkerSet last, so a failure to create the Service
             # cannot leave a running workload behind.
