@@ -38,7 +38,7 @@ runtimes. For the example below, you need:
   - `TrainJobStatus` (beta, enabled by default in Kubeflow Trainer 2.5)
 
   ```text
-  --feature-gates=OptimizationJob=true
+  --feature-gates=TrainJobStatus=true,OptimizationJob=true
   ```
 
   With Helm, set `manager.config.featureGates.OptimizationJob=true` (and
@@ -68,8 +68,9 @@ algorithm resources are created in the same namespace as the OptimizationJob.
    next parameter assignments.
 3. It creates TrainJobs from `spec.trainJobTemplate`, injecting each selected parameter as
    `KUBEFLOW_TRAINER_OPT_<PARAMETER_NAME>` into the trainer's environment, with the parameter
-   name uppercased. For example, `learning_rate` is injected as
-   `KUBEFLOW_TRAINER_OPT_LEARNING_RATE`. Parameter names may contain only letters, digits, and
+   name uppercased starting in Trainer 2.5. For example, `learning_rate` is injected as
+   `KUBEFLOW_TRAINER_OPT_LEARNING_RATE`. Trainer 2.4 preserves the parameter name's case
+   (`KUBEFLOW_TRAINER_OPT_learning_rate`). Parameter names may contain only letters, digits, and
    underscores, and must stay unique when uppercased, so `lr` and `LR` cannot be used together.
    Do not set your own `KUBEFLOW_TRAINER_OPT_*` env vars in the template.
 4. Trials report objective metrics through the TrainJob status server. The controller compares
@@ -98,15 +99,20 @@ The following example fits a linear regression model to fixed synthetic data, th
 mean squared error on separate validation inputs as `validation_loss`. It searches learning
 rate and epoch count across four trials, with at most two running concurrently. It uses one
 CPU per trial, requires no dataset downloads, and overrides the runtime's image and command
-with a Python standard-library workload. It does not launch distributed worker processes.
+with a Python script that installs the Kubeflow SDK to report metrics. It does not launch
+distributed worker processes.
 
-From a local checkout of the repository, apply the manifest:
+Use the example that matches your controller version so the training script reads the correct
+environment variables. For Trainer 2.4, use the
+[2.4 example manifest](https://github.com/kubeflow/trainer/blob/v2.4.0/examples/optimizationjob/random-search.yaml).
+
+From the matching checkout, apply the manifest:
 
 ```bash
 kubectl apply -f examples/optimizationjob/random-search.yaml
 ```
 
-The complete manifest is shown below so it can also be saved and applied independently:
+For Trainer 2.5 and later, you can also save and apply the manifest below:
 
 ```{literalinclude} ../../examples/optimizationjob/random-search.yaml
 :language: yaml
