@@ -128,17 +128,11 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 			r.recorder.Eventf(&trainJob, nil, corev1.EventTypeWarning, "TrainJobResourcesCreationFailed", "Reconciling", message)
 		}
-		if statusErr := setTrainJobStatus(ctx, runtime, &trainJob); statusErr != nil {
-			err = errors.Join(err, statusErr)
-		}
 	}
 
 	suspendedCondition(&trainJob, &conditions)
 
-	// The deadline is reconciled before the status is built, so that the Failed condition it
-	// may set is captured in the apply configuration.
 	deadlineResult := r.reconcileDeadline(ctx, &trainJob, &conditions)
-
 	statusApply, statusErr := trainJobStatus(ctx, runtime, &trainJob, conditions)
 	if statusErr != nil {
 		err = errors.Join(err, statusErr)
