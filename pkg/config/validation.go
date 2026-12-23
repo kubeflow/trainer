@@ -17,6 +17,8 @@ limitations under the License.
 package config
 
 import (
+	"fmt"
+
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
@@ -62,6 +64,21 @@ func validate(cfg *configapi.Configuration) field.ErrorList {
 		}
 		if cfg.StatusServer.Burst != nil && *cfg.StatusServer.Burst < 0 {
 			allErrs = append(allErrs, field.Invalid(field.NewPath("statusServer", "burst"), *cfg.StatusServer.Burst, "must be greater than or equal to 0"))
+		}
+	}
+
+	// Validate search algorithm resources: the API server would reject the search algorithm
+	// Deployment of every OptimizationJob, and only the controller logs would show why.
+	if cfg.OptimizationJob != nil && cfg.OptimizationJob.SearchAlgorithm != nil && cfg.OptimizationJob.SearchAlgorithm.Resources != nil {
+		resources := cfg.OptimizationJob.SearchAlgorithm.Resources
+		path := field.NewPath("optimizationJob", "searchAlgorithm", "resources")
+		if len(resources.Claims) > 0 {
+			allErrs = append(allErrs, field.Forbidden(path.Child("claims"), "claims are not supported"))
+		}
+		for name, request := range resources.Requests {
+			if limit, ok := resources.Limits[name]; ok && request.Cmp(limit) > 0 {
+				allErrs = append(allErrs, field.Invalid(path.Child("requests").Key(string(name)), request.String(), fmt.Sprintf("must be less than or equal to %s limit of %s", name, limit.String())))
+			}
 		}
 	}
 

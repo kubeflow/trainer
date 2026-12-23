@@ -46,7 +46,8 @@ runtimes. For the example below, you need:
   [TrainJob progress and training metrics](trainjob-progress.md) for status server prerequisites
   and configuration.
 - Capacity for two concurrent trials requesting one CPU and 256 MiB of memory each, with a
-  512 MiB memory limit, plus the search algorithm Pod. The cluster must be able to pull the
+  512 MiB memory limit, plus the search algorithm Pod, which by default requests 50m CPU and
+  100 MiB of memory, with limits of 500m CPU and 256 MiB. The cluster must be able to pull the
   example's Python image and `ghcr.io/kubeflow/katib/suggestion-optuna:v0.19.0`.
 
 Check the installed resources:
@@ -138,6 +139,45 @@ each suggestion still runs as a separate trial.
 
 The OptimizationJob spec is immutable. To change the objective, search space, trial budget,
 or workload template, create a new OptimizationJob.
+
+## Configure the search algorithm Pod
+
+Cluster operators can set the compute resources and the placement of the search algorithm Pod in
+the [controller manager configuration](../operator-guides/installation.md). The settings apply to
+every OptimizationJob in the cluster. For example, to run the Pod on tainted CPU nodes:
+
+```yaml
+apiVersion: config.trainer.kubeflow.org/v1alpha1
+kind: Configuration
+optimizationJob:
+  searchAlgorithm:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    nodeSelector:
+      pool: cpu
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: training
+        effect: NoSchedule
+```
+
+`affinity` is also supported. With Helm, set the same fields under
+`manager.config.optimizationJob.searchAlgorithm`.
+
+If you set `resources`, it replaces the default requests and limits as a whole. Set
+`resources: {}` to run the Pod without them.
+
+:::{warning}
+Restart the controller manager to apply a change. The new settings also roll out to the search
+algorithm Pods of running OptimizationJobs, which restarts them and can stall the search. Change
+the settings when no search is running.
+:::
 
 ## Report the objective metric
 

@@ -163,3 +163,35 @@ tests:
       - matchRegex:
           path: data["controller_manager_config.yaml"]
           pattern: "FeatOn: true"
+
+  - it: should not set optimizationJob by default
+    asserts:
+      - notMatchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "optimizationJob:"
+
+  - it: should set the search algorithm configuration
+    set:
+      manager.config.optimizationJob.searchAlgorithm:
+        resources:
+          requests:
+            cpu: 200m
+        nodeSelector:
+          pool: cpu
+        tolerations:
+          - key: dedicated
+            operator: Exists
+            effect: NoSchedule
+    asserts:
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "optimizationJob: *\n +searchAlgorithm:"
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "cpu: 200m"
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "pool: cpu"
+      - matchRegex:
+          path: data["controller_manager_config.yaml"]
+          pattern: "key: dedicated"

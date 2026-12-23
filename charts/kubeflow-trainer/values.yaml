@@ -171,6 +171,8 @@ manager:
       qps: 5
       # -- Burst rate limit for the TrainJob status server API client, used for both token reviews and status updates
       burst: 10
+    # -- OptimizationJob controller configuration. Use `searchAlgorithm` to set the `resources`, `nodeSelector`, `affinity`, and `tolerations` of the search algorithm Pod.
+    optimizationJob: {}
     featureGates: {}
 
   # -- PodDisruptionBudget for manager pods. Disabled by default (no behavior change).

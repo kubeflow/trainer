@@ -20,12 +20,13 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 
+	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/features"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 )
 
-func SetupControllers(mgr ctrl.Manager, runtimes map[string]runtime.Runtime, options controller.Options, suggestionClient SearchAlgorithmClient) (string, error) {
+func SetupControllers(mgr ctrl.Manager, runtimes map[string]runtime.Runtime, options controller.Options, cfg *configapi.Configuration, suggestionClient SearchAlgorithmClient) (string, error) {
 	runtimeRec := NewTrainingRuntimeReconciler(
 		mgr.GetClient(),
 		mgr.GetEventRecorder("trainer-trainingruntime-controller"),
@@ -54,6 +55,7 @@ func SetupControllers(mgr ctrl.Manager, runtimes map[string]runtime.Runtime, opt
 			mgr.GetEventRecorder("optimizationjob-controller"),
 			suggestionClient,
 			mgr.GetAPIReader(),
+			cfg.OptimizationJob,
 		).SetupWithManager(mgr, options); err != nil {
 			return trainer.OptimizationJobKind, err
 		}

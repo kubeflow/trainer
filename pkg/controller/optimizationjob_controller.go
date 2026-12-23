@@ -45,6 +45,7 @@ import (
 	ctrlpkg "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	optimizationjob "github.com/kubeflow/trainer/v2/pkg/util/optimizationjob"
@@ -72,6 +73,7 @@ type OptimizationJobReconciler struct {
 	Recorder              events.EventRecorder
 	SearchAlgorithmClient SearchAlgorithmClient
 	APIReader             client.Reader
+	Config                *configapi.OptimizationJobConfig
 	clock                 clock.PassiveClock
 	expectationsMu        sync.Mutex
 	pendingTrials         map[types.NamespacedName]*trialCreationExpectations
@@ -99,6 +101,7 @@ func NewOptimizationJobReconciler(
 	recorder events.EventRecorder,
 	algorithmClient SearchAlgorithmClient,
 	apiReader client.Reader,
+	cfg *configapi.OptimizationJobConfig,
 ) *OptimizationJobReconciler {
 	if algorithmClient == nil {
 		algorithmClient = &DefaultSearchAlgorithmClient{}
@@ -111,6 +114,7 @@ func NewOptimizationJobReconciler(
 		Recorder:              recorder,
 		SearchAlgorithmClient: algorithmClient,
 		APIReader:             apiReader,
+		Config:                cfg,
 		clock:                 clock.RealClock{},
 		pendingTrials:         make(map[types.NamespacedName]*trialCreationExpectations),
 	}
@@ -667,7 +671,6 @@ func (r *OptimizationJobReconciler) constructAlgorithmDeployment(optJob *trainer
 		constants.OptimizationJobComponentLabel: constants.SearchAlgorithmComponent,
 	}
 
-	// TODO: Allow users to configure the Optuna suggestion deployment (e.g., resources, tolerations, affinity).
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -707,6 +710,16 @@ func (r *OptimizationJobReconciler) constructAlgorithmDeployment(optJob *trainer
 				},
 			},
 		},
+	}
+	if r.Config != nil && r.Config.SearchAlgorithm != nil {
+		cfg := r.Config.SearchAlgorithm.DeepCopy()
+		podSpec := &deploy.Spec.Template.Spec
+		podSpec.NodeSelector = cfg.NodeSelector
+		podSpec.Affinity = cfg.Affinity
+		podSpec.Tolerations = cfg.Tolerations
+		if cfg.Resources != nil {
+			podSpec.Containers[0].Resources = *cfg.Resources
+		}
 	}
 	deploy.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("Deployment"))
 

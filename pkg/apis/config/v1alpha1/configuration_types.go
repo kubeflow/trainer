@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	configv1alpha1 "k8s.io/component-base/config/v1alpha1"
 )
@@ -64,6 +65,10 @@ type Configuration struct {
 	// statusServer provides configuration options for the Runtime Status Server.
 	// +optional
 	StatusServer *StatusServer `json:"statusServer,omitempty"`
+
+	// optimizationJob provides configuration options for the OptimizationJob controller.
+	// +optional
+	OptimizationJob *OptimizationJobConfig `json:"optimizationJob,omitempty"`
 
 	// featureGates is a map of feature names to bools that allows to override the
 	// default enablement status of a feature.
@@ -242,6 +247,38 @@ type StatusServer struct {
 	// +optional
 	// +kubebuilder:default=10
 	Burst *int32 `json:"burst,omitempty"`
+}
+
+// OptimizationJobConfig provides configuration options for the OptimizationJob controller.
+type OptimizationJobConfig struct {
+	// searchAlgorithm configures the search algorithm Pod that the controller creates
+	// for each OptimizationJob.
+	// +optional
+	SearchAlgorithm *SearchAlgorithmConfig `json:"searchAlgorithm,omitempty"`
+}
+
+// SearchAlgorithmConfig configures the search algorithm Pod of every OptimizationJob.
+type SearchAlgorithmConfig struct {
+	// resources defines the compute resources of the search algorithm container.
+	// If set, it replaces the default as a whole. Set it to {} to run the container
+	// without requests and limits.
+	// Defaults to requests of 50m CPU and 100Mi memory, and limits of 500m CPU and 256Mi memory.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// nodeSelector defines the node labels that a node must have to run the search algorithm Pod.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// affinity defines the scheduling affinity of the search algorithm Pod.
+	// +optional
+	Affinity *corev1.Affinity `json:"affinity,omitempty"`
+
+	// tolerations defines the tolerations of the search algorithm Pod.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=128
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 const (
