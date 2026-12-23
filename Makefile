@@ -106,6 +106,8 @@ golangci-lint-install: ## Download golangci-lint locally if required.
 	@GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
 .PHONY: golangci-lint-kal
+# Build with the Go version from go.mod, since golangci-lint can't lint a module that targets a newer Go version.
+golangci-lint-kal: export GOTOOLCHAIN := go$(shell awk '/^go / {print $$2}' $(PROJECT_DIR)/go.mod)
 golangci-lint-kal: ## Build golangci-lint-kal from custom configuration.
 	cd $(PROJECT_DIR)/hack; $(GOLANGCI_LINT) custom; mv bin/golangci-lint-kube-api-linter $(LOCALBIN)/
 
