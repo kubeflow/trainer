@@ -75,7 +75,15 @@ func validate(cfg *configapi.Configuration) field.ErrorList {
 		if len(resources.Claims) > 0 {
 			allErrs = append(allErrs, field.Forbidden(path.Child("claims"), "claims are not supported"))
 		}
+		for name, limit := range resources.Limits {
+			if limit.Sign() < 0 {
+				allErrs = append(allErrs, field.Invalid(path.Child("limits").Key(string(name)), limit.String(), "must be greater than or equal to 0"))
+			}
+		}
 		for name, request := range resources.Requests {
+			if request.Sign() < 0 {
+				allErrs = append(allErrs, field.Invalid(path.Child("requests").Key(string(name)), request.String(), "must be greater than or equal to 0"))
+			}
 			if limit, ok := resources.Limits[name]; ok && request.Cmp(limit) > 0 {
 				allErrs = append(allErrs, field.Invalid(path.Child("requests").Key(string(name)), request.String(), fmt.Sprintf("must be less than or equal to %s limit of %s", name, limit.String())))
 			}

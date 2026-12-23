@@ -96,6 +96,40 @@ func TestValidate(t *testing.T) {
 				},
 			},
 		},
+		"invalid search algorithm resources with a negative request": {
+			cfg: &configapi.Configuration{
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("-1")},
+						},
+					},
+				},
+			},
+			wantErr: field.ErrorList{
+				&field.Error{
+					Type:  field.ErrorTypeInvalid,
+					Field: "optimizationJob.searchAlgorithm.resources.requests[cpu]",
+				},
+			},
+		},
+		"invalid search algorithm resources with a negative limit": {
+			cfg: &configapi.Configuration{
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("-1")},
+						},
+					},
+				},
+			},
+			wantErr: field.ErrorList{
+				&field.Error{
+					Type:  field.ErrorTypeInvalid,
+					Field: "optimizationJob.searchAlgorithm.resources.limits[cpu]",
+				},
+			},
+		},
 		"invalid search algorithm resources with claims": {
 			cfg: &configapi.Configuration{
 				OptimizationJob: &configapi.OptimizationJobConfig{

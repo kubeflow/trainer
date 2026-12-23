@@ -171,7 +171,8 @@ optimizationJob:
 `manager.config.optimizationJob.searchAlgorithm`.
 
 If you set `resources`, it replaces the default requests and limits as a whole. Set
-`resources: {}` to run the Pod without them.
+`resources: {}` to run the Pod without them, for example when the `LimitRange` of a namespace should
+set them instead.
 
 :::{warning}
 Restart the controller manager to apply a change. The new settings also roll out to the search
