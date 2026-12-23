@@ -299,6 +299,15 @@ tests:
             emptyDir: {}
           count: 1
 
+  - it: Should mount the configured Secret if `manager.config.certManagement.secretName` is set
+    template: manager/deployment.yaml
+    set:
+      manager.config.certManagement.secretName: custom-webhook-secret
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name=="webhook-cert")].secret.secretName
+          value: custom-webhook-secret
+
   - it: Should add nodeSelector if `controller.nodeSelector` is set
     template: manager/deployment.yaml
     set:
