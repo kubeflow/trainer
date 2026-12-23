@@ -1496,6 +1496,101 @@ trainJob-node-1-0.trainJob slots=1
 	}
 }
 
+// TestBuildExistingSSHAuthSecret checks that only a Secret that the TrainJob controls is reused.
+func TestBuildExistingSSHAuthSecret(t *testing.T) {
+	sshAuthSecretInfo := func() *runtime.Info {
+		return &runtime.Info{
+			RuntimePolicy: runtime.RuntimePolicy{
+				MLPolicySource: utiltesting.MakeMLPolicySourceWrapper().
+					MPIPolicy(ptr.To[int32](1), trainer.MPIImplementationOpenMPI, nil, nil).
+					Obj(),
+			},
+			TemplateSpec: runtime.TemplateSpec{
+				PodSets: []runtime.PodSet{{
+					Name:      constants.Node,
+					Endpoints: func(yield func(string) bool) { yield("trainJob-node-0-0.trainJob") },
+				}},
+			},
+		}
+	}
+
+	cases := map[string]struct {
+		info        *runtime.Info
+		trainJob    *trainer.TrainJob
+		objs        []client.Object
+		wantObjects []apiruntime.Object
+		wantError   error
+	}{
+		"Secret controlled by the TrainJob is kept": {
+			info: sshAuthSecretInfo(),
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
+				UID("trainJob").
+				Obj(),
+			objs: []client.Object{
+				utiltesting.MakeSecretWrapper(sshAuthSecretName("trainJob"), metav1.NamespaceDefault).
+					WithImmutable(true).
+					WithType(corev1.SecretTypeSSHAuth).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
+					Obj(),
+			},
+			wantObjects: []apiruntime.Object{
+				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
+					WithData(map[string]string{constants.MPIHostfileName: "trainJob-node-0-0.trainJob slots=1\n"}).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
+					Obj(),
+			},
+		},
+		"Secret of a deleted TrainJob with the same name is refused": {
+			info: sshAuthSecretInfo(),
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
+				UID("trainJob").
+				Obj(),
+			objs: []client.Object{
+				utiltesting.MakeSecretWrapper(sshAuthSecretName("trainJob"), metav1.NamespaceDefault).
+					WithImmutable(true).
+					WithType(corev1.SecretTypeSSHAuth).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "deleted").
+					Obj(),
+			},
+			wantError: errorSSHAuthSecretNotControlledByTrainJob,
+		},
+		"Secret without a controller is refused": {
+			info: sshAuthSecretInfo(),
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
+				UID("trainJob").
+				Obj(),
+			objs: []client.Object{
+				utiltesting.MakeSecretWrapper(sshAuthSecretName("trainJob"), metav1.NamespaceDefault).
+					WithImmutable(true).
+					WithType(corev1.SecretTypeSSHAuth).
+					Obj(),
+			},
+			wantError: errorSSHAuthSecretNotControlledByTrainJob,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+			cli := utiltesting.NewClientBuilder().WithObjects(tc.objs...).Build()
+			p, err := New(ctx, cli, nil, nil)
+			if err != nil {
+				t.Fatalf("Failed to initialize MPI plugin: %v", err)
+			}
+			objs, err := p.(framework.ComponentBuilderPlugin).Build(ctx, tc.info, tc.trainJob)
+			if diff := gocmp.Diff(tc.wantError, err, cmpopts.EquateErrors()); len(diff) != 0 {
+				t.Errorf("Unexpected error from Build (-want, +got): %s", diff)
+			}
+			typedObjs, err := utiltesting.ToObject(cli.Scheme(), objs...)
+			if err != nil {
+				t.Fatalf("Failed to convert object: %v", err)
+			}
+			if diff := gocmp.Diff(tc.wantObjects, typedObjs, cmpopts.EquateEmpty()); len(diff) != 0 {
+				t.Errorf("Unexpected objects from Build (-want, +got): %s", diff)
+			}
+		})
+	}
+}
+
 func TestValidate(t *testing.T) {
 	cases := map[string]struct {
 		info         *runtime.Info
