@@ -23,7 +23,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
@@ -75,6 +77,12 @@ func (w *OptimizationJobValidator) ValidateCreate(ctx context.Context, obj *trai
 	}
 
 	allErrs = append(allErrs, validateReservedEnvVars(nil, &obj.Spec.TrainJobTemplate, field.NewPath("spec", "trainJobTemplate"))...)
+
+	// The API server does not validate metadata inside a template, so every trial TrainJob
+	// would be rejected if its labels or annotations are invalid.
+	metadataPath := field.NewPath("spec", "trainJobTemplate", "metadata")
+	allErrs = append(allErrs, metav1validation.ValidateLabels(obj.Spec.TrainJobTemplate.Labels, metadataPath.Child("labels"))...)
+	allErrs = append(allErrs, apivalidation.ValidateAnnotations(obj.Spec.TrainJobTemplate.Annotations, metadataPath.Child("annotations"))...)
 
 	trialName := optimizationjob.GenerateTrialName(obj.Name)
 	syntheticTrainJob := &trainer.TrainJob{

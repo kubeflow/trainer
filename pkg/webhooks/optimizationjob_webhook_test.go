@@ -23,6 +23,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
@@ -200,6 +201,59 @@ func TestValidateCreateOptimizationJob(t *testing.T) {
 				),
 			},
 		},
+		"OptimizationJob with invalid label value in trainJobTemplate fails": {
+			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobStatus: true, features.OptimizationJob: true},
+			clusterTrainingRuntime: testingutil.MakeClusterTrainingRuntimeWrapper("runtime").
+				RuntimeSpec(trainer.TrainingRuntimeSpec{
+					Template: trainer.JobSetTemplateSpec{
+						Spec: testingutil.MakeJobSetWrapper("", "").Obj().Spec,
+					},
+				}).Obj(),
+			optimizationJob: testingutil.MakeOptimizationJobWrapper("default", "valid-name").
+				TrainJobTemplate(trainer.TrainJobTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{
+						Labels:      map[string]string{"team": "ML Research"},
+						Annotations: map[string]string{"team": "ML Research"},
+					},
+					Spec: trainer.TrainJobSpec{
+						RuntimeRef: trainer.RuntimeRef{
+							APIGroup: ptr.To(trainer.SchemeGroupVersion.Group),
+							Kind:     ptr.To(trainer.ClusterTrainingRuntimeKind),
+							Name:     "runtime",
+						},
+					},
+				}).
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "trainJobTemplate", "metadata", "labels"), "", ""),
+			},
+		},
+		"OptimizationJob with invalid annotation key in trainJobTemplate fails": {
+			featureGates: featuregatetesting.FeatureOverrides{features.TrainJobStatus: true, features.OptimizationJob: true},
+			clusterTrainingRuntime: testingutil.MakeClusterTrainingRuntimeWrapper("runtime").
+				RuntimeSpec(trainer.TrainingRuntimeSpec{
+					Template: trainer.JobSetTemplateSpec{
+						Spec: testingutil.MakeJobSetWrapper("", "").Obj().Spec,
+					},
+				}).Obj(),
+			optimizationJob: testingutil.MakeOptimizationJobWrapper("default", "valid-name").
+				TrainJobTemplate(trainer.TrainJobTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{
+						Annotations: map[string]string{"my team": "ml-research"},
+					},
+					Spec: trainer.TrainJobSpec{
+						RuntimeRef: trainer.RuntimeRef{
+							APIGroup: ptr.To(trainer.SchemeGroupVersion.Group),
+							Kind:     ptr.To(trainer.ClusterTrainingRuntimeKind),
+							Name:     "runtime",
+						},
+					},
+				}).
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(field.NewPath("spec", "trainJobTemplate", "metadata", "annotations"), "", ""),
+			},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -225,7 +279,7 @@ func TestValidateCreateOptimizationJob(t *testing.T) {
 				optimizationJob = testingutil.MakeOptimizationJobWrapper("default", "test").Obj()
 			}
 			_, err = validator.ValidateCreate(ctx, optimizationJob)
-			if diff := cmp.Diff(tc.wantError.ToAggregate(), err, cmpopts.IgnoreFields(field.Error{}, "Detail", "BadValue")); len(diff) != 0 {
+			if diff := cmp.Diff(tc.wantError.ToAggregate(), err, cmpopts.IgnoreFields(field.Error{}, "Detail", "BadValue", "Origin")); len(diff) != 0 {
 				t.Errorf("Unexpected error from ValidateCreate (-want, +got): %s", diff)
 			}
 		})
