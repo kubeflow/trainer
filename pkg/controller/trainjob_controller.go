@@ -215,7 +215,7 @@ func (r *TrainJobReconciler) reconcileDeadline(ctx context.Context, trainJob *tr
 		if !metav1.IsControlledBy(jobSet, trainJob) {
 			return ctrl.Result{}
 		}
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, jobSet)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, jobSet, client.Preconditions{UID: &jobSet.UID})); err != nil {
 			ctrl.LoggerFrom(ctx).V(2).Info("Failed to delete JobSet after deadline exceeded", "error", err)
 		}
 		return ctrl.Result{}
