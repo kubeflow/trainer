@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2/ktesting"
@@ -246,6 +247,49 @@ func TestReconcileDeadline(t *testing.T) {
 				t.Errorf("Expected the child JobSet to be absent, got error: %v", gotJobSetErr)
 			}
 		})
+	}
+}
+
+// TestReconcileDeadlineDeletesCheckedJobSet checks that the deadline cleanup deletes the
+// JobSet with a UID precondition, so it deletes the JobSet whose controller it just checked
+// and not one that replaced it under the same name.
+func TestReconcileDeadlineDeletesCheckedJobSet(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	created := metav1.NewTime(time.Now().Truncate(time.Second))
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+		UID("deadline-job-uid").
+		CreationTimestamp(created).
+		ActiveDeadlineSeconds(60).
+		Obj()
+	jobSet := utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").
+		ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "deadline-job", "deadline-job-uid").
+		Obj()
+	jobSet.UID = "checked-jobset-uid"
+
+	var gotPreconditions *metav1.Preconditions
+	cli := utiltesting.NewClientBuilder().
+		WithObjects(trainJob, jobSet).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deleteOpts := &client.DeleteOptions{}
+				deleteOpts.ApplyOptions(opts)
+				gotPreconditions = deleteOpts.Preconditions
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	r := &TrainJobReconciler{
+		client:    cli,
+		apiReader: cli,
+		clock:     clocktesting.NewFakePassiveClock(created.Add(61 * time.Second)),
+	}
+	r.reconcileDeadline(ctx, trainJob)
+
+	wantPreconditions := &metav1.Preconditions{UID: ptr.To(types.UID("checked-jobset-uid"))}
+	if diff := cmp.Diff(wantPreconditions, gotPreconditions); len(diff) != 0 {
+		t.Errorf("Unexpected JobSet delete preconditions (-want, +got): \n%s", diff)
 	}
 }
 
