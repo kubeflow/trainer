@@ -2905,6 +2905,105 @@ func TestTrainingRuntimeValidateObjects(t *testing.T) {
 	}
 }
 
+func TestMergeRuntimePatches(t *testing.T) {
+	cases := map[string]struct {
+		runtimeVolumes []corev1.Volume
+		runtimeClaims  []corev1.PodResourceClaim
+		patches        []trainer.PodSpecPatch
+		wantVolumes    []corev1.Volume
+		wantClaims     []corev1.PodResourceClaim
+	}{
+		"volume source from the patch replaces the one from the runtime": {
+			runtimeVolumes: []corev1.Volume{
+				{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{Name: "cache", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			},
+			patches: []trainer.PodSpecPatch{{Volumes: []corev1.Volume{
+				{Name: "workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}},
+			}}},
+			wantVolumes: []corev1.Volume{
+				{Name: "workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}},
+				{Name: "cache", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			},
+		},
+		"volume source of the same type is merged": {
+			runtimeVolumes: []corev1.Volume{
+				{Name: "shm", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
+			},
+			patches: []trainer.PodSpecPatch{{Volumes: []corev1.Volume{
+				{Name: "shm", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse("8Gi"))}}},
+			}}},
+			wantVolumes: []corev1.Volume{
+				{Name: "shm", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+					Medium: corev1.StorageMediumMemory, SizeLimit: ptr.To(resource.MustParse("8Gi")),
+				}}},
+			},
+		},
+		"volume patched with only its name keeps its source": {
+			runtimeVolumes: []corev1.Volume{
+				{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			},
+			patches: []trainer.PodSpecPatch{{Volumes: []corev1.Volume{{Name: "workspace"}}}},
+			wantVolumes: []corev1.Volume{
+				{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			},
+		},
+		"volume source from a later patch replaces the one from an earlier patch": {
+			patches: []trainer.PodSpecPatch{
+				{Volumes: []corev1.Volume{
+					{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				}},
+				{Volumes: []corev1.Volume{
+					{Name: "data", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "data"}}}},
+				}},
+			},
+			wantVolumes: []corev1.Volume{
+				{Name: "data", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "data"}}}},
+			},
+		},
+		"resource claim source from the patch replaces the one from the runtime": {
+			runtimeClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To("gpu-template")}},
+			patches: []trainer.PodSpecPatch{{ResourceClaims: []corev1.PodResourceClaim{
+				{Name: "gpu", ResourceClaimName: ptr.To("my-gpu")},
+			}}},
+			wantClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("my-gpu")}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			trainJob := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+			for i := range tc.patches {
+				trainJob.Spec.RuntimePatches = append(trainJob.Spec.RuntimePatches, trainer.RuntimePatch{
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{Template: &trainer.JobSetTemplatePatch{Spec: &trainer.JobSetSpecPatch{
+						ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+							Name:     constants.Node,
+							Template: &trainer.JobTemplatePatch{Spec: &trainer.JobSpecPatch{Template: &trainer.PodTemplatePatch{Spec: &tc.patches[i]}}},
+						}},
+					}}},
+				})
+			}
+			jobSetTemplate := &trainer.JobSetTemplateSpec{
+				Spec: testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					Volumes(constants.Node, tc.runtimeVolumes...).
+					PodResourceClaims(constants.Node, tc.runtimeClaims...).
+					Obj().Spec,
+			}
+			want := testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+				Volumes(constants.Node, tc.wantVolumes...).
+				PodResourceClaims(constants.Node, tc.wantClaims...).
+				Obj().Spec
+
+			if err := (&TrainingRuntime{}).mergeRuntimePatches(trainJob, jobSetTemplate); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			sortVolumes := cmpopts.SortSlices(func(a, b corev1.Volume) bool { return a.Name < b.Name })
+			if diff := cmp.Diff(want, jobSetTemplate.Spec, cmpopts.EquateEmpty(), sortVolumes); len(diff) != 0 {
+				t.Errorf("Unexpected JobSet spec (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestApplyTrainerPodResourceClaims(t *testing.T) {
 	cases := map[string]struct {
 		podSpec *corev1ac.PodSpecApplyConfiguration
