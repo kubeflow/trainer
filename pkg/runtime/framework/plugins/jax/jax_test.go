@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/klog/v2/ktesting"
@@ -38,6 +39,79 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
+
+func TestJAXValidate(t *testing.T) {
+	withTrainerPort := func(obj *trainer.TrainJob, port string) *trainer.TrainJob {
+		obj.Annotations = map[string]string{constants.TrainerPortAnnotation: port}
+		return obj
+	}
+	jaxInfoWithPorts := func(ports ...*corev1ac.ContainerPortApplyConfiguration) *runtime.Info {
+		return runtime.NewInfo(
+			runtime.WithMLPolicySource(utiltesting.MakeMLPolicyWrapper().
+				WithMLPolicySource(*utiltesting.MakeMLPolicySourceWrapper().JAXPolicy().Obj()).
+				Obj(),
+			),
+			runtime.WithPodSet(constants.Node, ptr.To(constants.AncestorTrainer), 1, corev1.PodSpec{}, corev1ac.PodSpec().
+				WithContainers(corev1ac.Container().WithName(constants.Node).WithPorts(ports...)),
+			),
+		)
+	}
+	cases := map[string]struct {
+		runtimeInfo *runtime.Info
+		trainJob    *trainer.TrainJob
+		wantErrs    field.ErrorList
+	}{
+		"no error when runtimeInfo is nil": {
+			trainJob: withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Obj(), "29501"),
+		},
+		"no error when runtime is not JAX (e.g. Torch)": {
+			runtimeInfo: runtime.NewInfo(
+				runtime.WithMLPolicySource(
+					utiltesting.MakeMLPolicyWrapper().
+						WithMLPolicySource(trainer.MLPolicySource{
+							Torch: &trainer.TorchMLPolicySource{},
+						}).
+						Obj(),
+				),
+			),
+			trainJob: withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Obj(), "29501"),
+		},
+		"no error when the template only declares the default port": {
+			runtimeInfo: jaxInfoWithPorts(corev1ac.ContainerPort().WithContainerPort(constants.ContainerTrainerPort)),
+			trainJob:    withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj(), "29501"),
+		},
+		"trainer-port annotation colliding with a port declared by the template is rejected": {
+			runtimeInfo: jaxInfoWithPorts(
+				corev1ac.ContainerPort().WithContainerPort(constants.ContainerTrainerPort),
+				corev1ac.ContainerPort().WithContainerPort(29501),
+			),
+			trainJob: withTrainerPort(utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				Obj(), "29501"),
+			wantErrs: field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "annotations").Key(constants.TrainerPortAnnotation), "29501",
+					"the runtime template already declares both port 29500 and port 29501; choose a different port"),
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+			var cancel func()
+			ctx, cancel = context.WithCancel(ctx)
+			t.Cleanup(cancel)
+			p, err := New(ctx, utiltesting.NewClientBuilder().Build(), nil, nil)
+			if err != nil {
+				t.Fatalf("Failed to initialize JAX plugin: %v", err)
+			}
+			_, errs := p.(framework.CustomValidationPlugin).Validate(ctx, tc.runtimeInfo, nil, tc.trainJob)
+			if diff := cmp.Diff(tc.wantErrs, errs, cmpopts.IgnoreFields(field.Error{}, "Detail")); len(diff) != 0 {
+				t.Errorf("Unexpected validation errors (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
 
 func TestJAXEnforceMLPolicy(t *testing.T) {
 	cases := map[string]struct {
