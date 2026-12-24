@@ -222,6 +222,15 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 				}
 				expectCACert("test-ca-cert")
 
+				// The reconciles caused by creating the TrainJob also refresh the ConfigMap,
+				// so let them finish before the rotation.
+				ginkgo.By("Checking that the ConfigMap keeps the current CA certificate")
+				gomega.Consistently(func(g gomega.Gomega) {
+					configMap := &corev1.ConfigMap{}
+					g.Expect(k8sClient.Get(ctx, configMapKey, configMap)).Should(gomega.Succeed())
+					g.Expect(configMap.Data).Should(gomega.HaveKeyWithValue("ca.crt", "test-ca-cert"))
+				}, util.ConsistentDuration, util.Interval).Should(gomega.Succeed())
+
 				ginkgo.By("Rotating the CA certificate in the TLS secret")
 				ginkgo.DeferCleanup(rotateCACert, "test-ca-cert")
 				rotateCACert("rotated-ca-cert")
