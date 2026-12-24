@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -2958,5 +2959,55 @@ func TestRunEnforceSchedulingPlugins(t *testing.T) {
 				t.Errorf("Unexpected runtime.Info (-want,+got): %s", diff)
 			}
 		})
+	}
+}
+
+// failingBuilderPlugin is a ComponentBuilderPlugin that either fails or returns fixed objects.
+type failingBuilderPlugin struct {
+	name string
+	objs []apiruntime.ApplyConfiguration
+	err  error
+}
+
+func (p *failingBuilderPlugin) Name() string {
+	return p.name
+}
+
+func (p *failingBuilderPlugin) Build(_ context.Context, _ *runtime.Info, _ *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
+	return p.objs, p.err
+}
+
+// A plugin that cannot build must not discard the objects the other plugins built: a TrainJob being
+// stopped has to keep its stop even when an unrelated plugin fails.
+func TestRunComponentBuilderPluginsKeepsObjectsWhenAPluginFails(t *testing.T) {
+	errBuild := errors.New("cannot build")
+	keptObj := corev1ac.ConfigMap("kept", metav1.NamespaceDefault)
+	registry := fwkplugins.Registry{
+		// Sorted plugin order puts "failing" before "working", so the failing plugin runs first.
+		"failing": func(context.Context, client.Client, client.FieldIndexer, *configapi.Configuration) (framework.Plugin, error) {
+			return &failingBuilderPlugin{name: "failing", err: errBuild}, nil
+		},
+		"working": func(context.Context, client.Client, client.FieldIndexer, *configapi.Configuration) (framework.Plugin, error) {
+			return &failingBuilderPlugin{name: "working", objs: []apiruntime.ApplyConfiguration{keptObj}}, nil
+		},
+	}
+	_, ctx := ktesting.NewTestContext(t)
+	clientBuilder := testingutil.NewClientBuilder()
+	cli := clientBuilder.Build()
+	fwk, err := New(ctx, cli, registry, testingutil.AsIndex(clientBuilder), nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize framework: %v", err)
+	}
+
+	objs, gotErr := fwk.RunComponentBuilderPlugins(ctx, &runtime.Info{}, testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").Obj())
+
+	if !errors.Is(gotErr, errBuild) {
+		t.Errorf("Unexpected error from RunComponentBuilderPlugins (-want %v, +got %v)", errBuild, gotErr)
+	}
+	if gotErr == nil || !strings.Contains(gotErr.Error(), "failing plugin") {
+		t.Errorf("Error does not name the failing plugin: %v", gotErr)
+	}
+	if len(objs) != 1 {
+		t.Fatalf("Expected the object of the plugin that succeeded to be kept, got %d objects", len(objs))
 	}
 }

@@ -19,6 +19,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
@@ -193,16 +194,22 @@ func (f *Framework) RunPreComponentBuilderPlugins(info *runtime.Info, trainJob *
 
 // RunComponentBuilderPlugins materializes the Kubernetes objects for a TrainJob from the
 // consolidated Info object. It must run after RunPreComponentBuilderPlugins.
+//
+// A plugin that fails does not discard the objects the other plugins built. The objects are
+// returned together with the joined error, and the reconciler applies them before returning that
+// error, so a TrainJob being stopped cannot keep running because an unrelated plugin cannot build.
 func (f *Framework) RunComponentBuilderPlugins(ctx context.Context, info *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
 	var objs []apiruntime.ApplyConfiguration
+	var errs []error
 	for _, plugin := range f.componentBuilderPlugins {
 		components, err := plugin.Build(ctx, info, trainJob)
 		if err != nil {
-			return nil, err
+			errs = append(errs, fmt.Errorf("%s plugin: %w", plugin.Name(), err))
+			continue
 		}
 		objs = append(objs, components...)
 	}
-	return objs, nil
+	return objs, errors.Join(errs...)
 }
 
 // RunComponentDeleterPlugins aggregates the objects returned by all ComponentDeleterPlugins.
