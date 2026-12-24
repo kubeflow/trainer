@@ -178,10 +178,10 @@ func TestTokenReviewAuthorizerCachesReviews(t *testing.T) {
 			requests:    []request{{"token", "test-job"}, {"token", "test-job"}, {"token", "test-job"}},
 			wantReviews: 1,
 		},
-		"rejected token is reviewed once": {
+		"rejected token is reviewed again": {
 			requests:    []request{{"token", "test-job"}, {"token", "test-job"}},
 			rejected:    true,
-			wantReviews: 1,
+			wantReviews: 2,
 		},
 		"same token is reviewed again for a different train job": {
 			requests:    []request{{"token", "test-job"}, {"token", "other-job"}},

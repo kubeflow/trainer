@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// tokenReviewCacheTTL is how long the result of a token review is reused. It matches the default
+// tokenReviewCacheTTL is how long a successful token review is reused. It matches the default
 // of the Kubernetes components which delegate authentication to the API server. A token can still
 // be accepted for this long after it is revoked, e.g. because its pod is deleted.
 const tokenReviewCacheTTL = 10 * time.Second
@@ -52,12 +52,13 @@ var _ TokenAuthorizer = &tokenReviewAuthorizer{}
 // NewTokenReviewAuthorizer creates a validator for checking a bearer token has permission to
 // update the requested train job. Tokens are validated by the Kubernetes API server using the
 // TokenReview API, so it works with any service account token issuer configured in the cluster.
-// Reviews are cached for a short time, so that a node which reports often does not cause an API
+// Successful reviews are cached for a short time, so that a node which reports often does not cause an API
 // request each time.
 func NewTokenReviewAuthorizer(c client.Client) TokenAuthorizer {
 	return &tokenReviewAuthorizer{
-		// Failures to review a token are not cached, only the outcome of the reviews.
-		tokens: cache.New(&tokenReviewer{client: c}, false, tokenReviewCacheTTL, tokenReviewCacheTTL),
+		// Rejected tokens are not cached, because the API server reports its own transient
+		// failures the same way as invalid tokens: unauthenticated, with an error message.
+		tokens: cache.New(&tokenReviewer{client: c}, false, tokenReviewCacheTTL, 0),
 	}
 }
 
