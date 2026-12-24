@@ -357,10 +357,6 @@ class CacheInitializer(utils.DatasetProvider):
                     )
                 except Exception as cleanup_error:
                     logging.error(f"Error cleaning up ServiceAccount: {cleanup_error}")
-            else:
-                logging.info(
-                    "ServiceAccount was not created by this attempt, leaving it"
-                )
             raise
 
         logging.info("Cache cluster creation completed")
