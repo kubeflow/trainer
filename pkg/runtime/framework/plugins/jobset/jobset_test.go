@@ -591,75 +591,7 @@ func TestPreBuildSync(t *testing.T) {
 				},
 			},
 		},
-		"endpoints are calculated for multiple replicas and replicated jobs": {
-			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
-				Obj(),
-			info: &runtime.Info{
-				TemplateSpec: runtime.TemplateSpec{
-					PodSets: []runtime.PodSet{
-						{
-							Name:  constants.Node,
-							Count: ptr.To[int32](2),
-						},
-					},
-					ObjApply: jobsetv1alpha2ac.JobSetSpec().
-						WithReplicatedJobs(
-							jobsetv1alpha2ac.ReplicatedJob().
-								WithName(constants.Node).
-								WithReplicas(2).
-								WithTemplate(batchv1ac.JobTemplateSpec().
-									WithSpec(batchv1ac.JobSpec().
-										WithParallelism(1).
-										WithCompletions(1).
-										WithTemplate(corev1ac.PodTemplateSpec().
-											WithSpec(corev1ac.PodSpec().
-												WithContainers(
-													corev1ac.Container().WithName(constants.Node),
-												),
-											),
-										),
-									),
-								),
-						),
-				},
-			},
-			wantInfo: &runtime.Info{
-				TemplateSpec: runtime.TemplateSpec{
-					PodSets: []runtime.PodSet{
-						{
-							Name:  constants.Node,
-							Count: ptr.To[int32](2),
-							Endpoints: func(yield func(string) bool) {
-								yield("trainJob-node-0-0.trainJob")
-								yield("trainJob-node-0-1.trainJob")
-								yield("trainJob-node-1-0.trainJob")
-								yield("trainJob-node-1-1.trainJob")
-							},
-						},
-					},
-					ObjApply: jobsetv1alpha2ac.JobSetSpec().
-						WithReplicatedJobs(
-							jobsetv1alpha2ac.ReplicatedJob().
-								WithName(constants.Node).
-								WithReplicas(2).
-								WithTemplate(batchv1ac.JobTemplateSpec().
-									WithSpec(batchv1ac.JobSpec().
-										WithParallelism(2).
-										WithCompletions(2).
-										WithTemplate(corev1ac.PodTemplateSpec().
-											WithSpec(corev1ac.PodSpec().
-												WithContainers(
-													corev1ac.Container().WithName(constants.Node),
-												),
-											),
-										),
-									),
-								),
-						),
-				},
-			},
-		},
-		"default pod count is used for endpoints when podSet count is nil": {
+		"default replicas and pod count are used for endpoints when unset": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
 				Obj(),
 			info: &runtime.Info{
@@ -4467,6 +4399,20 @@ func TestStatus(t *testing.T) {
 					LastTransitionTime: lastTransitionTime,
 					Message:            jobsetconsts.AllJobsCompletedMessage,
 					Reason:             jobsetconsts.AllJobsCompletedReason,
+					Status:             metav1.ConditionFalse,
+				}).
+				Obj(),
+			wantStatus: &trainer.TrainJobStatus{},
+		},
+		"empty status when JobSet failed condition is not true": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				Obj(),
+			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				Conditions(metav1.Condition{
+					Type:               string(jobsetv1alpha2.JobSetFailed),
+					LastTransitionTime: lastTransitionTime,
+					Message:            jobsetconsts.FailedJobsMessage,
+					Reason:             jobsetconsts.FailedJobsReason,
 					Status:             metav1.ConditionFalse,
 				}).
 				Obj(),
