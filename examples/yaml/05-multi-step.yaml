@@ -21,7 +21,10 @@
 #
 # spec.initializer.dataset.storageUri populates STORAGE_URI on the
 # dataset-initializer container. The dataset is mounted at /workspace/dataset
-# (constants.DatasetMountPath) on both the initializer and trainer pods.
+# (constants.DatasetMountPath) on both the initializer and trainer pods,
+# through the "initializer" PersistentVolumeClaim that the runtime creates.
+# The claim is ReadWriteOnce, so the TrainJob runs a single trainer node: a
+# second node could be scheduled elsewhere and fail to attach the volume.
 #
 # Apply: kubectl apply -f 05-multi-step.yaml
 # Check: kubectl get trainjob multi-step-example
@@ -42,6 +45,15 @@ spec:
     torch: {}
   template:
     spec:
+      volumeClaimPolicies:
+        - templates:
+            - metadata:
+                name: initializer
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                resources:
+                  requests:
+                    storage: 1Gi
       replicatedJobs:
         - name: dataset-initializer
           replicas: 1
@@ -55,6 +67,9 @@ spec:
                   containers:
                     - name: dataset-initializer
                       image: ghcr.io/kubeflow/trainer/dataset-initializer
+                      volumeMounts:
+                        - name: initializer
+                          mountPath: /workspace
         - name: node
           dependsOn:
             - name: dataset-initializer
@@ -69,6 +84,9 @@ spec:
                   containers:
                     - name: node
                       image: pytorch/pytorch:2.15.0-cuda13.4-cudnn9-runtime
+                      volumeMounts:
+                        - name: initializer
+                          mountPath: /workspace
 
 ---
 apiVersion: trainer.kubeflow.org/v1alpha1
@@ -90,7 +108,7 @@ spec:
       #   name: hf-secret    # must contain HF_TOKEN
 
   trainer:
-    numNodes: 2
+    numNodes: 1
     command:
       - python3
       - -c
