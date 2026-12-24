@@ -289,6 +289,29 @@ class TestS3Storage:
             mock_operator.list.assert_not_called()
             mock_operator.read.assert_called_once_with("datasets/train.parquet")
 
+    def test_download_rejects_object_key_outside_destination(self):
+        """An S3 object key cannot write outside the requested destination."""
+        with patch("pkg.initializers.utils.opendal.opendal") as mock_opendal:
+            mock_operator = MagicMock()
+            mock_opendal.Operator.return_value = mock_operator
+            mock_operator.layer.return_value = mock_operator
+            self._mock_bucket(
+                mock_operator,
+                {"models/../../tmp/pwned": b"unexpected file"},
+            )
+
+            storage = S3Storage(bucket="test-bucket", region="us-east-1")
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                destination = os.path.join(tmpdir, "workspace", "model")
+                escaped_path = os.path.join(tmpdir, "tmp", "pwned")
+
+                with pytest.raises(ValueError, match="outside download destination"):
+                    storage.download(prefix="models/", destination_path=destination)
+
+                assert not os.path.exists(escaped_path)
+                assert self._downloaded_files(destination) == []
+
     def test_download_exact_object_takes_precedence(self):
         """When both an object and a directory have the name, the object wins."""
         with patch("pkg.initializers.utils.opendal.opendal") as mock_opendal:
