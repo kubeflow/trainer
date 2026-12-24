@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -2962,52 +2961,46 @@ func TestRunEnforceSchedulingPlugins(t *testing.T) {
 	}
 }
 
-// failingBuilderPlugin is a ComponentBuilderPlugin that either fails or returns fixed objects.
-type failingBuilderPlugin struct {
+type fakeBuilderPlugin struct {
 	name string
 	objs []apiruntime.ApplyConfiguration
 	err  error
 }
 
-func (p *failingBuilderPlugin) Name() string {
-	return p.name
-}
+func (p *fakeBuilderPlugin) Name() string { return p.name }
 
-func (p *failingBuilderPlugin) Build(_ context.Context, _ *runtime.Info, _ *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
+func (p *fakeBuilderPlugin) Build(context.Context, *runtime.Info, *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
 	return p.objs, p.err
 }
 
-// A plugin that cannot build must not discard the objects the other plugins built: a TrainJob being
-// stopped has to keep its stop even when an unrelated plugin fails.
-func TestRunComponentBuilderPluginsKeepsObjectsWhenAPluginFails(t *testing.T) {
+func TestRunComponentBuilderPluginsWithFailedPlugin(t *testing.T) {
 	errBuild := errors.New("cannot build")
-	keptObj := corev1ac.ConfigMap("kept", metav1.NamespaceDefault)
-	registry := fwkplugins.Registry{
-		// Sorted plugin order puts "failing" before "working", so the failing plugin runs first.
-		"failing": func(context.Context, client.Client, client.FieldIndexer, *configapi.Configuration) (framework.Plugin, error) {
-			return &failingBuilderPlugin{name: "failing", err: errBuild}, nil
+	obj := corev1ac.ConfigMap("test", metav1.NamespaceDefault)
+	cases := map[string]struct {
+		suspend  bool
+		wantObjs []apiruntime.ApplyConfiguration
+	}{
+		"suspended TrainJob keeps the objects of the other plugins": {
+			suspend:  true,
+			wantObjs: []apiruntime.ApplyConfiguration{obj},
 		},
-		"working": func(context.Context, client.Client, client.FieldIndexer, *configapi.Configuration) (framework.Plugin, error) {
-			return &failingBuilderPlugin{name: "working", objs: []apiruntime.ApplyConfiguration{keptObj}}, nil
-		},
+		"running TrainJob gets no objects": {},
 	}
-	_, ctx := ktesting.NewTestContext(t)
-	clientBuilder := testingutil.NewClientBuilder()
-	cli := clientBuilder.Build()
-	fwk, err := New(ctx, cli, registry, testingutil.AsIndex(clientBuilder), nil)
-	if err != nil {
-		t.Fatalf("Failed to initialize framework: %v", err)
-	}
-
-	objs, gotErr := fwk.RunComponentBuilderPlugins(ctx, &runtime.Info{}, testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").Obj())
-
-	if !errors.Is(gotErr, errBuild) {
-		t.Errorf("Unexpected error from RunComponentBuilderPlugins (-want %v, +got %v)", errBuild, gotErr)
-	}
-	if gotErr == nil || !strings.Contains(gotErr.Error(), "failing plugin") {
-		t.Errorf("Error does not name the failing plugin: %v", gotErr)
-	}
-	if len(objs) != 1 {
-		t.Fatalf("Expected the object of the plugin that succeeded to be kept, got %d objects", len(objs))
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+			fwk := &Framework{componentBuilderPlugins: []framework.ComponentBuilderPlugin{
+				&fakeBuilderPlugin{name: "failing", err: errBuild},
+				&fakeBuilderPlugin{name: "working", objs: []apiruntime.ApplyConfiguration{obj}},
+			}}
+			trainJob := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(tc.suspend).Obj()
+			objs, err := fwk.RunComponentBuilderPlugins(ctx, &runtime.Info{}, trainJob)
+			if diff := cmp.Diff(errBuild, err, cmpopts.EquateErrors()); len(diff) != 0 {
+				t.Errorf("Unexpected error (-want, +got): %s", diff)
+			}
+			if diff := cmp.Diff(tc.wantObjs, objs); len(diff) != 0 {
+				t.Errorf("Unexpected objects (-want, +got): %s", diff)
+			}
+		})
 	}
 }

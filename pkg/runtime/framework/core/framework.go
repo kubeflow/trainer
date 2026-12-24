@@ -24,6 +24,7 @@ import (
 
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -195,15 +196,18 @@ func (f *Framework) RunPreComponentBuilderPlugins(info *runtime.Info, trainJob *
 // RunComponentBuilderPlugins materializes the Kubernetes objects for a TrainJob from the
 // consolidated Info object. It must run after RunPreComponentBuilderPlugins.
 //
-// A plugin that fails does not discard the objects the other plugins built. The objects are
-// returned together with the joined error, and the reconciler applies them before returning that
-// error, so a TrainJob being stopped cannot keep running because an unrelated plugin cannot build.
+// If a plugin fails, no objects are returned, so a TrainJob never starts with only some of its
+// objects. A suspended TrainJob is the exception: the objects of the other plugins are returned
+// with the error, so that a plugin that can't build doesn't keep the workload running.
 func (f *Framework) RunComponentBuilderPlugins(ctx context.Context, info *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
 	var objs []apiruntime.ApplyConfiguration
 	var errs []error
 	for _, plugin := range f.componentBuilderPlugins {
 		components, err := plugin.Build(ctx, info, trainJob)
 		if err != nil {
+			if !ptr.Deref(trainJob.Spec.Suspend, false) {
+				return nil, err
+			}
 			errs = append(errs, fmt.Errorf("%s plugin: %w", plugin.Name(), err))
 			continue
 		}
