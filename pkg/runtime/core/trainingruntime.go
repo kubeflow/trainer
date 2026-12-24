@@ -183,7 +183,7 @@ func (r *TrainingRuntime) newRuntimeInfo(
 	}
 	err := r.mergeRuntimePatches(trainJob, &jobSetTemplateSpec)
 	if err != nil {
-		return nil, err
+		return nil, &runtimeInfoFieldError{path: field.NewPath("spec", "runtimePatches"), err: err}
 	}
 
 	jobSetSpecApply, err := apply.FromTypedObjWithFields[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](&jobsetv1alpha2.JobSet{
@@ -194,7 +194,7 @@ func (r *TrainingRuntime) newRuntimeInfo(
 		Spec: jobSetTemplateSpec.Spec,
 	}, "spec")
 	if err != nil {
-		return nil, err
+		return nil, &runtimeInfoFieldError{path: field.NewPath("spec", "runtimeRef"), err: err}
 	}
 
 	opts := []runtime.InfoOption{
@@ -239,7 +239,7 @@ func (r *TrainingRuntime) newRuntimeInfo(
 						}
 						mergedRes, mergeErr := mergeTrainerNodeResources(&applyPodSpec.Containers[k], jobTrainer.ResourcesPerNode, jobTrainer.ResourceClaimsPerNode)
 						if mergeErr != nil {
-							return nil, mergeErr
+							return nil, &runtimeInfoFieldError{path: field.NewPath("spec", "trainer", "resourcesPerNode"), err: mergeErr}
 						}
 						// Keep the typed template in sync since it feeds PodSet.SinglePodRequests.
 						jobSetTemplateSpec.Spec.ReplicatedJobs[i].Template.Spec.Template.Spec.Containers[k].Resources = mergedRes
@@ -356,12 +356,43 @@ func (r *TrainingRuntime) ValidateObjects(ctx context.Context, old, new *trainer
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
-	info, _ := r.newRuntimeInfo(new, trainingRuntime.Spec.Template, trainingRuntime.Spec.MLPolicy, trainingRuntime.Spec.PodGroupPolicy, trainingRuntime.Spec.Scheduling) // ignoring the error here as the runtime configured should be valid
+	info, err := r.newRuntimeInfo(new, trainingRuntime.Spec.Template, trainingRuntime.Spec.MLPolicy, trainingRuntime.Spec.PodGroupPolicy, trainingRuntime.Spec.Scheduling)
+	if err != nil {
+		return warnings, field.ErrorList{newRuntimeInfoValidationError(new, err)}
+	}
 	fwWarnings, errs := r.framework.RunCustomValidationPlugins(ctx, info, old, new)
 	if len(fwWarnings) != 0 {
 		warnings = append(warnings, fwWarnings...)
 	}
 	return warnings, errs
+}
+
+type runtimeInfoFieldError struct {
+	path *field.Path
+	err  error
+}
+
+func (e *runtimeInfoFieldError) Error() string {
+	return e.err.Error()
+}
+
+func (e *runtimeInfoFieldError) Unwrap() error {
+	return e.err
+}
+
+// newRuntimeInfoValidationError maps a newRuntimeInfo error to a bounded field.Invalid
+// error without serializing the full TrainJobSpec into the admission diagnostic message.
+func newRuntimeInfoValidationError(trainJob *trainer.TrainJob, err error) *field.Error {
+	path := field.NewPath("spec", "runtimeRef")
+	var riErr *runtimeInfoFieldError
+	if errors.As(err, &riErr) && riErr.path != nil {
+		path = riErr.path
+	}
+	var badValue any = ""
+	if path.String() == "spec.runtimeRef" && trainJob != nil {
+		badValue = trainJob.Spec.RuntimeRef
+	}
+	return field.Invalid(path, badValue, fmt.Sprintf("unable to build runtime info: %v", err))
 }
 
 // applyTrainerPodResourceClaims upserts the TrainJob's resourceClaimsPerNode into the Pod's

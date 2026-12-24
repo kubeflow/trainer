@@ -689,6 +689,10 @@ func TestValidate(t *testing.T) {
 		wantError    field.ErrorList
 		wantWarnings admission.Warnings
 	}{
+		"nil info": {
+			info:   nil,
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
+		},
 		"no initializer job": {
 			info: &runtime.Info{TemplateSpec: runtime.TemplateSpec{
 				ObjApply: &jobsetv1alpha2ac.JobSetSpecApplyConfiguration{},

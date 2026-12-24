@@ -1133,3 +1133,49 @@ func TestFindByName(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateSpecApply(t *testing.T) {
+	jobSetApply := jobsetv1alpha2ac.JobSetSpec()
+	cases := map[string]struct {
+		info     *Info
+		wantSpec *jobsetv1alpha2ac.JobSetSpecApplyConfiguration
+		wantOK   bool
+	}{
+		"nil info returns nil and false": {
+			info:   nil,
+			wantOK: false,
+		},
+		"nil ObjApply returns nil and false": {
+			info:   &Info{},
+			wantOK: false,
+		},
+		"mismatched ObjApply type returns nil and false": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					ObjApply: batchv1ac.JobSpec(),
+				},
+			},
+			wantOK: false,
+		},
+		"matching ObjApply type returns spec and true": {
+			info: &Info{
+				TemplateSpec: TemplateSpec{
+					ObjApply: jobSetApply,
+				},
+			},
+			wantSpec: jobSetApply,
+			wantOK:   true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			gotSpec, gotOK := TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](tc.info)
+			if gotOK != tc.wantOK {
+				t.Fatalf("Unexpected ok: want %v, got %v", tc.wantOK, gotOK)
+			}
+			if gotSpec != tc.wantSpec {
+				t.Errorf("Unexpected spec: want %p, got %p", tc.wantSpec, gotSpec)
+			}
+		})
+	}
+}

@@ -140,7 +140,10 @@ func (r *ClusterTrainingRuntime) ValidateObjects(ctx context.Context, old, new *
 		))
 	}
 
-	info, _ := r.newRuntimeInfo(new, clusterTrainingRuntime.Spec.Template, clusterTrainingRuntime.Spec.MLPolicy, clusterTrainingRuntime.Spec.PodGroupPolicy, clusterTrainingRuntime.Spec.Scheduling)
+	info, err := r.newRuntimeInfo(new, clusterTrainingRuntime.Spec.Template, clusterTrainingRuntime.Spec.MLPolicy, clusterTrainingRuntime.Spec.PodGroupPolicy, clusterTrainingRuntime.Spec.Scheduling)
+	if err != nil {
+		return warnings, field.ErrorList{newRuntimeInfoValidationError(new, err)}
+	}
 	fwWarnings, errs := r.framework.RunCustomValidationPlugins(ctx, info, old, new)
 	if len(fwWarnings) != 0 {
 		warnings = append(warnings, fwWarnings...)

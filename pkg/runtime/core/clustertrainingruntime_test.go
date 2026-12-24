@@ -405,6 +405,76 @@ func TestClusterTrainingRuntimeValidateObjects(t *testing.T) {
 				field.InternalError(field.NewPath("spec", "runtimeRef"), errors.New("unable to get runtime snapshot: invalid runtime snapshot: a snapshot configmap exists but is owned by another object")),
 			},
 		},
+		"returns invalid error when newRuntimeInfo fails on runtime patch merge": func() struct {
+			trainJob        *trainer.TrainJob
+			oldTrainJob     *trainer.TrainJob
+			existingRuntime *trainer.ClusterTrainingRuntime
+			existingObjects []client.Object
+			wantErrs        field.ErrorList
+			wantWarnings    admission.Warnings
+		} {
+			badTrainJob := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "test.io/first",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Spec: &trainer.JobSetSpecPatch{
+									ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+										Name: constants.Node,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{
+														ImagePullSecrets: []corev1.LocalObjectReference{{Name: "regcred"}},
+													},
+												},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+					{
+						Manager: "test.io/second",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Spec: &trainer.JobSetSpecPatch{
+									ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+										Name: constants.Node,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{
+														ImagePullSecrets: []corev1.LocalObjectReference{{}},
+													},
+												},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+				}).
+				Obj()
+			return struct {
+				trainJob        *trainer.TrainJob
+				oldTrainJob     *trainer.TrainJob
+				existingRuntime *trainer.ClusterTrainingRuntime
+				existingObjects []client.Object
+				wantErrs        field.ErrorList
+				wantWarnings    admission.Warnings
+			}{
+				trainJob:        badTrainJob,
+				existingRuntime: validRuntime,
+				wantErrs: field.ErrorList{
+					field.Invalid(field.NewPath("spec", "runtimePatches"), "", ""),
+				},
+			}
+		}(),
 	}
 
 	for name, tc := range cases {
