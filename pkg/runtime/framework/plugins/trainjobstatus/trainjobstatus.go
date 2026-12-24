@@ -17,6 +17,7 @@ limitations under the License.
 package trainjobstatus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +26,14 @@ import (
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -35,6 +43,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
 	"github.com/kubeflow/trainer/v2/pkg/statusserver"
 	"github.com/kubeflow/trainer/v2/pkg/util/cert"
+	"github.com/kubeflow/trainer/v2/pkg/util/trainjob"
 )
 
 const (
@@ -71,6 +80,7 @@ type Status struct {
 
 var _ framework.ComponentBuilderPlugin = (*Status)(nil)
 var _ framework.EnforcePodSpecPlugin = (*Status)(nil)
+var _ framework.WatchExtensionPlugin = (*Status)(nil)
 
 func New(_ context.Context, c client.Client, _ client.FieldIndexer, cfg *configapi.Configuration) (framework.Plugin, error) {
 	return &Status{client: c, cfg: cfg}, nil
@@ -119,6 +129,71 @@ func (p *Status) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 	}
 
 	return []apiruntime.ApplyConfiguration{configMap}, nil
+}
+
+// ReconcilerBuilders watches the TLS secret, so that a rotated CA certificate is copied to the
+// ConfigMaps of the existing TrainJobs. Otherwise, their Pods could no longer verify the status server.
+func (p *Status) ReconcilerBuilders() []runtime.ReconcilerBuilder {
+	if p.cfg == nil || p.cfg.CertManagement == nil || p.cfg.CertManagement.SecretName == "" {
+		return nil
+	}
+	return []runtime.ReconcilerBuilder{
+		func(b *builder.Builder, _ client.Client, _ cache.Cache) *builder.Builder {
+			return b.Watches(
+				&corev1.Secret{},
+				handler.EnqueueRequestsFromMapFunc(p.unfinishedTrainJobs),
+				builder.WithPredicates(caCertChanged(p.tlsSecretKey())),
+			)
+		},
+	}
+}
+
+// caCertChanged selects the events of the TLS secret which can change its CA certificate.
+func caCertChanged(secretKey client.ObjectKey) predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			return client.ObjectKeyFromObject(e.Object) == secretKey && len(caCert(e.Object)) > 0
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			newCACert := caCert(e.ObjectNew)
+			return client.ObjectKeyFromObject(e.ObjectNew) == secretKey &&
+				len(newCACert) > 0 && !bytes.Equal(caCert(e.ObjectOld), newCACert)
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+func caCert(obj client.Object) []byte {
+	secret, ok := obj.(*corev1.Secret)
+	if !ok {
+		return nil
+	}
+	return secret.Data[caCertKey]
+}
+
+// unfinishedTrainJobs returns a request for every TrainJob whose Pods can still report their status.
+func (p *Status) unfinishedTrainJobs(ctx context.Context, _ client.Object) []reconcile.Request {
+	trainJobs := &trainer.TrainJobList{}
+	if err := p.client.List(ctx, trainJobs); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "Failed to list TrainJobs to update the status server CA certificate")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range trainJobs.Items {
+		if !trainjob.IsTrainJobFinished(&trainJobs.Items[i]) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&trainJobs.Items[i])})
+		}
+	}
+	return requests
+}
+
+// tlsSecretKey returns the key of the secret with the TLS certificates of the status server.
+func (p *Status) tlsSecretKey() client.ObjectKey {
+	return client.ObjectKey{
+		Namespace: cert.GetOperatorNamespace(),
+		Name:      p.cfg.CertManagement.SecretName,
+	}
 }
 
 func (p *Status) createEnvVars(trainJob *trainer.TrainJob) ([]corev1ac.EnvVarApplyConfiguration, error) {
@@ -190,13 +265,9 @@ func (p *Status) buildStatusServerCaCrtConfigMap(ctx context.Context, trainJob *
 
 	// Get the CA cert from the TLS secret
 	secret := &corev1.Secret{}
-	secretKey := client.ObjectKey{
-		Namespace: cert.GetOperatorNamespace(),
-		Name:      p.cfg.CertManagement.SecretName,
-	}
 
 	var caCertData string
-	if err := p.client.Get(ctx, secretKey, secret); err == nil {
+	if err := p.client.Get(ctx, p.tlsSecretKey(), secret); err == nil {
 		if caCert, ok := secret.Data[caCertKey]; ok && len(caCert) > 0 {
 			caCertData = string(caCert)
 		} else {
