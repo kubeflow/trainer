@@ -59,6 +59,12 @@ def parse_cache_storage_uri(storage_uri: str) -> tuple[str, str]:
     return schema_name, table_name
 
 
+def is_owned_by_train_job(obj: dict, train_job_uid: str) -> bool:
+    """Return True if the Kubernetes object lists train_job_uid in ownerReferences."""
+    owner_refs = obj.get("metadata", {}).get("ownerReferences") or []
+    return any(ref.get("uid") == train_job_uid for ref in owner_refs)
+
+
 class CacheInitializer(utils.DatasetProvider):
 
     def load_config(self):
@@ -189,7 +195,7 @@ class CacheInitializer(utils.DatasetProvider):
                                 "labels": {"app": f"{train_job_name}-cache-head"}
                             },
                             "spec": {
-                                "serviceAccountName": service_account.metadata.name,
+                                "serviceAccountName": f"{train_job_name}-cache",
                                 "containers": [
                                     {
                                         "name": "head",
@@ -268,14 +274,59 @@ class CacheInitializer(utils.DatasetProvider):
             }
 
             # Create LeaderWorkerSet
-            custom_api.create_namespaced_custom_object(
-                group="leaderworkerset.x-k8s.io",
-                version="v1",
-                namespace=namespace,
-                plural="leaderworkersets",
-                body=lws_body,
-            )
-            logging.info(f"Created LeaderWorkerSet {lws_body['metadata']['name']}")
+            lws_name = lws_body["metadata"]["name"]
+            try:
+                custom_api.create_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    body=lws_body,
+                )
+                logging.info(f"Created LeaderWorkerSet {lws_name}")
+            except ApiException as e:
+                if e.status != 409:
+                    raise e
+
+                existing_lws = custom_api.get_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    name=lws_name,
+                )
+                if not is_owned_by_train_job(existing_lws, owner_ref_dict["uid"]):
+                    logging.error(
+                        f"LeaderWorkerSet {lws_name} already exists but is not owned "
+                        f"by TrainJob {train_job_name} (uid={owner_ref_dict['uid']})"
+                    )
+                    raise e
+
+                dry_run_lws = custom_api.patch_namespaced_custom_object(
+                    group="leaderworkerset.x-k8s.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural="leaderworkersets",
+                    name=lws_name,
+                    body=lws_body,
+                    dry_run="All",
+                    field_manager="cache-initializer",
+                    force=True,
+                    _content_type="application/apply-patch+yaml",
+                )
+                if not dry_run_lws or dry_run_lws.get("spec") != existing_lws.get(
+                    "spec"
+                ):
+                    logging.error(
+                        f"LeaderWorkerSet {lws_name} already exists with a "
+                        "different spec"
+                    )
+                    raise e
+
+                logging.info(
+                    f"LeaderWorkerSet {lws_name} already exists with matching owner "
+                    "and spec, skipping creation"
+                )
 
             # Create Service
             service = client.V1Service(
