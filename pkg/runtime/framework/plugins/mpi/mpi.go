@@ -24,11 +24,13 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strconv"
 
 	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -62,6 +64,8 @@ var _ framework.WatchExtensionPlugin = (*MPI)(nil)
 var _ framework.ComponentBuilderPlugin = (*MPI)(nil)
 
 const Name = "MPI"
+
+var errorSSHAuthSecretNotControlledByTrainJob = errors.New("SSH auth Secret with the TrainJob name exists and is not controlled by the TrainJob")
 
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=create;get;list;watch;update;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=create;get;list;watch;update;patch
@@ -300,7 +304,8 @@ func (m *MPI) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.T
 	var objects []apiruntime.ApplyConfiguration
 
 	// SSHAuthSecret is immutable.
-	if err := m.client.Get(ctx, client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}, &corev1.Secret{}); err != nil {
+	oldSecret := &corev1.Secret{}
+	if err := m.client.Get(ctx, client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}, oldSecret); err != nil {
 		if client.IgnoreNotFound(err) != nil {
 			return nil, err
 		}
@@ -309,6 +314,17 @@ func (m *MPI) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.T
 			return nil, fmt.Errorf("failed to build SSH Auth secret: %w", err)
 		}
 		objects = append(objects, secret)
+	} else if !metav1.IsControlledBy(oldSecret, trainJob) {
+		// Do not start Pods with the Secret of a deleted TrainJob with the same name. Once it is
+		// garbage-collected, a Secret with other keys replaces it, and Pods that mounted different
+		// Secrets cannot connect to each other.
+		//
+		// A TrainJob that is being suspended is the exception: refusing here aborts every component,
+		// including the JobSet suspend update, so the workload that the caller asked to stop would
+		// keep running. The Secret is only needed to start Pods, so a suspended TrainJob skips it.
+		if !ptr.Deref(trainJob.Spec.Suspend, false) {
+			return nil, fmt.Errorf("%w: %s", errorSSHAuthSecretNotControlledByTrainJob, client.ObjectKeyFromObject(oldSecret))
+		}
 	}
 	return append(objects, m.buildHostFileConfigMap(info, trainJob)), nil
 }
