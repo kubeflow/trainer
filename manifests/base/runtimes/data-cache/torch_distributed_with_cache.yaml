@@ -47,6 +47,16 @@ spec:
                           fieldRef:
                             apiVersion: v1
                             fieldPath: metadata.labels['jobset.sigs.k8s.io/jobset-name']
+                    volumeMounts:
+                      - name: initializer
+                        mountPath: /workspace
+                # The dataset-initializer bootstraps the cache cluster and the trainer streams
+                # from it, so nothing is staged on disk. The volume is still required: the
+                # JobSet plugin rejects a TrainJob with spec.initializer.dataset unless the
+                # dataset-initializer container mounts a volume named "initializer".
+                volumes:
+                  - name: initializer
+                    emptyDir: {}
       - name: node
         dependsOn:
           - name: dataset-initializer
