@@ -249,16 +249,16 @@ that TrainJob, under `status.trainerStatus.metrics`. Katib's `Succeeded` conditi
 
 - **Trial failures.** Katib keeps going until `maxFailedTrialCount` trials fail. The current
   OptimizationJob controller marks the job `Failed` as soon as one trial fails, or when a
-  successful trial is missing its objective metric. Trials that are still running are not
-  cancelled and keep using resources until they finish.
+  successful trial is missing its objective metric. The controller then deletes the trials that
+  are still running.
 - **Objective goal.** Katib stops early once `objective.goal` is reached. OptimizationJob always
   runs `numTrials` trials.
 - **Trial count.** Katib's `maxTrialCount` counts finished trials. `numTrials` counts the
   TrainJobs the controller creates.
 - **Spec changes.** The OptimizationJob spec is immutable and there is no `resumePolicy`. To
   change the search or continue it, create a new OptimizationJob.
-- **Trial cleanup.** Trial TrainJobs are kept until the OptimizationJob is deleted, similar to
-  `trialTemplate.retain: true`. The search algorithm Deployment and Service are removed when
+- **Trial cleanup.** Finished trial TrainJobs are kept until the OptimizationJob is deleted, similar
+  to `trialTemplate.retain: true`. The search algorithm Deployment and Service are removed when
   the job completes or fails.
 
 ## Features without an equivalent

@@ -218,7 +218,8 @@ for details, including `TrialFailed`, `ObjectiveMetricMissing`, `ObjectiveMetric
 `UnsupportedSearchAlgorithm` (for example, when `searchAlgorithm.grid` is set).
 
 On completion or failure, the controller deletes the search algorithm Deployment and Service.
-Trial TrainJobs are retained for inspection; active trials are not cancelled by this cleanup.
+Finished trial TrainJobs are retained for inspection. If the OptimizationJob fails while other
+trials are still running, the controller deletes those trials.
 Do not delete trials while the search is running: deleted trials no longer count toward
 `numTrials`, so the controller launches replacements, and `.status.result` is recomputed from the
 remaining trials.
