@@ -37,6 +37,7 @@ import (
 	volcanov1beta1 "volcano.sh/apis/pkg/apis/scheduling/v1beta1"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	trainerv1alpha1ac "github.com/kubeflow/trainer/v2/pkg/client/applyconfiguration/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	jobsetplgconsts "github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset/constants"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
@@ -327,6 +328,143 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 					g.Expect(k8sClient.Update(ctx, trainJob)).Should(testingutil.BeInvalidError())
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 			})
+			ginkgo.It("Should not reconcile TrainJob when only the trainerStatus is updated", func() {
+				const trainJobController = "trainjob_controller"
+
+				ginkgo.By("Creating TrainingRuntime and suspended TrainJob")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Waiting for the JobSet and the Suspended condition")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, &jobsetv1alpha2.JobSet{})).Should(gomega.Succeed())
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					g.Expect(meta.IsStatusConditionTrue(trainJob.Status.Conditions, trainer.TrainJobSuspended)).Should(gomega.BeTrue())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				reconciles := waitForReconcileCountToSettle(trainJobController)
+
+				ginkgo.By("Reporting progress the way the status server does")
+				for progress := int32(10); progress <= 50; progress += 10 {
+					gomega.Expect(k8sClient.Status().Apply(ctx,
+						trainerv1alpha1ac.TrainJob(trainJobKey.Name, trainJobKey.Namespace).
+							WithStatus(trainerv1alpha1ac.TrainJobStatus().
+								WithTrainerStatus(trainerv1alpha1ac.TrainerStatus().
+									WithProgressPercentage(progress).
+									WithLastUpdatedTime(metav1.Now()))),
+						client.ForceOwnership, client.FieldOwner("trainer-status"),
+					)).Should(gomega.Succeed())
+				}
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					g.Expect(trainJob.Status.TrainerStatus).ShouldNot(gomega.BeNil())
+					g.Expect(trainJob.Status.TrainerStatus.ProgressPercentage).Should(gomega.Equal(ptr.To[int32](50)))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the progress reports do not trigger any reconcile")
+				gomega.Consistently(func(g gomega.Gomega) {
+					g.Expect(reconcileCount(g, trainJobController)).Should(gomega.Equal(reconciles))
+				}, reconcileSettleWindow, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Removing the Suspended condition along with a progress report")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					trainJob.Status.Conditions = nil
+					trainJob.Status.TrainerStatus.ProgressPercentage = ptr.To[int32](60)
+					g.Expect(k8sClient.Status().Update(ctx, trainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the TrainJob is reconciled and the Suspended condition restored")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(reconcileCount(g, trainJobController)).Should(gomega.BeNumerically(">", reconciles))
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					g.Expect(meta.IsStatusConditionTrue(trainJob.Status.Conditions, trainer.TrainJobSuspended)).Should(gomega.BeTrue())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				reconciles = waitForReconcileCountToSettle(trainJobController)
+
+				ginkgo.By("Resuming the TrainJob")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+					trainJob.Spec.Suspend = ptr.To(false)
+					g.Expect(k8sClient.Update(ctx, trainJob)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the TrainJob is reconciled and the JobSet resumed")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(reconcileCount(g, trainJobController)).Should(gomega.BeNumerically(">", reconciles))
+					jobSet := &jobsetv1alpha2.JobSet{}
+					g.Expect(k8sClient.Get(ctx, trainJobKey, jobSet)).Should(gomega.Succeed())
+					g.Expect(ptr.Deref(jobSet.Spec.Suspend, true)).Should(gomega.BeFalse())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+
+			ginkgo.It("Should repair the status server ConfigMap without relying on progress reports", func() {
+				const trainJobController = "trainjob_controller"
+				configMapKey := client.ObjectKey{Namespace: ns.Name, Name: fmt.Sprintf("%s-tls-config", trainJobKey.Name)}
+
+				ginkgo.By("Creating TrainingRuntime and running TrainJob")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(trainingRuntime), trainingRuntime)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				trainJob.Spec.Suspend = ptr.To(false)
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				ginkgo.By("Waiting for the status server ConfigMap")
+				original := &corev1.ConfigMap{}
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(k8sClient.Get(ctx, configMapKey, original)).Should(gomega.Succeed())
+					g.Expect(original.Data).Should(gomega.HaveKey("ca.crt"))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				reconciles := waitForReconcileCountToSettle(trainJobController)
+
+				ginkgo.By("Reporting progress the way the status server does")
+				for progress := int32(10); progress <= 30; progress += 10 {
+					gomega.Expect(k8sClient.Status().Apply(ctx,
+						trainerv1alpha1ac.TrainJob(trainJobKey.Name, trainJobKey.Namespace).
+							WithStatus(trainerv1alpha1ac.TrainJobStatus().
+								WithTrainerStatus(trainerv1alpha1ac.TrainerStatus().
+									WithProgressPercentage(progress).
+									WithLastUpdatedTime(metav1.Now()))),
+						client.ForceOwnership, client.FieldOwner("trainer-status"),
+					)).Should(gomega.Succeed())
+				}
+
+				ginkgo.By("Checking that the progress reports do not trigger any reconcile")
+				gomega.Consistently(func(g gomega.Gomega) {
+					g.Expect(reconcileCount(g, trainJobController)).Should(gomega.Equal(reconciles))
+				}, reconcileSettleWindow, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Deleting the status server ConfigMap")
+				gomega.Expect(k8sClient.Delete(ctx, original)).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the TrainJob is reconciled and the ConfigMap recreated")
+				gomega.Eventually(func(g gomega.Gomega) {
+					g.Expect(reconcileCount(g, trainJobController)).Should(gomega.BeNumerically(">", reconciles))
+					recreated := &corev1.ConfigMap{}
+					g.Expect(k8sClient.Get(ctx, configMapKey, recreated)).Should(gomega.Succeed())
+					g.Expect(recreated.UID).ShouldNot(gomega.Equal(original.UID))
+					g.Expect(recreated.Data).Should(gomega.Equal(original.Data))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Overwriting the CA certificate in the status server ConfigMap")
+				gomega.Eventually(func(g gomega.Gomega) {
+					stale := &corev1.ConfigMap{}
+					g.Expect(k8sClient.Get(ctx, configMapKey, stale)).Should(gomega.Succeed())
+					stale.Data["ca.crt"] = "stale"
+					g.Expect(k8sClient.Update(ctx, stale)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+				ginkgo.By("Checking that the CA certificate is restored")
+				gomega.Eventually(func(g gomega.Gomega) {
+					restored := &corev1.ConfigMap{}
+					g.Expect(k8sClient.Get(ctx, configMapKey, restored)).Should(gomega.Succeed())
+					g.Expect(restored.Data).Should(gomega.Equal(original.Data))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			})
+
 			ginkgo.It("Should propagate terminationGracePeriodSeconds from RuntimePatches to JobSet pods", func() {
 				ginkgo.By("Creating a TrainingRuntime and TrainJob with terminationGracePeriodSeconds patch")
 				gracePeriodRuntime := testingutil.MakeTrainingRuntimeWrapper(ns.Name, "alpha-grace").

@@ -228,7 +228,15 @@ func (r *TrainJobReconciler) Delete(e event.TypedDeleteEvent[*trainer.TrainJob])
 }
 
 func (r *TrainJobReconciler) Update(e event.TypedUpdateEvent[*trainer.TrainJob]) bool {
-	r.log.WithValues("trainJob", klog.KObj(e.ObjectNew)).Info("TrainJob update event")
+	log := r.log.WithValues("trainJob", klog.KObj(e.ObjectNew))
+	// The status server writes the trainerStatus on every progress report from the training
+	// Pods. Nothing the reconciler builds depends on it, so skip these updates instead of
+	// re-applying every runtime object for each report.
+	if trainjob.IsTrainerStatusOnlyUpdate(e.ObjectOld, e.ObjectNew) {
+		log.V(5).Info("Skipping TrainJob update event that only changed the trainerStatus")
+		return false
+	}
+	log.Info("TrainJob update event")
 	return true
 }
 

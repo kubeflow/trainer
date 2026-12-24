@@ -41,6 +41,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -2761,6 +2762,65 @@ func TestCleanupActiveTrials(t *testing.T) {
 				if deleteCalls.Has(trialName) {
 					t.Errorf("expected no Delete call for TrainJob %q", trialName)
 				}
+			}
+		})
+	}
+}
+
+func TestIsRelevantTrialUpdate(t *testing.T) {
+	lastUpdated := metav1.NewTime(time.Now().Truncate(time.Second))
+	running := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trial").Obj()
+	reported := running.DeepCopy()
+	reported.Status.TrainerStatus = &trainer.TrainerStatus{
+		ProgressPercentage: ptr.To[int32](50),
+		Metrics:            []trainer.Metric{{Name: "accuracy", Value: "0.80"}},
+		LastUpdatedTime:    lastUpdated,
+	}
+	completed := reported.DeepCopy()
+	completed.Status.Conditions = []metav1.Condition{{Type: trainer.TrainJobComplete, Status: metav1.ConditionTrue}}
+	completedReported := completed.DeepCopy()
+	completedReported.Status.TrainerStatus = &trainer.TrainerStatus{
+		ProgressPercentage: ptr.To[int32](100),
+		Metrics:            []trainer.Metric{{Name: "accuracy", Value: "0.85"}},
+		LastUpdatedTime:    metav1.NewTime(lastUpdated.Add(time.Second)),
+	}
+
+	cases := map[string]struct {
+		oldObj client.Object
+		newObj client.Object
+		want   bool
+	}{
+		"progress report of a running trial is skipped": {
+			oldObj: running,
+			newObj: reported,
+			want:   false,
+		},
+		"trial completion is reconciled": {
+			oldObj: reported,
+			newObj: completed,
+			want:   true,
+		},
+		"metrics reported after the trial finished are reconciled": {
+			oldObj: completed,
+			newObj: completedReported,
+			want:   true,
+		},
+		"resync without changes is reconciled": {
+			oldObj: reported,
+			newObj: reported,
+			want:   true,
+		},
+		"non-TrainJob object is reconciled": {
+			oldObj: &appsv1.Deployment{},
+			newObj: &appsv1.Deployment{},
+			want:   true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := isRelevantTrialUpdate(event.UpdateEvent{ObjectOld: tc.oldObj, ObjectNew: tc.newObj})
+			if diff := cmp.Diff(tc.want, got); len(diff) != 0 {
+				t.Errorf("Unexpected isRelevantTrialUpdate result (-want, +got): \n%s", diff)
 			}
 		})
 	}
