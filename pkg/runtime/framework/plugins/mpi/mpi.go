@@ -318,7 +318,13 @@ func (m *MPI) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.T
 		// Do not start Pods with the Secret of a deleted TrainJob with the same name. Once it is
 		// garbage-collected, a Secret with other keys replaces it, and Pods that mounted different
 		// Secrets cannot connect to each other.
-		return nil, fmt.Errorf("%w: %s", errorSSHAuthSecretNotControlledByTrainJob, client.ObjectKeyFromObject(oldSecret))
+		//
+		// A TrainJob that is being suspended is the exception: refusing here aborts every component,
+		// including the JobSet suspend update, so the workload that the caller asked to stop would
+		// keep running. The Secret is only needed to start Pods, so a suspended TrainJob skips it.
+		if !ptr.Deref(trainJob.Spec.Suspend, false) {
+			return nil, fmt.Errorf("%w: %s", errorSSHAuthSecretNotControlledByTrainJob, client.ObjectKeyFromObject(oldSecret))
+		}
 	}
 	return append(objects, m.buildHostFileConfigMap(info, trainJob)), nil
 }

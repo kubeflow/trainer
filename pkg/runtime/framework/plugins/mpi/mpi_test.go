@@ -1554,6 +1554,26 @@ func TestBuildExistingSSHAuthSecret(t *testing.T) {
 			},
 			wantError: errorSSHAuthSecretNotControlledByTrainJob,
 		},
+		"Secret of a deleted TrainJob does not block a suspended TrainJob": {
+			info: sshAuthSecretInfo(),
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
+				UID("trainJob").
+				Suspend(true).
+				Obj(),
+			objs: []client.Object{
+				utiltesting.MakeSecretWrapper(sshAuthSecretName("trainJob"), metav1.NamespaceDefault).
+					WithImmutable(true).
+					WithType(corev1.SecretTypeSSHAuth).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "deleted").
+					Obj(),
+			},
+			wantObjects: []apiruntime.Object{
+				utiltesting.MakeConfigMapWrapper(fmt.Sprintf("trainJob%s", constants.MPIHostfileConfigMapSuffix), metav1.NamespaceDefault).
+					WithData(map[string]string{constants.MPIHostfileName: "trainJob-node-0-0.trainJob slots=1\n"}).
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "trainJob", "trainJob").
+					Obj(),
+			},
+		},
 		"Secret without a controller is refused": {
 			info: sshAuthSecretInfo(),
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
