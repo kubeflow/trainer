@@ -414,4 +414,47 @@ var _ = ginkgo.Describe("StatusServer", ginkgo.Ordered, func() {
 				"the TrainJob should not exist; a rejected request must not create")
 		}, 2*time.Second, 500*time.Millisecond).Should(gomega.Succeed())
 	})
+
+	ginkgo.It("Should keep accepting updates of a TrainJob while another one reports too often", func() {
+		const (
+			noisyJobName   = "noisy-trainjob"
+			healthyJobName = "healthy-trainjob"
+		)
+
+		ginkgo.By("Creating a TrainingRuntime and the TrainJobs")
+		trainingRuntime := testingutil.MakeTrainingRuntimeWrapper(ns.Name, "runtime").Obj()
+		gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).To(gomega.Succeed())
+		for _, jobName := range []string{noisyJobName, healthyJobName} {
+			trainJob := testingutil.MakeTrainJobWrapper(ns.Name, jobName).
+				RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "runtime").
+				Obj()
+			gomega.Expect(k8sClient.Create(ctx, trainJob)).To(gomega.Succeed())
+		}
+		update := trainer.UpdateTrainJobStatusRequest{
+			TrainerStatus: &trainer.TrainerStatus{
+				ProgressPercentage: ptr.To(int32(50)),
+				LastUpdatedTime:    metav1.Now(),
+			},
+		}
+
+		ginkgo.By("POSTing status updates for the noisy TrainJob until it is rate limited")
+		gomega.Eventually(func(g gomega.Gomega) {
+			resp := postStatus(httpClient, serverAddr, ns.Name, noisyJobName, update)
+			defer func() { _ = resp.Body.Close() }()
+			g.Expect(resp.StatusCode).To(gomega.Equal(http.StatusTooManyRequests))
+			g.Expect(resp.Header.Get("Retry-After")).NotTo(gomega.BeEmpty())
+		}, util.Timeout, 10*time.Millisecond).Should(gomega.Succeed())
+
+		ginkgo.By("POSTing a status update for the healthy TrainJob")
+		resp := postStatus(httpClient, serverAddr, ns.Name, healthyJobName, update)
+		defer func() { _ = resp.Body.Close() }()
+		gomega.Expect(resp.StatusCode).To(gomega.Equal(http.StatusOK))
+
+		ginkgo.By("Checking that the noisy TrainJob is accepted again once it slows down")
+		gomega.Eventually(func(g gomega.Gomega) {
+			resp := postStatus(httpClient, serverAddr, ns.Name, noisyJobName, update)
+			defer func() { _ = resp.Body.Close() }()
+			g.Expect(resp.StatusCode).To(gomega.Equal(http.StatusOK))
+		}, util.Timeout, 2*time.Second).Should(gomega.Succeed())
+	})
 })

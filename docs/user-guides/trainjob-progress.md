@@ -26,16 +26,24 @@ to understand the basics of Kubeflow Trainer.
 
 ### Status server rate limits
 
-Each status update makes two Kubernetes API requests from the status server: a TokenReview to
-validate the trainer's token, and the TrainJob status update. Both share the status server's
-client rate limits (5 QPS and a burst of 10 by default). If many TrainJobs report progress at the
-same time, raise these limits with Helm:
+The status server limits how often each TrainJob is updated: 1 update per second, with a burst
+of 5. Report progress from a single node, such as rank 0, so that the other nodes do not use up
+this limit.
+
+Each status update also makes up to two Kubernetes API requests from the status server: a
+TokenReview to validate the trainer's token, which is cached for 10 seconds, and the TrainJob
+status update. Each type of request is limited to 5 QPS and a burst of 10 by default, across all
+the TrainJobs. If many TrainJobs report progress at the same time, raise these limits with Helm:
 
 ```bash
 --set manager.config.statusServer.qps=20 --set manager.config.statusServer.burst=40
 ```
 
 Or set `statusServer.qps` and `statusServer.burst` in the controller config file.
+
+An update over any of these limits is dropped, and the status server responds with
+`429 Too Many Requests` and a `Retry-After` header. All the limits apply to each replica of the
+controller manager separately.
 
 ## View TrainJob progress and metrics
 
@@ -190,6 +198,7 @@ to the controller endpoint.
 When building a raw HTTP client:
 - **Client-side rate limiting**: Ensure your client throttles requests (e.g. at most once every 5 seconds) to avoid overloading the Kubernetes API server and controller.
 - **Token rotation**: The bearer token injected into the container is a JWT that periodically rotates. You should check the expiry of the JWT or ensure you re-read the token from the filesystem file (`KUBEFLOW_TRAINER_SERVER_TOKEN`) rather than caching it indefinitely.
+- **Rate limiting**: The status server responds with `429 Too Many Requests` when updates are sent too often. Skip intermediate updates which are rejected, but retry the final one after the delay in the `Retry-After` header.
 - **Error handling**: Ensure there's sufficient error handling (e.g., catching timeouts and transient network errors) to avoid breaking or impacting your main training loops.
 
 ```python

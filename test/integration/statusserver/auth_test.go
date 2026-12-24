@@ -36,7 +36,8 @@ var _ = ginkgo.Describe("StatusServer TokenReview authorizer", ginkgo.Ordered, f
 	const (
 		serviceAccountName = "trainer"
 		trainJobName       = "test-job"
-		// tokenCacheTimeout exceeds the API server's 10 second cache of successful token authentications.
+		// tokenCacheTimeout exceeds the 10 second caches of successful token authentications of both
+		// the API server and the status server.
 		tokenCacheTimeout = 30 * time.Second
 	)
 
@@ -156,8 +157,8 @@ var _ = ginkgo.Describe("StatusServer TokenReview authorizer", ginkgo.Ordered, f
 		gomega.Expect(authorized).To(gomega.BeTrue())
 
 		gomega.Expect(k8sClient.Delete(ctx, pod)).To(gomega.Succeed())
-		// The API server caches successful token authentications for 10 seconds by default,
-		// so the review above can still be served from that cache right after the deletion.
+		// The API server and the status server each cache successful token authentications for
+		// 10 seconds, so the token can still be authorized from these caches after the deletion.
 		gomega.Eventually(func(g gomega.Gomega) {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})).To(testingutil.BeNotFoundError())
 			authorized, err := authorizer.Authorize(ctx, "Bearer "+token, ns.Name, trainJobName)
