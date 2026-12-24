@@ -19,7 +19,9 @@ package torch
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -46,6 +48,13 @@ type Torch struct{}
 const draNumProcPerNodeWarning = "spec.trainer.numProcPerNode is not set and the node container uses DRA claims; " +
 	"the GPU count is not derived from the ResourceClaimTemplate, so torchrun will use the CPU count. " +
 	"Set numProcPerNode explicitly"
+
+// launcherTopologyWarning is emitted on create when a multi-node TrainJob is launched with
+// Accelerate and does not pass the topology to it: Accelerate does not read the PET_* envs, so
+// every node trains a separate copy of the model and the TrainJob still completes.
+const launcherTopologyWarning = "spec.trainer.command uses the Accelerate launcher, which does not read the PET_* envs " +
+	"injected by the Torch runtime, so each node may train separately and the TrainJob may still complete. " +
+	"Launch the training script with torchrun, or pass --num_machines, --machine_rank and --main_process_ip"
 
 var _ framework.EnforceMLPolicyPlugin = (*Torch)(nil)
 var _ framework.CustomValidationPlugin = (*Torch)(nil)
@@ -96,6 +105,15 @@ func (t *Torch) Validate(_ context.Context, runtimeInfo *runtime.Info, oldObj, n
 		}
 	}
 
+	// Warn only on create when a multi-node TrainJob uses a launcher that ignores the injected topology.
+	if oldObj == nil && newObj.Spec.Trainer != nil {
+		trainerPS := runtimeInfo.FindPodSetByAncestor(constants.AncestorTrainer)
+		numNodes := ptr.Deref(newObj.Spec.Trainer.NumNodes, ptr.Deref(ptr.Deref(trainerPS, runtime.PodSet{}).Count, 1))
+		if numNodes > 1 && isAccelerateWithoutTopology(newObj.Spec.Trainer.Command, newObj.Spec.Trainer.Args) {
+			warnings = append(warnings, launcherTopologyWarning)
+		}
+	}
+
 	// Warn only on create when the node container has DRA claims but no extended GPU resource
 	// and numProcPerNode is unset, since torchrun would silently fall back to the CPU count.
 	if oldObj == nil {
@@ -110,6 +128,35 @@ func (t *Torch) Validate(_ context.Context, runtimeInfo *runtime.Info, oldObj, n
 		}
 	}
 	return warnings, allErrs
+}
+
+// isAccelerateWithoutTopology returns true if the command runs "accelerate launch" without the flag
+// or the config file that gives it the number of machines.
+func isAccelerateWithoutTopology(command, args []string) bool {
+	// Without a command, the runtime's command runs and args are only its arguments.
+	if len(command) == 0 {
+		return false
+	}
+	cmd := slices.Concat(command, args)
+	if path.Base(cmd[0]) != "accelerate" || len(cmd) < 2 || cmd[1] != "launch" {
+		return false
+	}
+	launchArgs := cmd[2:]
+	for i, arg := range launchArgs {
+		if !strings.HasPrefix(arg, "-") {
+			// Everything after the training script or module belongs to the script, not to Accelerate.
+			if strings.HasSuffix(arg, ".py") || i > 0 && (launchArgs[i-1] == "-m" || launchArgs[i-1] == "--module") {
+				return true
+			}
+			continue
+		}
+		flag, _, _ := strings.Cut(arg, "=")
+		switch strings.ReplaceAll(flag, "-", "_") {
+		case "__num_machines", "__config_file":
+			return false
+		}
+	}
+	return true
 }
 
 func validateEnvInjectionTargets(info *runtime.Info, fldPath *field.Path) field.ErrorList {

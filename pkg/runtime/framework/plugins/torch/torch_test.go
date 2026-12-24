@@ -2369,6 +2369,66 @@ func draNodeInfo(res *corev1ac.ResourceRequirementsApplyConfiguration) *runtime.
 	)
 }
 
+func TestIsAccelerateWithoutTopology(t *testing.T) {
+	cases := map[string]struct {
+		command []string
+		args    []string
+		want    bool
+	}{
+		"no command": {},
+		"torchrun": {
+			command: []string{"torchrun", "-m", "trl.scripts.sft"},
+		},
+		"accelerate launch": {
+			command: []string{"accelerate", "launch", "train.py"},
+			want:    true,
+		},
+		"accelerate launch with an absolute path and the subcommand in args": {
+			command: []string{"/usr/local/bin/accelerate"},
+			args:    []string{"launch", "train.py"},
+			want:    true,
+		},
+		"accelerate subcommand other than launch": {
+			command: []string{"accelerate", "env"},
+		},
+		"trl CLI": {
+			command: []string{"trl", "sft"},
+		},
+		"no command and accelerate launch in args": {
+			args: []string{"accelerate", "launch", "train.py"},
+		},
+		"num_machines is set": {
+			command: []string{"accelerate", "launch"},
+			args:    []string{"--num_machines", "2", "train.py"},
+		},
+		"num-machines is set with an equals sign": {
+			command: []string{"accelerate", "launch"},
+			args:    []string{"--num-machines=2", "train.py"},
+		},
+		"config_file is set": {
+			command: []string{"accelerate", "launch", "--config_file=/etc/accelerate.yaml", "train.py"},
+		},
+		"config_file is set for the training script only": {
+			command: []string{"accelerate", "launch", "train.py", "--config_file", "training.yaml"},
+			want:    true,
+		},
+		"config_file is set for the training module only": {
+			command: []string{"accelerate", "launch", "-m", "pkg.train", "--config_file", "training.yaml"},
+			want:    true,
+		},
+		"num_machines is set before the training module": {
+			command: []string{"accelerate", "launch", "--num_machines", "2", "-m", "pkg.train"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := isAccelerateWithoutTopology(tc.command, tc.args); got != tc.want {
+				t.Errorf("isAccelerateWithoutTopology() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTorchValidate(t *testing.T) {
 	cases := map[string]struct {
 		info         *runtime.Info
@@ -2911,6 +2971,44 @@ func TestTorchValidate(t *testing.T) {
 			),
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
 				Trainer(utiltesting.MakeTrainJobTrainerWrapper().Obj()).
+				Obj(),
+		},
+		"warning on create when a multi-node TrainJob uses the Accelerate launcher": {
+			info: draNodeInfo(corev1ac.ResourceRequirements()),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					NumNodes(2).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
+					Obj(),
+				).
+				Obj(),
+			wantWarnings: admission.Warnings{launcherTopologyWarning},
+		},
+		"no warning when a single-node TrainJob uses the Accelerate launcher": {
+			info: draNodeInfo(corev1ac.ResourceRequirements()),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					NumNodes(1).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
+					Obj(),
+				).
+				Obj(),
+		},
+		"no warning on update when a multi-node TrainJob uses the Accelerate launcher": {
+			info: draNodeInfo(corev1ac.ResourceRequirements()),
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					NumNodes(2).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
+					Obj(),
+				).
+				Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Trainer(utiltesting.MakeTrainJobTrainerWrapper().
+					NumNodes(2).
+					Container("test:trainjob", []string{"accelerate", "launch", "train.py"}, nil, corev1.ResourceList{}).
+					Obj(),
+				).
 				Obj(),
 		},
 		"no warning on update": {
