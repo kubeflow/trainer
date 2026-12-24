@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
@@ -4245,5 +4246,146 @@ func TestBuild(t *testing.T) {
 				t.Errorf("Unexpected objects from Build (-want, +got): %s", diff)
 			}
 		})
+	}
+}
+
+func TestDelete(t *testing.T) {
+	clientErr := fmt.Errorf("API server unavailable")
+
+	cases := map[string]struct {
+		reason       string
+		condition    metav1.ConditionStatus
+		ownerUID     types.UID
+		jobSetExists bool
+		clientErr    error
+		wantDelete   bool
+		wantErr      bool
+	}{
+		"deadline exceeded and owned JobSet": {
+			reason:       trainer.TrainJobDeadlineExceededReason,
+			condition:    metav1.ConditionTrue,
+			ownerUID:     "current-uid",
+			jobSetExists: true,
+			wantDelete:   true,
+		},
+		"ordinary failure is ignored": {
+			reason:       trainer.TrainJobRuntimeNotSupportedReason,
+			condition:    metav1.ConditionTrue,
+			ownerUID:     "current-uid",
+			jobSetExists: true,
+		},
+		"false failed condition is ignored": {
+			reason:       trainer.TrainJobDeadlineExceededReason,
+			condition:    metav1.ConditionFalse,
+			ownerUID:     "current-uid",
+			jobSetExists: true,
+		},
+		"JobSet owned by another TrainJob is ignored": {
+			reason:       trainer.TrainJobDeadlineExceededReason,
+			condition:    metav1.ConditionTrue,
+			ownerUID:     "previous-uid",
+			jobSetExists: true,
+		},
+		"missing JobSet is ignored": {
+			reason:    trainer.TrainJobDeadlineExceededReason,
+			condition: metav1.ConditionTrue,
+		},
+		"API lookup error is propagated": {
+			reason:    trainer.TrainJobDeadlineExceededReason,
+			condition: metav1.ConditionTrue,
+			clientErr: clientErr,
+			wantErr:   true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+
+			trainJob := &trainer.TrainJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-job",
+					Namespace: metav1.NamespaceDefault,
+					UID:       "current-uid",
+				},
+				Status: trainer.TrainJobStatus{
+					Conditions: []metav1.Condition{{
+						Type:   trainer.TrainJobFailed,
+						Status: tc.condition,
+						Reason: tc.reason,
+					}},
+				},
+			}
+
+			var objects []client.Object
+			if tc.jobSetExists {
+				objects = append(objects, &jobsetv1alpha2.JobSet{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      trainJob.Name,
+						Namespace: trainJob.Namespace,
+						UID:       "jobset-uid",
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: trainer.GroupVersion.String(),
+							Kind:       trainer.TrainJobKind,
+							Name:       trainJob.Name,
+							UID:        tc.ownerUID,
+							Controller: ptr.To(true),
+						}},
+					},
+				})
+			}
+
+			builder := utiltesting.NewClientBuilder().WithObjects(objects...)
+			if tc.clientErr != nil {
+				builder = builder.WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*jobsetv1alpha2.JobSet); ok {
+							return tc.clientErr
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})
+			}
+
+			cli := builder.Build()
+			plugin, err := New(ctx, cli, nil, nil)
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+
+			got, err := plugin.(*JobSet).Delete(ctx, trainJob)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Delete() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				if err.Error() != clientErr.Error() {
+					t.Fatalf("Delete() error = %v, want %v", err, clientErr)
+				}
+				return
+			}
+			if (len(got) == 1) != tc.wantDelete {
+				t.Fatalf("Delete() returned %d objects, wantDelete %v", len(got), tc.wantDelete)
+			}
+			if tc.wantDelete && got[0].GetUID() != "jobset-uid" {
+				t.Errorf("Delete() returned UID %q, want jobset-uid", got[0].GetUID())
+			}
+		})
+	}
+}
+
+func TestDeleteWithNilTrainJob(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+
+	plugin, err := New(ctx, utiltesting.NewClientBuilder().Build(), nil, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	got, err := plugin.(*JobSet).Delete(ctx, nil)
+	if err != nil {
+		t.Fatalf("Delete(nil) error = %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("Delete(nil) returned %d objects, want 0", len(got))
 	}
 }
