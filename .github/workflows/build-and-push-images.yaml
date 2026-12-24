@@ -215,10 +215,13 @@ jobs:
           images: |
             ghcr.io/kubeflow/trainer/${{ matrix.component-name }}
             docker.io/kubeflow/${{ matrix.component-name }}
+          flavor: |
+            latest=false
           tags: |
             type=ref,event=tag
             type=sha,enable=${{ inputs.version == '' }}
             type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=latest,priority=50,enable=${{ inputs.version == '' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
       - name: Create Manifest List And Push
         working-directory: ${{ runner.temp }}/digests
