@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
@@ -278,7 +279,12 @@ func (r *TrainingRuntime) mergeRuntimePatches(trainJob *trainer.TrainJob, jobSet
 		if err != nil {
 			return err
 		}
-		patch, err := json.Marshal(runtimePatch.TrainingRuntimeSpec.Template.Spec)
+		patchMap, err := apiruntime.DefaultUnstructuredConverter.ToUnstructured(runtimePatch.TrainingRuntimeSpec.Template.Spec)
+		if err != nil {
+			return err
+		}
+		setRetainKeys(patchMap)
+		patch, err := json.Marshal(patchMap)
 		if err != nil {
 			return err
 		}
@@ -300,6 +306,26 @@ func (r *TrainingRuntime) mergeRuntimePatches(trainJob *trainer.TrainJob, jobSet
 	})
 
 	return nil
+}
+
+// setRetainKeys makes the volumes and resource claims of a patch replace the source of the ones they
+// patch, like kubectl apply does. Otherwise, the merge keeps the source from the runtime next to the
+// one from the patch, and the API server rejects Pods with more than one source.
+func setRetainKeys(patch map[string]any) {
+	replicatedJobs, _ := patch["replicatedJobs"].([]any)
+	for _, rJob := range replicatedJobs {
+		for _, field := range []string{"volumes", "resourceClaims"} {
+			value, _, _ := unstructured.NestedFieldNoCopy(rJob.(map[string]any), "template", "spec", "template", "spec", field)
+			entries, _ := value.([]any)
+			for _, entry := range entries {
+				e := entry.(map[string]any)
+				// An entry with only a name does not change the source.
+				if len(e) > 1 {
+					e["$retainKeys"] = slices.Collect(maps.Keys(e))
+				}
+			}
+		}
+	}
 }
 
 func (r *TrainingRuntime) TrainJobStatus(ctx context.Context, trainJob *trainer.TrainJob) (*trainer.TrainJobStatus, error) {
