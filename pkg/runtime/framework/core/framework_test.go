@@ -2960,3 +2960,47 @@ func TestRunEnforceSchedulingPlugins(t *testing.T) {
 		})
 	}
 }
+
+type fakeBuilderPlugin struct {
+	name string
+	objs []apiruntime.ApplyConfiguration
+	err  error
+}
+
+func (p *fakeBuilderPlugin) Name() string { return p.name }
+
+func (p *fakeBuilderPlugin) Build(context.Context, *runtime.Info, *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
+	return p.objs, p.err
+}
+
+func TestRunComponentBuilderPluginsWithFailedPlugin(t *testing.T) {
+	errBuild := errors.New("cannot build")
+	obj := corev1ac.ConfigMap("test", metav1.NamespaceDefault)
+	cases := map[string]struct {
+		suspend  bool
+		wantObjs []apiruntime.ApplyConfiguration
+	}{
+		"suspended TrainJob keeps the objects of the other plugins": {
+			suspend:  true,
+			wantObjs: []apiruntime.ApplyConfiguration{obj},
+		},
+		"running TrainJob gets no objects": {},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := ktesting.NewTestContext(t)
+			fwk := &Framework{componentBuilderPlugins: []framework.ComponentBuilderPlugin{
+				&fakeBuilderPlugin{name: "failing", err: errBuild},
+				&fakeBuilderPlugin{name: "working", objs: []apiruntime.ApplyConfiguration{obj}},
+			}}
+			trainJob := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(tc.suspend).Obj()
+			objs, err := fwk.RunComponentBuilderPlugins(ctx, &runtime.Info{}, trainJob)
+			if diff := cmp.Diff(errBuild, err, cmpopts.EquateErrors()); len(diff) != 0 {
+				t.Errorf("Unexpected error (-want, +got): %s", diff)
+			}
+			if diff := cmp.Diff(tc.wantObjs, objs); len(diff) != 0 {
+				t.Errorf("Unexpected objects (-want, +got): %s", diff)
+			}
+		})
+	}
+}

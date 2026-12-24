@@ -432,6 +432,14 @@ func TestReconcileObjects(t *testing.T) {
 			wantDeleted:       true,
 			wantErr:           errNewObjects,
 		},
+		"objects built before a plugin failed are still applied": {
+			trainJob:          suspendedTrainJob,
+			objsToApply:       toApplyObjs,
+			newObjectsErr:     errNewObjects,
+			wantNewObjsCalled: true,
+			wantApplyCalled:   true,
+			wantErr:           errNewObjects,
+		},
 		"Apply error does not block cleanup, and is still returned": {
 			trainJob:          runningTrainJob,
 			objsToApply:       toApplyObjs,
