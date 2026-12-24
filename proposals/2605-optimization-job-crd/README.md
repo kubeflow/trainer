@@ -433,8 +433,76 @@ In the state transition, a `Created=False` condition will occur in the following
 The core successful conditions for the Phase 1 MVP are:
 
 - **Created**: The `OptimizationJob` has been accepted, the suggestion service is running, and the controller is actively provisioning trial `TrainJobs`.
-- **Complete**: The conditions of the `TrialPolicy` have been satisfied (e.g., the desired `NumTrials` have successfully finished) and the best result has been recorded.
+- **Complete**: The conditions of the `TrialPolicy` have been satisfied (e.g., the desired `NumTrials` have successfully finished) and the best result has been recorded. If the search space was exhausted first, the job ends once the trials already created finish, under the same rules as reaching `NumTrials`: it is `Failed` if the trial failure rules say so, or if no trial reported the objective metric, and `Complete` with the best result otherwise.
+- **SearchSpaceExhausted**: The search algorithm reported that it has no new points left. It is set before the job ends, while trials already created are still running, and it stops the controller from asking for more suggestions. It applies only under the `SearchAlgorithmService` contract (7.5), since the Phase 1 Katib `GetSuggestionsReply` has no field for this signal.
 - **Failed**: The `OptimizationJob` encountered a terminal error preventing further execution (e.g., the backend suggestion gRPC service crashed).
+
+### 7.5 gRPC API Schema
+
+This section defines the schema for the contract between the OptimizationJob controller and a search algorithm provider. The service is named `SearchAlgorithmService` to align with `spec.searchAlgorithm` in the CRD.
+
+The schema lives at `pkg/apis/optimizer/v1alpha1/search_algorithm.proto`.
+
+**Constraints the schema has to satisfy**
+
+Three properties this KEP already commits to do not hold with the Katib Optuna suggestion service today. One gap is in the `api.v1.beta1` messages; the other two are in how the service reads them. Together they shape the design below.
+
+**A restarted provider cannot resume a job.** 7.3 specifies that the controller passes a full, point-in-time snapshot and that the provider calculates the next parameters and returns them, "forgetting" the interaction immediately. In the Optuna service, a completed trial is matched back to an Optuna trial number by string-joining its sorted assignments into a key such as `lr:0.01,batch:32` ([`base_service.py:105-108`](https://github.com/kubeflow/katib/blob/master/pkg/suggestion/v1beta1/optuna/base_service.py#L105-L108)). That index is populated only in `_ask`, and `optuna.create_study` is called with no storage backend ([`base_service.py:45`](https://github.com/kubeflow/katib/blob/master/pkg/suggestion/v1beta1/optuna/base_service.py#L45)), so both live in process memory. After a provider restart the controller replays history as specified, every trial misses the empty index, and `_tell` raises `ValueError("An unknown trial has been passed in the GetSuggestion request.")` ([`base_service.py:98-102`](https://github.com/kubeflow/katib/blob/master/pkg/suggestion/v1beta1/optuna/base_service.py#L98-L102)), failing the RPC. `GetSuggestionsRequest` has no field naming the trials about to be created, so there is nothing stable for the service to key them on. The controller is stateless; the provider is the only component that remembers, and it cannot be restarted.
+
+**Failed trials are dropped.** `api.v1.beta1` has `TrialConditionType.FAILED`, but `Trial.convert` forwards only `SUCCEEDED` and `EARLYSTOPPED` ([`trial.py:40-52`](https://github.com/kubeflow/katib/blob/master/pkg/suggestion/v1beta1/internal/trial.py#L40-L52)), so a failed trial is never passed to `study.tell` and its Optuna trial stays `RUNNING` for the lifetime of the study. TPE is configured with `constant_liar=True` ([`service.py:113-114`](https://github.com/kubeflow/katib/blob/master/pkg/suggestion/v1beta1/optuna/service.py#L113-L114)), which treats a running trial as a pessimistic in-flight observation, so that region of the search space stays penalised. This is what #3743 needs to express.
+
+**An unset `distribution` is sampled as `uniform`.** The controller always sets `FeasibleSpace.distribution` (`BuildSuggestionRequest` sends `LOG_UNIFORM`, which the Optuna service samples with `log=True`), so this does not happen through the controller today. Nothing in the message stops another client from leaving it out, though. On the consumer side an unset distribution is normalised to `None` ([`search_space.py:83-91`](https://github.com/kubeflow/katib/blob/master/pkg/suggestion/v1beta1/internal/search_space.py#L83-L91)), and `None` shares a branch with explicit `UNIFORM` ([`base_service.py:115`](https://github.com/kubeflow/katib/blob/master/pkg/suggestion/v1beta1/optuna/base_service.py#L115)), producing `log=False`. A log-uniform search space is then sampled on a linear scale with no error raised. This is the same class of defect as kubeflow/katib#2666 and kubeflow/katib#2679.
+
+**Design**
+
+**Trial identity comes from a stable index.** `SuggestRequest.new_trials` carries an index and a TrainJob name for each trial the controller is about to create, and the provider returns one suggestion per entry. The index runs from `0` to `numTrials - 1`; the controller assigns the lowest indices no existing TrainJob holds and names the TrainJob `<optimizationjob>-<uid hash>-<index>`, where `uid hash` is a short hash of the `OptimizationJob` UID. This replaces the random suffix from `GenerateTrialName`. A reconcile retried after a crash allocates the same indices and names again, so creating a TrainJob that already exists fails with `AlreadyExists` instead of starting a second trial, and the call is idempotent. TrainJob names are limited to 63 characters, so the `OptimizationJob` name is truncated to fit. The UID hash is present whether or not the name was truncated, so a truncated name cannot match another job's trial name. This also removes the assignment-string join, since a trial is identified by its index and TrainJob name, which are stable across a restart of either component.
+
+**History carries trial state.** `TrialRecord.state` distinguishes `RUNNING`, `SUCCEEDED`, `FAILED` and `EARLY_STOPPED`, so a provider can record a failure as a terminal state rather than leaving a trial in flight.
+
+**No defaults on the wire.** A zero enum value (`*_UNSPECIFIED`) or an unset `oneof` is rejected: `Validate` reports it as an issue and `Suggest` fails with `INVALID_ARGUMENT`. Falling back to a default is how the unset-distribution defect above happens, so the schema does not allow it.
+
+**Exhaustion is explicit.** Grid search can run out of points before `numTrials` is reached. `SuggestResponse.search_space_exhausted` lets the provider say so and return suggestions for only a prefix of `new_trials`. The controller creates no TrainJobs for the remaining entries and sets a `SearchSpaceExhausted` condition on the `OptimizationJob`, so later reconciles know not to call `Suggest` again. It creates the TrainJobs for the returned prefix first and sets the condition only after that, so a crash in between loses nothing: the retried reconcile has no condition yet, sees the TrainJobs already created in its trial history, and calls `Suggest` for the indices still free. The provider recomputes the remaining points from that history (for grid, the points not in it yet), so nothing is skipped or run twice. Indices are allocated only from a trial list that includes every TrainJob already created: the controller already waits for its cache to observe the trials it created before it spawns more, and after a restart the cache is filled from the API server. The job completes once the trials already created finish, even though fewer than `numTrials` ran (see 7.4).
+
+**Seeded randomness is per trial.** A provider that seeds a fresh generator from `RandomAlgorithm.seed` on every call re-proposes earlier points after a restart. Providers should derive each draw from the seed and the trial index, for example `hash(seed, index)`. The index is the same on every run, unlike a TrainJob name with a random suffix, so the same seed gives the same points.
+
+**Search space and algorithm are `oneof`s, mirroring the CRD.** An unsupported combination, such as numeric bounds on a categorical parameter, cannot be expressed on the wire. The distribution defect above originates in a flat message where every field is always present. Field numbers 4 and 5 in `SearchSpace` are reserved for the normal and log-normal spaces proposed in #3908, so adding them renumbers nothing.
+
+**Numeric bounds stay decimal strings.** The CRD encodes `min` and `max` as strings with a regex permitting exponent notation, to avoid float parsing differences between the Go controller and a Python provider. The schema carries them verbatim.
+
+`TrialRecord.objective_values` carries one entry per objective rather than a single value, so multi-objective runs do not need a breaking change to the record. A metric that was not reported is left out rather than sent as zero, since `0.0` is a valid result.
+
+**Message size**
+
+gRPC defaults to a 4 MiB receive limit, and the send side is unlimited, so an oversized request fails at the receiver rather than the sender. The trial cap alone does not keep `SuggestRequest` inside that limit: with the current CRD limits (`numTrials` and `parameters` capped at 100, 100 categorical choices and 64-character values) the largest request is about 5.7 MiB. The controller and providers set their maximum message size to at least 8 MiB. If any of those caps is raised, `trials` is the field that grows, and a cursor would be preferable to raising the limit again.
+
+**File placement and code generation**
+
+The schema is placed under `pkg/apis/optimizer/v1alpha1/` rather than `pkg/apis/trainer/v1alpha1/`. The latter declares `+k8s:deepcopy-gen=package` in `doc.go`, and `make generate` runs `controller-gen` over `./pkg/apis/...` recursively, so generated protobuf types placed there would have DeepCopy methods generated over `protoimpl.MessageState`. A sibling package with no generator markers is type-checked and produces nothing.
+
+`hack/update-codegen.sh` is unaffected, since `code-generator` discovers inputs by grepping for marker comments that `protoc-gen-go` output does not carry.
+
+Two mechanical notes for whoever wires up generation:
+
+- The `verify-boilerplate` action in `code-quality-check.yaml` checks `.go`
+  files against `boilerplate.go.txt`, and `protoc-gen-go` emits `//` line comments rather than
+  a `/* */` block, so the header has to be prepended after generation.
+  `hack/python-api/gen-api.sh` already does this for OpenAPI output.
+- `google.golang.org/grpc` is already a direct dependency in `go.mod`, but
+  `google.golang.org/protobuf` is indirect. The generated code imports it, so
+  `go mod tidy` has to be run with it, or the module check in `test-go.yaml`
+  fails.
+
+Following Katib, generation would use `buf`, with `pkg/apis` as the module root. The package is `optimizer.v1alpha1` so that it matches its directory relative to that root, which `buf lint` requires under the `DEFAULT` rule set (`PACKAGE_DIRECTORY_MATCH`). `buf lint pkg/apis` passes with buf v1.47.2.
+
+**Open questions**
+
+1. Whether `SearchAlgorithmService` should also serve pruning methods, or
+   whether pruning belongs in a separate service. ASHA and Hyperband decide by
+   comparing a trial against others at the same rung, and that state lives in
+   the same Optuna study the sampler uses. Deferred per the discussion on #3828.
+2. Intermediate metrics are not in this schema. Optuna pruners are driven by
+   `trial.report(value, step)` and `should_prune()`, so #3802 will need a
+   per-trial `(step, value)` series added to `TrialRecord`.
 
 ## 8. Design Decisions & Open Discussions
 
