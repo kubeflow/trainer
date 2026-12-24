@@ -41,9 +41,12 @@ import (
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlpkg "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
@@ -634,10 +637,22 @@ func (r *OptimizationJobReconciler) SetupWithManager(mgr ctrl.Manager, options c
 		Named("optimizationjob-controller").
 		WithOptions(options).
 		For(&trainer.OptimizationJob{}).
-		Owns(&trainer.TrainJob{}).
+		Owns(&trainer.TrainJob{}, builder.WithPredicates(predicate.Funcs{UpdateFunc: isRelevantTrialUpdate})).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Complete(r)
+}
+
+// isRelevantTrialUpdate filters the update events of trial TrainJobs. The reconciler reads
+// the trainerStatus metrics of finished trials only, so the progress reports of a running
+// trial, which change nothing but its trainerStatus, are skipped.
+func isRelevantTrialUpdate(e event.UpdateEvent) bool {
+	oldTrial, oldOK := e.ObjectOld.(*trainer.TrainJob)
+	newTrial, newOK := e.ObjectNew.(*trainer.TrainJob)
+	if !oldOK || !newOK {
+		return true
+	}
+	return trainjob.IsTrainJobFinished(newTrial) || !trainjob.IsTrainerStatusOnlyUpdate(oldTrial, newTrial)
 }
 
 func terminalReason(optJob *trainer.OptimizationJob) string {

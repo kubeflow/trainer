@@ -37,6 +37,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -514,6 +515,60 @@ func TestReconcileObjects(t *testing.T) {
 				if tc.wantDeleted && !apierrors.IsNotFound(getErr) {
 					t.Errorf("Expected %s to be deleted, got error: %v", obj.GetName(), getErr)
 				}
+			}
+		})
+	}
+}
+
+// TestTrainJobUpdatePredicate ensures the progress reports written by the status server do not
+// re-run the full reconcile, while every other TrainJob update still does.
+func TestTrainJobUpdatePredicate(t *testing.T) {
+	running := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+		Suspend(false).
+		Obj()
+	reported := running.DeepCopy()
+	reported.Status.TrainerStatus = &trainer.TrainerStatus{
+		ProgressPercentage: ptr.To[int32](50),
+		LastUpdatedTime:    metav1.NewTime(time.Now().Truncate(time.Second)),
+	}
+	suspended := reported.DeepCopy()
+	suspended.Spec.Suspend = ptr.To(true)
+	completed := reported.DeepCopy()
+	completed.Status.Conditions = []metav1.Condition{{Type: trainer.TrainJobComplete, Status: metav1.ConditionTrue}}
+
+	cases := map[string]struct {
+		oldObj *trainer.TrainJob
+		newObj *trainer.TrainJob
+		want   bool
+	}{
+		"trainerStatus-only update is skipped": {
+			oldObj: running,
+			newObj: reported,
+			want:   false,
+		},
+		"spec update is reconciled": {
+			oldObj: reported,
+			newObj: suspended,
+			want:   true,
+		},
+		"condition update is reconciled": {
+			oldObj: reported,
+			newObj: completed,
+			want:   true,
+		},
+		"resync without changes is reconciled": {
+			oldObj: reported,
+			newObj: reported,
+			want:   true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			logger, _ := ktesting.NewTestContext(t)
+			r := &TrainJobReconciler{log: logger}
+			got := r.Update(event.TypedUpdateEvent[*trainer.TrainJob]{ObjectOld: tc.oldObj, ObjectNew: tc.newObj})
+			if diff := cmp.Diff(tc.want, got); len(diff) != 0 {
+				t.Errorf("Unexpected Update predicate result (-want, +got): \n%s", diff)
 			}
 		})
 	}

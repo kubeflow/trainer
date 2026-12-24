@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	trainerv1alpha1ac "github.com/kubeflow/trainer/v2/pkg/client/applyconfiguration/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	optutil "github.com/kubeflow/trainer/v2/pkg/util/optimizationjob"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
@@ -312,6 +313,105 @@ var _ = ginkgo.Describe("OptimizationJob Controller", ginkgo.Ordered, func() {
 			}
 			gomega.Expect(envMap[constants.EnvVarPrefix+"LR"]).Should(gomega.Equal("0.01"))
 			gomega.Expect(envMap[constants.EnvVarPrefix+"BATCH_SIZE"]).Should(gomega.Equal("32"))
+		})
+	})
+
+	ginkgo.Context("Trial Progress Reports", func() {
+		ginkgo.It("Should not reconcile OptimizationJob on progress reports of a running trial, but pick up metrics of finished trials", func() {
+			const optJobController = "optimizationjob-controller"
+			optJob := newTestOptimizationJob(ns.Name, "test-progress", 2, 2)
+			optJobKey := client.ObjectKeyFromObject(optJob)
+
+			// reportTrainerStatus writes only the trainerStatus of a trial, the way the status server does.
+			reportTrainerStatus := func(trialKey client.ObjectKey, progress int32, accuracy string) {
+				gomega.ExpectWithOffset(1, k8sClient.Status().Apply(ctx,
+					trainerv1alpha1ac.TrainJob(trialKey.Name, trialKey.Namespace).
+						WithStatus(trainerv1alpha1ac.TrainJobStatus().
+							WithTrainerStatus(trainerv1alpha1ac.TrainerStatus().
+								WithProgressPercentage(progress).
+								WithMetrics(trainerv1alpha1ac.Metric().
+									WithName("accuracy").
+									WithValue(accuracy)).
+								WithLastUpdatedTime(metav1.Now()))),
+					client.ForceOwnership, client.FieldOwner("trainer-status"),
+				)).Should(gomega.Succeed())
+			}
+			completeTrial := func(trialKey client.ObjectKey) {
+				gomega.EventuallyWithOffset(1, func(g gomega.Gomega) {
+					trial := &trainer.TrainJob{}
+					g.Expect(k8sClient.Get(ctx, trialKey, trial)).Should(gomega.Succeed())
+					meta.SetStatusCondition(&trial.Status.Conditions, metav1.Condition{
+						Type:    trainer.TrainJobComplete,
+						Status:  metav1.ConditionTrue,
+						Reason:  "JobFinished",
+						Message: "Trial finished successfully",
+					})
+					g.Expect(k8sClient.Status().Update(ctx, trial)).Should(gomega.Succeed())
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			}
+			expectBestTrial := func(trialName string) {
+				gomega.EventuallyWithOffset(1, func(g gomega.Gomega) {
+					gotJob := &trainer.OptimizationJob{}
+					g.Expect(k8sClient.Get(ctx, optJobKey, gotJob)).Should(gomega.Succeed())
+					g.Expect(gotJob.Status).ShouldNot(gomega.BeNil())
+					g.Expect(meta.IsStatusConditionTrue(gotJob.Status.Conditions, constants.OptimizationJobComplete)).Should(gomega.BeTrue())
+					g.Expect(gotJob.Status.Result.TrainJobName).Should(gomega.Equal(trialName))
+				}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			}
+
+			ginkgo.By("Creating OptimizationJob with NumTrials=2, ParallelTrials=2")
+			gomega.Expect(k8sClient.Create(ctx, optJob)).Should(gomega.Succeed())
+
+			ginkgo.By("Making algorithm service ready")
+			makeAlgorithmDeploymentReady(optJob)
+
+			ginkgo.By("Waiting for both trials to be spawned")
+			var trialAKey, trialBKey client.ObjectKey
+			gomega.Eventually(func(g gomega.Gomega) {
+				jobs, err := getChildTrainJobs(optJob)
+				g.Expect(err).Should(gomega.Succeed())
+				g.Expect(jobs).Should(gomega.HaveLen(2))
+				trialAKey = client.ObjectKeyFromObject(&jobs[0])
+				trialBKey = client.ObjectKeyFromObject(&jobs[1])
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			reconciles := waitForReconcileCountToSettle(optJobController)
+
+			ginkgo.By("Reporting progress and metrics of the running trial A")
+			for progress := int32(10); progress <= 50; progress += 10 {
+				reportTrainerStatus(trialAKey, progress, fmt.Sprintf("0.%d", progress))
+			}
+			gomega.Eventually(func(g gomega.Gomega) {
+				trial := &trainer.TrainJob{}
+				g.Expect(k8sClient.Get(ctx, trialAKey, trial)).Should(gomega.Succeed())
+				g.Expect(trial.Status.TrainerStatus).ShouldNot(gomega.BeNil())
+				g.Expect(trial.Status.TrainerStatus.ProgressPercentage).Should(gomega.Equal(ptr.To[int32](50)))
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+			ginkgo.By("Checking that the progress reports do not trigger any OptimizationJob reconcile")
+			gomega.Consistently(func(g gomega.Gomega) {
+				g.Expect(reconcileCount(g, optJobController)).Should(gomega.Equal(reconciles))
+			}, reconcileSettleWindow, util.Interval).Should(gomega.Succeed())
+
+			ginkgo.By("Completing trial A with accuracy=0.50 and trial B with accuracy=0.40")
+			reportTrainerStatus(trialBKey, 100, "0.40")
+			completeTrial(trialAKey)
+			completeTrial(trialBKey)
+
+			ginkgo.By("Checking that the OptimizationJob completes with trial A as the best result")
+			expectBestTrial(trialAKey.Name)
+
+			ginkgo.By("Waiting for the search algorithm service to be cleaned up")
+			gomega.Eventually(func(g gomega.Gomega) {
+				err := k8sClient.Get(ctx, client.ObjectKey{Name: optutil.GetAlgorithmServiceName(optJob), Namespace: ns.Name}, &appsv1.Deployment{})
+				g.Expect(apierrors.IsNotFound(err)).Should(gomega.BeTrue())
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			waitForReconcileCountToSettle(optJobController)
+
+			ginkgo.By("Reporting a late accuracy=0.90 for the finished trial B")
+			reportTrainerStatus(trialBKey, 100, "0.90")
+
+			ginkgo.By("Checking that the OptimizationJob picks up the late metric and switches the best result to trial B")
+			expectBestTrial(trialBKey.Name)
 		})
 	})
 

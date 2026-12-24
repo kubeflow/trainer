@@ -17,6 +17,7 @@ limitations under the License.
 package trainjob
 
 import (
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
@@ -33,6 +34,28 @@ const (
 func IsTrainJobFinished(trainJob *trainer.TrainJob) bool {
 	return meta.IsStatusConditionTrue(trainJob.Status.Conditions, trainer.TrainJobComplete) ||
 		meta.IsStatusConditionTrue(trainJob.Status.Conditions, trainer.TrainJobFailed)
+}
+
+// IsTrainerStatusOnlyUpdate returns true when newObj differs from oldObj only in
+// .status.trainerStatus, which the status server rewrites on every progress report
+// from the training Pods. resourceVersion and managedFields are ignored, since the
+// API server changes them on every write. An update that changes nothing at all,
+// such as a periodic resync, is not a trainerStatus-only update.
+func IsTrainerStatusOnlyUpdate(oldObj, newObj *trainer.TrainJob) bool {
+	if oldObj == nil || newObj == nil {
+		return false
+	}
+	if equality.Semantic.DeepEqual(oldObj.Status.TrainerStatus, newObj.Status.TrainerStatus) {
+		return false
+	}
+	// Shallow copies are enough, as only top-level fields of the copies are reset.
+	oldCopy, newCopy := *oldObj, *newObj
+	for _, tj := range []*trainer.TrainJob{&oldCopy, &newCopy} {
+		tj.ResourceVersion = ""
+		tj.ManagedFields = nil
+		tj.Status.TrainerStatus = nil
+	}
+	return equality.Semantic.DeepEqual(oldCopy, newCopy)
 }
 
 // IsManagedByExternalController returns true when the TrainJob is managed by an external

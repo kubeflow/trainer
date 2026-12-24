@@ -18,6 +18,7 @@ package trainjob
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
@@ -270,6 +271,164 @@ func TestIsTrainJobFinished(t *testing.T) {
 			got := IsTrainJobFinished(tc.trainJob)
 			if got != tc.want {
 				t.Errorf("IsTrainJobFinished(%v) = %v, want %v", tc.trainJob, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsTrainerStatusOnlyUpdate(t *testing.T) {
+	lastUpdated := metav1.NewTime(time.Date(2026, time.December, 24, 10, 0, 0, 0, time.UTC))
+	base := &trainer.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "test-job",
+			Namespace:       metav1.NamespaceDefault,
+			ResourceVersion: "1",
+			Generation:      1,
+			Labels:          map[string]string{"key": "value"},
+			ManagedFields: []metav1.ManagedFieldsEntry{{
+				Manager:   "trainer-status",
+				Operation: metav1.ManagedFieldsOperationApply,
+				Time:      &lastUpdated,
+			}},
+		},
+		Spec: trainer.TrainJobSpec{
+			RuntimeRef: trainer.RuntimeRef{Name: "torch-distributed"},
+			Suspend:    ptr.To(false),
+		},
+		Status: trainer.TrainJobStatus{
+			Conditions: []metav1.Condition{{
+				Type:   trainer.TrainJobSuspended,
+				Status: metav1.ConditionFalse,
+				Reason: trainer.TrainJobResumedReason,
+			}},
+			TrainerStatus: &trainer.TrainerStatus{
+				ProgressPercentage: ptr.To[int32](10),
+				Metrics:            []trainer.Metric{{Name: "loss", Value: "0.9"}},
+				LastUpdatedTime:    lastUpdated,
+			},
+		},
+	}
+	// progressReport mimics a write from the status server: the API server bumps the
+	// resourceVersion and the managedFields timestamp along with the trainerStatus.
+	progressReport := func(tj *trainer.TrainJob) {
+		reported := metav1.NewTime(lastUpdated.Add(10 * time.Second))
+		tj.ResourceVersion = "2"
+		tj.ManagedFields[0].Time = &reported
+		tj.Status.TrainerStatus = &trainer.TrainerStatus{
+			ProgressPercentage:        ptr.To[int32](20),
+			EstimatedRemainingSeconds: ptr.To[int32](600),
+			Metrics:                   []trainer.Metric{{Name: "loss", Value: "0.7"}},
+			LastUpdatedTime:           reported,
+		}
+	}
+
+	cases := map[string]struct {
+		oldObj *trainer.TrainJob
+		update func(*trainer.TrainJob)
+		want   bool
+	}{
+		"nil old object": {
+			update: progressReport,
+			want:   false,
+		},
+		"no change, such as a periodic resync": {
+			oldObj: base,
+			update: func(*trainer.TrainJob) {},
+			want:   false,
+		},
+		"progress report updates only the trainerStatus": {
+			oldObj: base,
+			update: progressReport,
+			want:   true,
+		},
+		"first progress report sets the trainerStatus": {
+			oldObj: func() *trainer.TrainJob {
+				tj := base.DeepCopy()
+				tj.Status.TrainerStatus = nil
+				return tj
+			}(),
+			update: progressReport,
+			want:   true,
+		},
+		"progress report and a condition change": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				progressReport(tj)
+				tj.Status.Conditions = append(tj.Status.Conditions, metav1.Condition{
+					Type:   trainer.TrainJobComplete,
+					Status: metav1.ConditionTrue,
+				})
+			},
+			want: false,
+		},
+		"progress report and a jobsStatus change": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				progressReport(tj)
+				tj.Status.JobsStatus = []trainer.JobStatus{{Name: "node", Active: ptr.To[int32](1)}}
+			},
+			want: false,
+		},
+		"progress report and a spec change": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				progressReport(tj)
+				tj.Generation = 2
+				tj.Spec.Suspend = ptr.To(true)
+			},
+			want: false,
+		},
+		"progress report and a label change": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				progressReport(tj)
+				tj.Labels = map[string]string{"key": "new-value"}
+			},
+			want: false,
+		},
+		"progress report and an annotation change": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				progressReport(tj)
+				tj.Annotations = map[string]string{"key": "value"}
+			},
+			want: false,
+		},
+		"progress report and a finalizer change": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				progressReport(tj)
+				tj.Finalizers = []string{metav1.FinalizerDeleteDependents}
+			},
+			want: false,
+		},
+		"progress report and a deletion timestamp": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				progressReport(tj)
+				tj.DeletionTimestamp = ptr.To(lastUpdated)
+			},
+			want: false,
+		},
+		"condition change only": {
+			oldObj: base,
+			update: func(tj *trainer.TrainJob) {
+				tj.ResourceVersion = "2"
+				tj.Status.Conditions = nil
+			},
+			want: false,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			newObj := base.DeepCopy()
+			if tc.oldObj != nil {
+				newObj = tc.oldObj.DeepCopy()
+			}
+			tc.update(newObj)
+			got := IsTrainerStatusOnlyUpdate(tc.oldObj, newObj)
+			if diff := cmp.Diff(tc.want, got); len(diff) != 0 {
+				t.Errorf("Unexpected IsTrainerStatusOnlyUpdate result (-want, +got): \n%s", diff)
 			}
 		})
 	}
