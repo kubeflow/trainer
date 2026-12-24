@@ -1,0 +1,80 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Test installer labels on the built-in runtimes
+templates:
+  - templates/runtimes/configmap.yaml
+release:
+  name: kubeflow-trainer
+  namespace: kubeflow-trainer
+tests:
+  - it: Should label every built-in runtime as managed by the installer
+    set:
+      runtimes:
+        defaultEnabled: true
+      dataCache:
+        enabled: true
+        runtimes:
+          torchDistributedWithCache:
+            enabled: true
+    asserts:
+      # 9 runtimes: the 8 default ones plus torch-distributed-with-cache.
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "(?s)(trainer.kubeflow.org/managed-by: runtimes-installer.*){9}"
+      - notMatchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "(?s)(trainer.kubeflow.org/managed-by: runtimes-installer.*){10}"
+
+  - it: Should set the runtimes revision label on every built-in runtime
+    set:
+      runtimes:
+        defaultEnabled: true
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "(?s)(trainer.kubeflow.org/runtimes-revision: \"[0-9a-f]{16}\".*){8}"
+      - notMatchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "__TRAINER_RUNTIMES_REVISION__"
+
+  - it: Should only substitute the revision label and keep values that contain the placeholder
+    set:
+      runtimes:
+        commonLabels:
+          note: x__TRAINER_RUNTIMES_REVISION__
+        deepspeedDistributed:
+          enabled: true
+          image:
+            tag: build__TRAINER_RUNTIMES_REVISION__1
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "trainer.kubeflow.org/runtimes-revision: \"[0-9a-f]{16}\""
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "image: ghcr.io/kubeflow/trainer/deepspeed-runtime:build__TRAINER_RUNTIMES_REVISION__1"
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "note: x__TRAINER_RUNTIMES_REVISION__"
+
+  - it: Should name the runtimes ConfigMap after the runtimes revision
+    set:
+      runtimes:
+        torchDistributed:
+          enabled: true
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: "^kubeflow-trainer-runtimes-installer-[0-9a-f]{16}$"
