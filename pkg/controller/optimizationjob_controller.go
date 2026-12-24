@@ -308,7 +308,8 @@ func (r *OptimizationJobReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	totalTrials := activeTrials + succeededTrials + failedTrials + pendingTrials
 
 	// 2. Continuous Best Result Tracking
-	if len(validTrainJobs) > 0 {
+	// Trials can be deleted after the job finishes, so keep the recorded result.
+	if !isJobCompleted(optJob) && len(validTrainJobs) > 0 {
 		if bestResult := optimizationjob.ExtractBestResult(optJob, validTrainJobs); bestResult != nil {
 			optJob.Status.Result = *bestResult
 		}

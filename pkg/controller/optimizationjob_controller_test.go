@@ -1040,6 +1040,64 @@ func TestReconcileOptimizationJob(t *testing.T) {
 				return job
 			},
 		},
+		"keep result when the best trial is deleted after completion": {
+			getInitObjects: func() []client.Object {
+				job := getBaseOptJob()
+				job.Status = &trainer.OptimizationJobStatus{
+					Conditions: []metav1.Condition{{
+						Type: constants.OptimizationJobComplete, Status: metav1.ConditionTrue, Reason: "OptimizationJobCompleted",
+					}},
+					Result: trainer.Result{
+						TrainJobName: "tj-deleted-best",
+						Parameters:   []trainer.ParameterAssignment{{Name: "lr", Value: "0.05"}},
+					},
+				}
+				return []client.Object{job, completedTrial("tj-remaining", []trainer.Metric{{Name: "accuracy", Value: "0.60"}})}
+			},
+			getWantOptJob: func() *trainer.OptimizationJob {
+				job := getBaseOptJob()
+				job.Status = &trainer.OptimizationJobStatus{
+					Conditions: []metav1.Condition{{
+						Type: constants.OptimizationJobComplete, Status: metav1.ConditionTrue, Reason: "OptimizationJobCompleted",
+					}},
+					Result: trainer.Result{
+						TrainJobName: "tj-deleted-best",
+						Parameters:   []trainer.ParameterAssignment{{Name: "lr", Value: "0.05"}},
+					},
+				}
+				return job
+			},
+			wantTrainJobs: 1,
+		},
+		"keep result when the best trial is deleted after failure": {
+			getInitObjects: func() []client.Object {
+				job := getBaseOptJob()
+				job.Status = &trainer.OptimizationJobStatus{
+					Conditions: []metav1.Condition{{
+						Type: constants.OptimizationJobFailed, Status: metav1.ConditionTrue, Reason: "TrialFailed",
+					}},
+					Result: trainer.Result{
+						TrainJobName: "tj-deleted-best",
+						Parameters:   []trainer.ParameterAssignment{{Name: "lr", Value: "0.05"}},
+					},
+				}
+				return []client.Object{job, completedTrial("tj-remaining", []trainer.Metric{{Name: "accuracy", Value: "0.60"}})}
+			},
+			getWantOptJob: func() *trainer.OptimizationJob {
+				job := getBaseOptJob()
+				job.Status = &trainer.OptimizationJobStatus{
+					Conditions: []metav1.Condition{{
+						Type: constants.OptimizationJobFailed, Status: metav1.ConditionTrue, Reason: "TrialFailed",
+					}},
+					Result: trainer.Result{
+						TrainJobName: "tj-deleted-best",
+						Parameters:   []trainer.ParameterAssignment{{Name: "lr", Value: "0.05"}},
+					},
+				}
+				return job
+			},
+			wantTrainJobs: 1,
+		},
 		"cleanup algorithm service when optimizationjob is completed": {
 			getInitObjects: func() []client.Object {
 				job := getBaseOptJob()
