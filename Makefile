@@ -44,6 +44,9 @@ HELM_CHART_TESTING_VERSION ?= v3.12.0
 HELM_DOCS_VERSION ?= v1.14.2
 YQ_VERSION ?= v4.45.1
 KUBE_LINTER_VERSION ?= v0.7.1
+# Keep in sync with the shfmt/shellcheck revs in .pre-commit-config.yaml.
+SHFMT_VERSION ?= v3.13.1
+SHELLCHECK_VERSION ?= v0.11.0
 
 # Container runtime (docker or podman)
 CONTAINER_RUNTIME ?=
@@ -60,6 +63,13 @@ GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
 GOLANGCI_LINT_KAL ?= $(LOCALBIN)/golangci-lint-kube-api-linter
 LINT_PKG ?= ./...
 KUBE_LINTER ?= $(LOCALBIN)/kube-linter
+SHFMT ?= $(LOCALBIN)/shfmt-$(SHFMT_VERSION)
+SHELLCHECK ?= $(LOCALBIN)/shellcheck-$(SHELLCHECK_VERSION)
+
+# Host OS/Arch in release artifact naming form (amd64/arm64).
+HOST_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')
+HOST_ARCH := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+SHELL_TOOLS_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 ##@ General
 
@@ -127,6 +137,38 @@ yq: # Download yq locally if required.
 .PHONY: kube-linter
 kube-linter: ## Download kube-linter locally if required.
 	GOBIN=$(LOCALBIN) go install golang.stackrox.io/kube-linter/cmd/kube-linter@$(KUBE_LINTER_VERSION)
+
+.PHONY: shfmt
+shfmt: $(SHFMT) ## Download shfmt binary if required.
+
+$(SHFMT):
+	@case " $(SHELL_TOOLS_PLATFORMS) " in *" $(HOST_OS)/$(HOST_ARCH) "*) ;; \
+		*) echo "Unsupported platform for shfmt: $(HOST_OS)/$(HOST_ARCH)" >&2; exit 1 ;; esac; \
+	mkdir -p $(LOCALBIN); \
+	url="https://github.com/mvdan/sh/releases/download/$(SHFMT_VERSION)/shfmt_$(SHFMT_VERSION)_$(HOST_OS)_$(HOST_ARCH)"; \
+	echo "Downloading $$url"; \
+	tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+	curl -fsSL -o "$$tmp" "$$url"; \
+	chmod +x "$$tmp"; \
+	"$$tmp" --version > /dev/null || { echo "Downloaded shfmt binary does not run" >&2; exit 1; }; \
+	mv "$$tmp" "$(SHFMT)"
+
+.PHONY: shellcheck
+shellcheck: $(SHELLCHECK) ## Download shellcheck binary if required.
+
+$(SHELLCHECK):
+	@case " $(SHELL_TOOLS_PLATFORMS) " in *" $(HOST_OS)/$(HOST_ARCH) "*) ;; \
+		*) echo "Unsupported platform for shellcheck: $(HOST_OS)/$(HOST_ARCH)" >&2; exit 1 ;; esac; \
+	mkdir -p $(LOCALBIN); \
+	case "$(HOST_ARCH)" in arm64) arch=aarch64 ;; *) arch=x86_64 ;; esac; \
+	url="https://github.com/koalaman/shellcheck/releases/download/$(SHELLCHECK_VERSION)/shellcheck-$(SHELLCHECK_VERSION).$(HOST_OS).$$arch.tar.gz"; \
+	echo "Downloading $$url"; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	curl -fsSL "$$url" | tar -xz -C "$$tmp"; \
+	bin="$$tmp/shellcheck-$(SHELLCHECK_VERSION)/shellcheck"; \
+	chmod +x "$$bin"; \
+	"$$bin" --version > /dev/null || { echo "Downloaded shellcheck binary does not run" >&2; exit 1; }; \
+	mv "$$bin" "$(SHELLCHECK)"
 
 .PHONY: uv
 uv: ## Install uv if it is not already installed.
@@ -231,6 +273,29 @@ vet: ## Run go vet against the code.
 golangci-lint: golangci-lint-install golangci-lint-kal ## Run golangci-lint to verify Go files.
 	$(GOLANGCI_LINT) run --timeout 5m $(LINT_PKG)
 	$(GOLANGCI_LINT_KAL) run -v --config $(PROJECT_DIR)/.golangci-kal.yml
+
+# Keep shfmt options in sync with the shfmt hook args in .pre-commit-config.yaml.
+SHFMT_OPTIONS ?= --indent 2 --case-indent --space-redirects
+SHELLCHECK_OPTIONS ?=
+LIST_SHELL_SCRIPTS := git ls-files -z '*.sh'
+
+.PHONY: shell-fmt
+shell-fmt: $(SHFMT) ## Format shell scripts with shfmt.
+	@if [ -n "$$($(LIST_SHELL_SCRIPTS) | tr -d '\0')" ]; then \
+		$(LIST_SHELL_SCRIPTS) | xargs -0 $(SHFMT) --write --list $(SHFMT_OPTIONS); \
+	fi
+
+.PHONY: shell-fmt-check
+shell-fmt-check: $(SHFMT) ## Check shell script formatting without modifying files.
+	@if [ -n "$$($(LIST_SHELL_SCRIPTS) | tr -d '\0')" ]; then \
+		$(LIST_SHELL_SCRIPTS) | xargs -0 $(SHFMT) --diff $(SHFMT_OPTIONS); \
+	fi
+
+.PHONY: shell-lint
+shell-lint: $(SHELLCHECK) ## Lint shell scripts with shellcheck.
+	@if [ -n "$$($(LIST_SHELL_SCRIPTS) | tr -d '\0')" ]; then \
+		$(LIST_SHELL_SCRIPTS) | xargs -0 $(SHELLCHECK) $(SHELLCHECK_OPTIONS); \
+	fi
 
 # Instructions to run tests.
 .PHONY: test

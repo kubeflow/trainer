@@ -41,3 +41,16 @@ jobs:
 
       - name: Check boilerplate headers
         uses: kubeflow/testing/.github/actions/verify-boilerplate@50eacdea9a3ed831bc5915da43634ec07c02898d # master
+
+  shell:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check shell script formatting
+        run: make shell-fmt-check
+
+      - name: Run shellcheck
+        run: make shell-lint
