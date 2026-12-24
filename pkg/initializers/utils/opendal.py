@@ -89,7 +89,7 @@ class S3Storage(OpenDALStorage):
         logging.info("-" * 40)
 
         try:
-            destination = Path(destination_path)
+            destination = Path(destination_path).resolve()
             destination.mkdir(parents=True, exist_ok=True)
 
             keys = self._resolve_keys(prefix)
@@ -108,7 +108,12 @@ class S3Storage(OpenDALStorage):
                     # If prefix matches exactly, use the filename
                     relative_path = Path(key).name
 
-                file_destination_path = destination / relative_path
+                file_destination_path = (destination / relative_path).resolve()
+                if not file_destination_path.is_relative_to(destination):
+                    raise ValueError(
+                        f"S3 object key {key!r} resolves outside download destination "
+                        f"{destination}"
+                    )
 
                 # Create directory if needed
                 file_destination_path.parent.mkdir(parents=True, exist_ok=True)
