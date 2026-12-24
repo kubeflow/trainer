@@ -3350,6 +3350,173 @@ func TestNewRuntimeInfo(t *testing.T) {
 					Obj().Spec,
 			),
 		},
+		"RuntimePatch env override replaces the runtime value with valueFrom": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "test.io/env",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: constants.Node,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													Containers: []trainer.ContainerPatch{{
+														Name: "sidecar",
+														Env: []corev1.EnvVar{{
+															Name: "API_TOKEN",
+															ValueFrom: &corev1.EnvVarSource{
+																SecretKeyRef: &corev1.SecretKeySelector{
+																	LocalObjectReference: corev1.LocalObjectReference{Name: "credentials"},
+																	Key:                  "token",
+																},
+															},
+														}},
+													}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			jobSetTemplate: trainer.JobSetTemplateSpec{
+				Spec: testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					Container(constants.Node, "sidecar", "img", nil, nil, nil).
+					Env(constants.Node, "sidecar",
+						corev1.EnvVar{Name: "API_TOKEN", Value: "runtime"},
+						corev1.EnvVar{Name: "KEEP", Value: "keep"},
+					).
+					Obj().Spec,
+			},
+			wantInfo: newInfo(
+				nil,
+				testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					Container(constants.Node, "sidecar", "img", nil, nil, nil).
+					Env(constants.Node, "sidecar",
+						corev1.EnvVar{
+							Name: "API_TOKEN",
+							ValueFrom: &corev1.EnvVarSource{
+								SecretKeyRef: &corev1.SecretKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{Name: "credentials"},
+									Key:                  "token",
+								},
+							},
+						},
+						corev1.EnvVar{Name: "KEEP", Value: "keep"},
+					).
+					Obj().Spec,
+			),
+		},
+		"RuntimePatch env override replaces the runtime valueFrom with value": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "test.io/env",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: constants.Node,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													Containers: []trainer.ContainerPatch{{
+														Name: "sidecar",
+														Env:  []corev1.EnvVar{{Name: "API_TOKEN", Value: "override"}},
+													}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			jobSetTemplate: trainer.JobSetTemplateSpec{
+				Spec: testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					Container(constants.Node, "sidecar", "img", nil, nil, nil).
+					Env(constants.Node, "sidecar", corev1.EnvVar{
+						Name: "API_TOKEN",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "runtime-credentials"},
+								Key:                  "token",
+							},
+						},
+					}).
+					Obj().Spec,
+			},
+			wantInfo: newInfo(
+				nil,
+				testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					Container(constants.Node, "sidecar", "img", nil, nil, nil).
+					Env(constants.Node, "sidecar", corev1.EnvVar{Name: "API_TOKEN", Value: "override"}).
+					Obj().Spec,
+			),
+		},
+		"RuntimePatch env override replaces an init container value with valueFrom": {
+			trainJob: testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "test.io/env",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: constants.Node,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													InitContainers: []trainer.ContainerPatch{{
+														Name: "init",
+														Env: []corev1.EnvVar{{
+															Name: "API_TOKEN",
+															ValueFrom: &corev1.EnvVarSource{
+																SecretKeyRef: &corev1.SecretKeySelector{
+																	LocalObjectReference: corev1.LocalObjectReference{Name: "credentials"},
+																	Key:                  "token",
+																},
+															},
+														}},
+													}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			jobSetTemplate: trainer.JobSetTemplateSpec{
+				Spec: testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					InitContainer(constants.Node, "init", "img", corev1.EnvVar{Name: "API_TOKEN", Value: "runtime"}).
+					Obj().Spec,
+			},
+			wantInfo: newInfo(
+				nil,
+				testingutil.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					InitContainer(constants.Node, "init", "img", corev1.EnvVar{
+						Name: "API_TOKEN",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "credentials"},
+								Key:                  "token",
+							},
+						},
+					}).
+					Obj().Spec,
+			),
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
