@@ -166,8 +166,11 @@ update_trainjob_status(
 )
 ```
 
-The SDK automatically handles authentication, TLS verification, retries, and rate limiting with
-the injected status server.
+The SDK handles authentication and TLS verification. It does not automatically retry failed
+updates. Calls within 5 seconds of a successful update are skipped, including calls that
+report 100% progress. The function returns `False` when an update is skipped or fails. If
+you also send intermediate updates and the final call returns `False`, wait 5 seconds and
+send the final objective metric again.
 
 ### Option 2: HuggingFace Transformers (Zero Code Change)
 

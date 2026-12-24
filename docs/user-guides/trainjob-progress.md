@@ -144,6 +144,8 @@ to at most once every 5 seconds to avoid overloading the controller.
 For detailed API usage of `update_trainjob_status`, refer to the [Kubeflow SDK documentation](https://sdk.kubeflow.org/en/latest/train/api.html).
 
 ```python
+import time
+
 from kubeflow.trainer import update_trainjob_status
 
 total_epochs = 10
@@ -162,15 +164,18 @@ for epoch in range(total_epochs):
         "accuracy": train_acc,    # replace with actual metric values
     }
 
-    # The SDK handles throttling automatically — safe to call at every step.
-    update_trainjob_status(
+    # Each report replaces the previous metrics. Include them in the final update too.
+    status = dict(
         progress_percent=progress,
         estimated_remaining_seconds=eta_seconds,
         metrics=metrics,
     )
 
-# Signal completion
-update_trainjob_status(progress_percent=100)
+    # The SDK skips calls within 5 seconds of its last successful update.
+    # If the final report was skipped or failed, wait out the window and send it once more.
+    if not update_trainjob_status(**status) and epoch == total_epochs - 1:
+        time.sleep(5)
+        update_trainjob_status(**status)
 ```
 
 ### Option C: Raw HTTP (any language or framework)
