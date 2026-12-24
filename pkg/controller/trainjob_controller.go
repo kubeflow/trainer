@@ -154,7 +154,7 @@ func (r *TrainJobReconciler) reconcileObjects(ctx context.Context, runtime jobru
 			applyErr = err
 		}
 		for _, object := range objects {
-			if err := r.client.Apply(ctx, object, client.FieldOwner("trainer"), client.ForceOwnership); err != nil {
+			if err := r.client.Apply(ctx, object, client.FieldOwner(constants.FieldManager), client.ForceOwnership); err != nil {
 				applyErr = err
 				break
 			}

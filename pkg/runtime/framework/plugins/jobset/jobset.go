@@ -17,6 +17,7 @@ limitations under the License.
 package jobset
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/utils/ptr"
@@ -45,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -629,7 +632,164 @@ func (j *JobSet) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 			WithController(true).
 			WithBlockOwnerDeletion(true))
 
+	if oldJobSet != nil {
+		// JobSet does not allow most of spec.replicatedJobs to change once the JobSet is
+		// created, and the template rendered now can differ from the one the JobSet was
+		// created with, for example after a Trainer upgrade. So, like the Job and Deployment
+		// controllers, Trainer does not re-apply the template to an existing JobSet: it only
+		// updates the fields JobSet allows to change, here rather than through the
+		// controller, because they are applied by their own field manager.
+		return nil, j.updateJobSet(ctx, oldJobSet, filterToMutableJobSetFields(jobSet, oldJobSet))
+	}
+
 	return []apiruntime.ApplyConfiguration{jobSet}, nil
+}
+
+// updateJobSet applies the mutable fields of an existing JobSet as
+// JobSetUpdateFieldManager. Applying only them as FieldManager would remove every
+// other field FieldManager set at creation. Before that, the mutable fields that
+// FieldManager set at creation are handed over to JobSetUpdateFieldManager, so a
+// value removed from the TrainJob is removed from the JobSet too, and not kept
+// because FieldManager still owns it.
+func (j *JobSet) updateJobSet(ctx context.Context, oldJobSet *jobsetv1alpha2.JobSet, jobSet *jobsetv1alpha2ac.JobSetApplyConfiguration) error {
+	managedFields, changed, err := handOverMutableFields(oldJobSet.ManagedFields)
+	if err != nil {
+		return err
+	}
+	if changed {
+		newJobSet := oldJobSet.DeepCopy()
+		newJobSet.ManagedFields = managedFields
+		if err := j.client.Patch(ctx, newJobSet, client.MergeFromWithOptions(oldJobSet, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+	}
+	return j.client.Apply(ctx, jobSet, client.FieldOwner(constants.JobSetUpdateFieldManager), client.ForceOwnership)
+}
+
+// handOverMutableFields moves the mutable JobSet fields owned by FieldManager to
+// JobSetUpdateFieldManager in the given managed fields. It reports false when
+// FieldManager owns none of them.
+func handOverMutableFields(entries []metav1.ManagedFieldsEntry) ([]metav1.ManagedFieldsEntry, bool, error) {
+	creator, updater := -1, -1
+	for i, e := range entries {
+		if e.Operation != metav1.ManagedFieldsOperationApply || e.FieldsV1 == nil {
+			continue
+		}
+		switch e.Manager {
+		case constants.FieldManager:
+			creator = i
+		case constants.JobSetUpdateFieldManager:
+			updater = i
+		}
+	}
+	if creator < 0 {
+		return nil, false, nil
+	}
+	owned := &fieldpath.Set{}
+	if err := owned.FromJSON(bytes.NewReader(entries[creator].FieldsV1.GetRawBytes())); err != nil {
+		return nil, false, err
+	}
+	moved := &fieldpath.Set{}
+	owned.Iterate(func(p fieldpath.Path) {
+		if isMutableJobSetField(p) {
+			moved.Insert(p)
+		}
+	})
+	if moved.Empty() {
+		return nil, false, nil
+	}
+	result := slices.Clone(entries)
+	updaterFields := moved
+	if updater < 0 {
+		result = append(result, metav1.ManagedFieldsEntry{
+			Manager:    constants.JobSetUpdateFieldManager,
+			Operation:  metav1.ManagedFieldsOperationApply,
+			APIVersion: entries[creator].APIVersion,
+			Time:       entries[creator].Time,
+			FieldsType: entries[creator].FieldsType,
+		})
+		updater = len(result) - 1
+	} else {
+		existing := &fieldpath.Set{}
+		if err := existing.FromJSON(bytes.NewReader(entries[updater].FieldsV1.GetRawBytes())); err != nil {
+			return nil, false, err
+		}
+		updaterFields = existing.Union(moved)
+	}
+	for i, fields := range map[int]*fieldpath.Set{creator: owned.Difference(moved), updater: updaterFields} {
+		raw, err := fields.ToJSON()
+		if err != nil {
+			return nil, false, err
+		}
+		result[i].FieldsV1 = &metav1.FieldsV1{}
+		result[i].FieldsV1.SetRawBytes(raw)
+	}
+	return result, true, nil
+}
+
+// isMutableJobSetField reports whether the path is one of the fields that
+// filterToMutableJobSetFields keeps, or is inside one.
+func isMutableJobSetField(p fieldpath.Path) bool {
+	is := func(i int, names ...string) bool {
+		return len(p) > i && p[i].FieldName != nil && slices.Contains(names, *p[i].FieldName)
+	}
+	switch {
+	case is(0, "metadata"):
+		return is(1, "labels", "annotations")
+	case is(0, "spec") && is(1, "suspend"):
+		return true
+	case is(0, "spec") && is(1, "replicatedJobs") && is(3, "template") && is(4, "spec") && is(5, "template"):
+		return (is(6, "metadata") && is(7, "labels", "annotations")) ||
+			(is(6, "spec") && is(7, "nodeSelector", "tolerations", "schedulingGates"))
+	}
+	return false
+}
+
+// filterToMutableJobSetFields returns the fields of desired that Trainer updates
+// on a JobSet that already exists: the JobSet labels and annotations, spec.suspend
+// and, for each replicatedJob the JobSet was created with, the pod template labels,
+// annotations, nodeSelector, tolerations and schedulingGates. Everything else keeps
+// the value the JobSet was created with.
+// JobSet allows the pod template fields to change only when the old or the new
+// JobSet is suspended. Build updates an existing JobSet only when the TrainJob or
+// the JobSet is suspended, so a suspended JobSet is resumed, or a running one is
+// suspended, in the same update.
+func filterToMutableJobSetFields(desired *jobsetv1alpha2ac.JobSetApplyConfiguration, oldJobSet *jobsetv1alpha2.JobSet) *jobsetv1alpha2ac.JobSetApplyConfiguration {
+	existing := sets.New[string]()
+	for _, rJob := range oldJobSet.Spec.ReplicatedJobs {
+		existing.Insert(rJob.Name)
+	}
+	spec := jobsetv1alpha2ac.JobSetSpec()
+	spec.Suspend = desired.Spec.Suspend
+	for _, rJob := range desired.Spec.ReplicatedJobs {
+		if rJob.Name == nil || !existing.Has(*rJob.Name) ||
+			rJob.Template == nil || rJob.Template.Spec == nil || rJob.Template.Spec.Template == nil {
+			continue
+		}
+		pod := rJob.Template.Spec.Template
+		mutablePod := corev1ac.PodTemplateSpec()
+		if pod.ObjectMetaApplyConfiguration != nil {
+			mutablePod.ObjectMetaApplyConfiguration = &metav1ac.ObjectMetaApplyConfiguration{
+				Labels:      pod.Labels,
+				Annotations: pod.Annotations,
+			}
+		}
+		if pod.Spec != nil {
+			mutablePod.Spec = &corev1ac.PodSpecApplyConfiguration{
+				NodeSelector:    pod.Spec.NodeSelector,
+				Tolerations:     pod.Spec.Tolerations,
+				SchedulingGates: pod.Spec.SchedulingGates,
+			}
+		}
+		spec.WithReplicatedJobs(jobsetv1alpha2ac.ReplicatedJob().
+			WithName(*rJob.Name).
+			WithTemplate(batchv1ac.JobTemplateSpec().
+				WithSpec(batchv1ac.JobSpec().
+					WithTemplate(mutablePod))))
+	}
+	jobSet := jobsetv1alpha2ac.JobSet(oldJobSet.Name, oldJobSet.Namespace).WithSpec(spec)
+	jobSet.Labels, jobSet.Annotations = desired.Labels, desired.Annotations
+	return jobSet
 }
 
 func (j *JobSet) Status(ctx context.Context, trainJob *trainer.TrainJob) (*trainer.TrainJobStatus, error) {
