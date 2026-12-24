@@ -79,6 +79,11 @@ data:
       qps: {{ .Values.manager.config.statusServer.qps }}
       burst: {{ .Values.manager.config.statusServer.burst }}
 
+    {{ with .Values.manager.config.optimizationJob }}
+    # OptimizationJob controller configuration
+    optimizationJob: {{ toYaml . | nindent 6 }}
+    {{ end }}
+
     {{ with .Values.manager.config.featureGates }}
     # Feature gates
     featureGates: {{ toYaml . | nindent 6 }}

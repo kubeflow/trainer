@@ -27,6 +27,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -171,6 +173,45 @@ statusServer:
 		t.Fatal(err)
 	}
 
+	searchAlgorithmConfig := filepath.Join(tmpDir, "search-algorithm.yaml")
+	if err := os.WriteFile(searchAlgorithmConfig, []byte(`
+apiVersion: config.trainer.kubeflow.org/v1alpha1
+kind: Configuration
+optimizationJob:
+  searchAlgorithm:
+    resources:
+      requests:
+        cpu: 200m
+    nodeSelector:
+      pool: cpu
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: kubernetes.io/arch
+              operator: In
+              values: ["amd64"]
+    tolerations:
+    - key: dedicated
+      operator: Equal
+      value: training
+      effect: NoSchedule
+`), os.FileMode(0600)); err != nil {
+		t.Fatal(err)
+	}
+
+	emptySearchAlgorithmResourcesConfig := filepath.Join(tmpDir, "empty-search-algorithm-resources.yaml")
+	if err := os.WriteFile(emptySearchAlgorithmResourcesConfig, []byte(`
+apiVersion: config.trainer.kubeflow.org/v1alpha1
+kind: Configuration
+optimizationJob:
+  searchAlgorithm:
+    resources: {}
+`), os.FileMode(0600)); err != nil {
+		t.Fatal(err)
+	}
+
 	completeConfig := filepath.Join(tmpDir, "complete.yaml")
 	if err := os.WriteFile(completeConfig, []byte(`
 apiVersion: config.trainer.kubeflow.org/v1alpha1
@@ -290,6 +331,21 @@ this is not: valid: yaml: content
 		Burst: ptr.To[int32](10),
 	}
 
+	defaultOptimizationJob := &configapi.OptimizationJobConfig{
+		SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+			Resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("50m"),
+					corev1.ResourceMemory: resource.MustParse("100Mi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("500m"),
+					corev1.ResourceMemory: resource.MustParse("256Mi"),
+				},
+			},
+		},
+	}
+
 	defaultWebhook := configapi.ControllerWebhook{
 		Port: ptr.To[int32](9443),
 	}
@@ -349,6 +405,7 @@ this is not: valid: yaml: content
 				CertManagement:   defaultCertManagement,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 			},
 			wantOptions: defaultOptions,
 		},
@@ -363,6 +420,7 @@ this is not: valid: yaml: content
 				CertManagement:   defaultCertManagement,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 			},
 			wantOptions: defaultOptions,
 		},
@@ -404,7 +462,8 @@ this is not: valid: yaml: content
 					QPS:   ptr.To[float32](100),
 					Burst: ptr.To[int32](200),
 				},
-				StatusServer: defaultStatusServer,
+				StatusServer:    defaultStatusServer,
+				OptimizationJob: defaultOptimizationJob,
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8082",
@@ -431,6 +490,7 @@ this is not: valid: yaml: content
 				CertManagement:   defaultCertManagement,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 				LeaderElection: &componentconfigv1alpha1.LeaderElectionConfiguration{
 					LeaderElect:       ptr.To(true),
 					ResourceName:      "trainer-leader",
@@ -473,6 +533,7 @@ this is not: valid: yaml: content
 				CertManagement:   defaultCertManagement,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 				Controller: &configapi.ControllerConfigurationSpec{
 					GroupKindConcurrency: map[string]int32{
 						"TrainJob.trainer.kubeflow.org":               10,
@@ -512,6 +573,7 @@ this is not: valid: yaml: content
 				Health:           defaultHealth,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 				CertManagement: &configapi.CertManagement{
 					Enable:      ptr.To(true),
 					ServiceName: "custom-webhook-service",
@@ -530,6 +592,7 @@ this is not: valid: yaml: content
 				Health:           defaultHealth,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 				CertManagement: &configapi.CertManagement{
 					Enable:      ptr.To(false),
 					ServiceName: "kubeflow-trainer-controller-manager",
@@ -553,6 +616,7 @@ this is not: valid: yaml: content
 				CertManagement:   defaultCertManagement,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
@@ -582,6 +646,7 @@ this is not: valid: yaml: content
 				CertManagement:   defaultCertManagement,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
@@ -613,6 +678,7 @@ this is not: valid: yaml: content
 					QPS:   ptr.To[float32](1),
 					Burst: ptr.To[int32](2),
 				},
+				OptimizationJob: defaultOptimizationJob,
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",
@@ -643,6 +709,7 @@ this is not: valid: yaml: content
 				CertManagement:   defaultCertManagement,
 				ClientConnection: defaultClientConnection,
 				StatusServer:     defaultStatusServer,
+				OptimizationJob:  defaultOptimizationJob,
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":9090",
@@ -657,6 +724,66 @@ this is not: valid: yaml: content
 					},
 				},
 			},
+		},
+		{
+			name:       "search algorithm config",
+			configFile: searchAlgorithmConfig,
+			wantConfiguration: configapi.Configuration{
+				TypeMeta:         typeMeta,
+				Webhook:          defaultWebhook,
+				Metrics:          defaultMetrics,
+				Health:           defaultHealth,
+				CertManagement:   defaultCertManagement,
+				ClientConnection: defaultClientConnection,
+				StatusServer:     defaultStatusServer,
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")},
+						},
+						NodeSelector: map[string]string{"pool": "cpu"},
+						Affinity: &corev1.Affinity{
+							NodeAffinity: &corev1.NodeAffinity{
+								RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+									NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+										MatchExpressions: []corev1.NodeSelectorRequirement{{
+											Key:      "kubernetes.io/arch",
+											Operator: corev1.NodeSelectorOpIn,
+											Values:   []string{"amd64"},
+										}},
+									}},
+								},
+							},
+						},
+						Tolerations: []corev1.Toleration{{
+							Key:      "dedicated",
+							Operator: corev1.TolerationOpEqual,
+							Value:    "training",
+							Effect:   corev1.TaintEffectNoSchedule,
+						}},
+					},
+				},
+			},
+			wantOptions: defaultOptions,
+		},
+		{
+			name:       "empty search algorithm resources disable the default",
+			configFile: emptySearchAlgorithmResourcesConfig,
+			wantConfiguration: configapi.Configuration{
+				TypeMeta:         typeMeta,
+				Webhook:          defaultWebhook,
+				Metrics:          defaultMetrics,
+				Health:           defaultHealth,
+				CertManagement:   defaultCertManagement,
+				ClientConnection: defaultClientConnection,
+				StatusServer:     defaultStatusServer,
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{},
+					},
+				},
+			},
+			wantOptions: defaultOptions,
 		},
 		{
 			name:       "complete configuration",
@@ -691,6 +818,7 @@ this is not: valid: yaml: content
 					QPS:   ptr.To[float32](1),
 					Burst: ptr.To[int32](2),
 				},
+				OptimizationJob: defaultOptimizationJob,
 			},
 			wantOptions: ctrl.Options{
 				HealthProbeBindAddress: ":8081",

@@ -131,7 +131,8 @@ func (f *Framework) RunManager(cfg *rest.Config, startControllers bool) (context
 	err = client.IgnoreAlreadyExists(k8sClient.Create(ctx, webhookSecret))
 	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
 
-	runtimes, err := runtimecore.New(ctx, mgr.GetClient(), mgr.GetFieldIndexer(), testingutil.DefaultTestConfiguration())
+	trainerCfg := testingutil.DefaultTestConfiguration()
+	runtimes, err := runtimecore.New(ctx, mgr.GetClient(), mgr.GetFieldIndexer(), trainerCfg)
 	gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred())
 	gomega.ExpectWithOffset(1, runtimes).NotTo(gomega.BeNil())
 
@@ -144,7 +145,7 @@ func (f *Framework) RunManager(cfg *rest.Config, startControllers bool) (context
 			// https://github.com/kubernetes-sigs/controller-runtime/pull/2902#issuecomment-2284194683
 			// https://github.com/kubernetes-sigs/controller-runtime/issues/2994
 			SkipNameValidation: ptr.To(true),
-		}, f.SuggestionClient)
+		}, trainerCfg, f.SuggestionClient)
 		gomega.ExpectWithOffset(1, err).NotTo(gomega.HaveOccurred(), "controller", failedCtrlName)
 		gomega.ExpectWithOffset(1, failedCtrlName).To(gomega.BeEmpty())
 	}

@@ -21,6 +21,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
@@ -62,6 +64,88 @@ func TestValidate(t *testing.T) {
 				},
 			},
 			wantErr: nil,
+		},
+		"valid search algorithm resources with request equal to limit": {
+			cfg: &configapi.Configuration{
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+							Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000m")},
+						},
+					},
+				},
+			},
+			wantErr: nil,
+		},
+		"invalid search algorithm resources with request above limit": {
+			cfg: &configapi.Configuration{
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+							Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+						},
+					},
+				},
+			},
+			wantErr: field.ErrorList{
+				&field.Error{
+					Type:  field.ErrorTypeInvalid,
+					Field: "optimizationJob.searchAlgorithm.resources.requests[cpu]",
+				},
+			},
+		},
+		"invalid search algorithm resources with a negative request": {
+			cfg: &configapi.Configuration{
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("-1")},
+						},
+					},
+				},
+			},
+			wantErr: field.ErrorList{
+				&field.Error{
+					Type:  field.ErrorTypeInvalid,
+					Field: "optimizationJob.searchAlgorithm.resources.requests[cpu]",
+				},
+			},
+		},
+		"invalid search algorithm resources with a negative limit": {
+			cfg: &configapi.Configuration{
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("-1")},
+						},
+					},
+				},
+			},
+			wantErr: field.ErrorList{
+				&field.Error{
+					Type:  field.ErrorTypeInvalid,
+					Field: "optimizationJob.searchAlgorithm.resources.limits[cpu]",
+				},
+			},
+		},
+		"invalid search algorithm resources with claims": {
+			cfg: &configapi.Configuration{
+				OptimizationJob: &configapi.OptimizationJobConfig{
+					SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+						Resources: &corev1.ResourceRequirements{
+							Claims: []corev1.ResourceClaim{{Name: "gpu"}},
+						},
+					},
+				},
+			},
+			wantErr: field.ErrorList{
+				&field.Error{
+					Type:  field.ErrorTypeForbidden,
+					Field: "optimizationJob.searchAlgorithm.resources.claims",
+				},
+			},
 		},
 		"invalid webhook port too low": {
 			cfg: &configapi.Configuration{

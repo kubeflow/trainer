@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	optimizationjob "github.com/kubeflow/trainer/v2/pkg/util/optimizationjob"
@@ -2580,6 +2582,97 @@ func TestConstructAlgorithmDeployment(t *testing.T) {
 	controllerRef := metav1.GetControllerOf(deploy)
 	if controllerRef == nil || controllerRef.Name != "test-optjob" {
 		t.Errorf("expected controller reference to test-optjob, got %v", controllerRef)
+	}
+}
+
+func TestConstructAlgorithmDeployment_Config(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = trainer.AddToScheme(scheme)
+
+	resources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+	}
+	nodeSelector := map[string]string{"pool": "cpu"}
+	affinity := &corev1.Affinity{
+		NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+					MatchExpressions: []corev1.NodeSelectorRequirement{{
+						Key: "kubernetes.io/arch", Operator: corev1.NodeSelectorOpIn, Values: []string{"amd64"},
+					}},
+				}},
+			},
+		},
+	}
+	tolerations := []corev1.Toleration{{
+		Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "training", Effect: corev1.TaintEffectNoSchedule,
+	}}
+
+	cases := map[string]struct {
+		config           *configapi.OptimizationJobConfig
+		wantResources    corev1.ResourceRequirements
+		wantNodeSelector map[string]string
+		wantAffinity     *corev1.Affinity
+		wantTolerations  []corev1.Toleration
+	}{
+		"no config leaves the Pod unchanged": {},
+		"empty config leaves the Pod unchanged": {
+			config: &configapi.OptimizationJobConfig{},
+		},
+		"default config sets the default resources": {
+			config: utiltesting.DefaultTestConfiguration().OptimizationJob,
+			wantResources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("50m"),
+					corev1.ResourceMemory: resource.MustParse("100Mi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("500m"),
+					corev1.ResourceMemory: resource.MustParse("256Mi"),
+				},
+			},
+		},
+		"all fields are applied to the Pod": {
+			config: &configapi.OptimizationJobConfig{
+				SearchAlgorithm: &configapi.SearchAlgorithmConfig{
+					Resources:    &resources,
+					NodeSelector: nodeSelector,
+					Affinity:     affinity,
+					Tolerations:  tolerations,
+				},
+			},
+			wantResources:    resources,
+			wantNodeSelector: nodeSelector,
+			wantAffinity:     affinity,
+			wantTolerations:  tolerations,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := &OptimizationJobReconciler{Scheme: scheme, Config: tc.config}
+			deploy, err := r.constructAlgorithmDeployment(&trainer.OptimizationJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-optjob", Namespace: metav1.NamespaceDefault, UID: "12345"},
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			podSpec := deploy.Spec.Template.Spec
+			if diff := cmp.Diff(tc.wantResources, podSpec.Containers[0].Resources); diff != "" {
+				t.Errorf("resources mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantNodeSelector, podSpec.NodeSelector); diff != "" {
+				t.Errorf("nodeSelector mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantAffinity, podSpec.Affinity); diff != "" {
+				t.Errorf("affinity mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantTolerations, podSpec.Tolerations); diff != "" {
+				t.Errorf("tolerations mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

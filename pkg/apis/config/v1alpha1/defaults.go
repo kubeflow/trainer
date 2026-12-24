@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 )
 
@@ -78,5 +80,24 @@ func SetDefaults_Configuration(cfg *Configuration) {
 	}
 	if cfg.StatusServer.Burst == nil {
 		cfg.StatusServer.Burst = ptr.To[int32](10)
+	}
+	if cfg.OptimizationJob == nil {
+		cfg.OptimizationJob = &OptimizationJobConfig{}
+	}
+	if cfg.OptimizationJob.SearchAlgorithm == nil {
+		cfg.OptimizationJob.SearchAlgorithm = &SearchAlgorithmConfig{}
+	}
+	if cfg.OptimizationJob.SearchAlgorithm.Resources == nil {
+		// Namespaces with a CPU or memory ResourceQuota reject Pods without requests and limits.
+		cfg.OptimizationJob.SearchAlgorithm.Resources = &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("50m"),
+				corev1.ResourceMemory: resource.MustParse("100Mi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("500m"),
+				corev1.ResourceMemory: resource.MustParse("256Mi"),
+			},
+		}
 	}
 }
