@@ -19,12 +19,14 @@ package coscheduling
 import (
 	"context"
 	"slices"
+	"sync"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -47,6 +49,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/indexer"
+	"github.com/kubeflow/trainer/v2/pkg/util/trainjob"
 )
 
 type CoScheduling struct {
@@ -54,24 +57,37 @@ type CoScheduling struct {
 	restMapper meta.RESTMapper
 	scheme     *apiruntime.Scheme
 	logger     logr.Logger
+	// podGroupCRDInstalled reports whether the scheduler-plugins PodGroup CRD is installed.
+	// It is evaluated once, so the CRD must be installed before the controller starts, as
+	// for the PodGroup watch in ReconcilerBuilders.
+	podGroupCRDInstalled func() bool
 }
 
 var _ framework.EnforcePodGroupPolicyPlugin = (*CoScheduling)(nil)
 var _ framework.WatchExtensionPlugin = (*CoScheduling)(nil)
 var _ framework.ComponentBuilderPlugin = (*CoScheduling)(nil)
+var _ framework.ComponentDeleterPlugin = (*CoScheduling)(nil)
 
 const Name = "CoScheduling"
 
-// +kubebuilder:rbac:groups=scheduling.x-k8s.io,resources=podgroups,verbs=create;get;list;watch;update;patch
+// +kubebuilder:rbac:groups=scheduling.x-k8s.io,resources=podgroups,verbs=create;get;list;watch;update;patch;delete
 // +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=limitranges,verbs=get;list;watch
 
 func New(_ context.Context, client client.Client, _ client.FieldIndexer, _ *configapi.Configuration) (framework.Plugin, error) {
-	return &CoScheduling{
+	c := &CoScheduling{
 		client:     client,
 		restMapper: client.RESTMapper(),
 		scheme:     client.Scheme(),
-	}, nil
+	}
+	c.podGroupCRDInstalled = sync.OnceValue(func() bool {
+		_, err := c.restMapper.RESTMapping(
+			schema.GroupKind{Group: schedulerpluginsv1alpha1.SchemeGroupVersion.Group, Kind: "PodGroup"},
+			schedulerpluginsv1alpha1.SchemeGroupVersion.Version,
+		)
+		return err == nil
+	})
+	return c, nil
 }
 
 func (c *CoScheduling) Name() string {
@@ -91,11 +107,13 @@ func (c *CoScheduling) EnforcePodGroupPolicy(info *runtime.Info, trainJob *train
 }
 
 func (c *CoScheduling) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
-	if info == nil || info.RuntimePolicy.PodGroupPolicy == nil || info.RuntimePolicy.PodGroupPolicy.Coscheduling == nil || trainJob == nil {
+	// Delete() removes the PodGroup while suspended, so do not recreate it here.
+	if info == nil || info.RuntimePolicy.PodGroupPolicy == nil || info.RuntimePolicy.PodGroupPolicy.Coscheduling == nil || trainJob == nil || ptr.Deref(trainJob.Spec.Suspend, false) {
 		return nil, nil
 	}
 
-	// Do not update the PodGroup if it already exists and the TrainJob is not suspended
+	// Do not update an existing PodGroup. Changes made while suspended are picked up on resume,
+	// since Delete() removes the PodGroup during suspension.
 	oldPodGroup := &schedulerpluginsv1alpha1.PodGroup{}
 	if err := c.client.Get(ctx, client.ObjectKeyFromObject(trainJob), oldPodGroup); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -103,7 +121,7 @@ func (c *CoScheduling) Build(ctx context.Context, info *runtime.Info, trainJob *
 		}
 		oldPodGroup = nil
 	}
-	if oldPodGroup != nil && !ptr.Deref(trainJob.Spec.Suspend, false) {
+	if oldPodGroup != nil {
 		return nil, nil
 	}
 
@@ -136,6 +154,38 @@ func (c *CoScheduling) Build(ctx context.Context, info *runtime.Info, trainJob *
 		WithBlockOwnerDeletion(true))
 
 	return []apiruntime.ApplyConfiguration{podGroup}, nil
+}
+
+// Delete returns the PodGroup that should now be removed for the TrainJob, once it is no
+// longer running: either because it reached a Failed or Complete condition, or because it
+// is currently suspended. A suspended TrainJob runs no Pods, so its PodGroup would
+// otherwise keep reserving `minResources` capacity in the scheduler-plugins coscheduling
+// queue indefinitely.
+func (c *CoScheduling) Delete(ctx context.Context, trainJob *trainer.TrainJob) ([]client.Object, error) {
+	// Skip clusters without the PodGroup CRD, so finished or suspended TrainJobs cost no API call there.
+	if trainJob == nil || !shouldDeletePodGroup(trainJob) || !c.podGroupCRDInstalled() {
+		return nil, nil
+	}
+
+	podGroup := &schedulerpluginsv1alpha1.PodGroup{}
+	if err := c.client.Get(ctx, client.ObjectKeyFromObject(trainJob), podGroup); err != nil {
+		// Tolerate a missing PodGroup CRD, which fails client-side with NoMatch rather than NotFound.
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !metav1.IsControlledBy(podGroup, trainJob) {
+		return nil, nil
+	}
+	return []client.Object{podGroup}, nil
+}
+
+// shouldDeletePodGroup reports whether a TrainJob's PodGroup should be removed: once the
+// TrainJob is Failed, Complete, or suspended, no Pods are scheduled to run, so its
+// PodGroup no longer needs to hold gang-scheduling capacity in the coscheduling queue.
+func shouldDeletePodGroup(trainJob *trainer.TrainJob) bool {
+	return trainjob.IsTrainJobFinished(trainJob) || ptr.Deref(trainJob.Spec.Suspend, false)
 }
 
 type PodGroupRuntimeClassHandler struct {
