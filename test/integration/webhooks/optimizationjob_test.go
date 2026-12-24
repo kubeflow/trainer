@@ -286,6 +286,13 @@ var _ = ginkgo.Describe("OptimizationJob Webhook", ginkgo.Ordered, func() {
 					return testingutil.MakeOptimizationJobWrapper(ns.Name, "jobname-").Obj()
 				},
 				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should fail in creating optimizationJob with an invalid label value in trainJobTemplate",
+				func() *trainer.OptimizationJob {
+					job := testingutil.MakeOptimizationJobWrapper(ns.Name, optimizationJobName).Obj()
+					job.Spec.TrainJobTemplate.Labels = map[string]string{"team": "ML Research"}
+					return job
+				},
+				testingutil.BeForbiddenError()),
 		)
 	})
 
