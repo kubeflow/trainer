@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from dataclasses import dataclass, replace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -148,79 +149,134 @@ def test_load_config(test_name, test_config, expected):
     print("Test execution completed")
 
 
+@dataclass(frozen=True)
+class TestCase:
+    """One download_dataset scenario: how the API answers, and what must happen."""
+
+    name: str
+    config: dict
+    expected_train_job_name: str
+    service_account_status: int | None = None
+    service_status: int | None = None
+    lws_create_status: int | None = None
+    lws_ready_status: int | None = None
+    expected_error: type[BaseException] | None = None
+    expect_lws_created: bool = True
+    expect_service_account_deleted: bool = False
+    expect_rollback_precondition: bool = False
+
+
+def scenario(name, train_job_name, **overrides):
+    """A scenario with the default cache config, so each case states only what differs."""
+    case = TestCase(
+        name=name,
+        config={
+            "storage_uri": "cache://test_schema/test_table",
+            "train_job_name": train_job_name,
+            "cache_image": "test-image:latest",
+            "iam_role": "arn:aws:iam::123456789012:role/test-role",
+            "metadata_loc": "s3://test-bucket/metadata",
+        },
+        expected_train_job_name=train_job_name,
+    )
+    return replace(case, **overrides)
+
+
 @pytest.mark.parametrize(
-    "test_name, test_case",
+    "test_case",
     [
-        (
-            "Full configuration with all substitutions",
-            {
-                "config": {
-                    "storage_uri": "cache://test_schema/test_table",
-                    "train_job_name": "full-job",
-                    "cache_image": "custom-cache:v1.0",
-                    "cluster_size": "5",
-                    "metadata_loc": "s3://test-bucket/metadata",
-                    "iam_role": "arn:aws:iam::123456789012:role/test-role",
-                    "head_cpu": "4",
-                    "head_mem": "8Gi",
-                    "worker_cpu": "8",
-                    "worker_mem": "16Gi",
-                },
-                "expected_train_job_name": "full-job",
+        TestCase(
+            name="Full configuration with all substitutions",
+            config={
+                "storage_uri": "cache://test_schema/test_table",
+                "train_job_name": "full-job",
+                "cache_image": "custom-cache:v1.0",
+                "cluster_size": "5",
+                "metadata_loc": "s3://test-bucket/metadata",
+                "iam_role": "arn:aws:iam::123456789012:role/test-role",
+                "head_cpu": "4",
+                "head_mem": "8Gi",
+                "worker_cpu": "8",
+                "worker_mem": "16Gi",
             },
+            expected_train_job_name="full-job",
         ),
-        (
-            "Default values with minimal configuration",
-            {
-                "config": {
-                    "storage_uri": "cache://minimal_test_schema/minimal_test_table",
-                    "train_job_name": "minimal-job",
-                    "cache_image": "test-image:latest",
-                    "iam_role": "arn:aws:iam::123456789012:role/test-role",
-                    "metadata_loc": "s3://minimal-test-bucket/metadata",
-                },
-                "expected_train_job_name": "minimal-job",
+        TestCase(
+            name="Default values with minimal configuration",
+            config={
+                "storage_uri": "cache://minimal_test_schema/minimal_test_table",
+                "train_job_name": "minimal-job",
+                "cache_image": "test-image:latest",
+                "iam_role": "arn:aws:iam::123456789012:role/test-role",
+                "metadata_loc": "s3://minimal-test-bucket/metadata",
             },
+            expected_train_job_name="minimal-job",
         ),
-        (
-            "Mixed configuration with some defaults",
-            {
-                "config": {
-                    "storage_uri": "cache://mixed_schema/mixed_table",
-                    "train_job_name": "mixed-job",
-                    "cache_image": "mixed-image:v2.0",
-                    "iam_role": "arn:aws:iam::987654321098:role/mixed-role",
-                    "head_cpu": "6",
-                    "worker_mem": "32Gi",
-                    "metadata_loc": "s3://mixed-bucket/data",
-                },
-                "expected_train_job_name": "mixed-job",
+        TestCase(
+            name="Mixed configuration with some defaults",
+            config={
+                "storage_uri": "cache://mixed_schema/mixed_table",
+                "train_job_name": "mixed-job",
+                "cache_image": "mixed-image:v2.0",
+                "iam_role": "arn:aws:iam::987654321098:role/mixed-role",
+                "head_cpu": "6",
+                "worker_mem": "32Gi",
+                "metadata_loc": "s3://mixed-bucket/data",
             },
+            expected_train_job_name="mixed-job",
         ),
-        (
-            "Minimal config uses defaults for optional fields",
-            {
-                "config": {
-                    "storage_uri": "cache://required_schema/required_table",
-                    "train_job_name": "required-job",
-                    "cache_image": "test-image:required",
-                    "iam_role": "arn:aws:iam::123456789012:role/required",
-                    "metadata_loc": "s3://required-bucket/metadata",
-                },
-                "expected_train_job_name": "required-job",
+        TestCase(
+            name="Minimal config uses defaults for optional fields",
+            config={
+                "storage_uri": "cache://required_schema/required_table",
+                "train_job_name": "required-job",
+                "cache_image": "test-image:required",
+                "iam_role": "arn:aws:iam::123456789012:role/required",
+                "metadata_loc": "s3://required-bucket/metadata",
             },
+            expected_train_job_name="required-job",
+        ),
+        scenario(
+            "Service failure stops before the LeaderWorkerSet",
+            "service-failure-job",
+            service_status=403,
+            expected_error=ApiException,
+            expect_lws_created=False,
+            expect_service_account_deleted=True,
+            expect_rollback_precondition=True,
+        ),
+        scenario(
+            "A ServiceAccount this attempt did not create survives the failure",
+            "preexisting-sa-job",
+            service_account_status=409,
+            service_status=403,
+            expected_error=ApiException,
+            expect_lws_created=False,
+        ),
+        scenario(
+            "A LeaderWorkerSet create failure keeps the ServiceAccount",
+            "lws-failure-job",
+            lws_create_status=500,
+            expected_error=ApiException,
+        ),
+        scenario(
+            "A LeaderWorkerSet that never becomes ready keeps the ServiceAccount",
+            "lws-not-ready-job",
+            lws_ready_status=500,
+            expected_error=ApiException,
         ),
     ],
+    ids=lambda case: case.name,
 )
-def test_download_dataset(test_name, test_case):
-    """Test cache cluster creation with different configurations"""
+def test_download_dataset(test_case):
+    """Test cache cluster creation across configurations and API outcomes"""
 
-    print(f"Running test: {test_name}")
+    print(f"Running test: {test_case.name}")
 
     cache_initializer_instance = CacheInitializer()
 
     # Use proper load_config instead of mocking config directly
-    with patch.object(utils, "get_config_from_env", return_value=test_case["config"]):
+    with patch.object(utils, "get_config_from_env", return_value=test_case.config):
         cache_initializer_instance.load_config()
 
     with patch(
@@ -243,7 +299,7 @@ def test_download_dataset(test_name, test_case):
             "apiVersion": "trainer.kubeflow.org/v1alpha1",
             "kind": "TrainJob",
             "metadata": {
-                "name": test_case["expected_train_job_name"],
+                "name": test_case.expected_train_job_name,
                 "uid": "test-uid",
             },
         }
@@ -253,20 +309,75 @@ def test_download_dataset(test_name, test_case):
             "status": {"conditions": [{"type": "Available", "status": "True"}]}
         }
 
-        # Set side_effect to return training job first, then ready LWS status
+        # First call reads the TrainJob, the next one the LeaderWorkerSet status.
+        lws_lookup = (
+            mock_lws_ready
+            if test_case.lws_ready_status is None
+            else ApiException(
+                status=test_case.lws_ready_status, reason="LeaderWorkerSetLookupFailed"
+            )
+        )
         mock_custom_api.get_namespaced_custom_object.side_effect = [
-            mock_training_job,  # First call for training job
-            mock_lws_ready,  # Second call for LWS status check
+            mock_training_job,
+            lws_lookup,
         ]
 
+        if test_case.service_account_status is None:
+            mock_core_v1.create_namespaced_service_account.return_value = MagicMock(
+                metadata=MagicMock(uid="sa-uid-123")
+            )
+        else:
+            mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
+                status=test_case.service_account_status, reason="AlreadyExists"
+            )
+
+        if test_case.service_status is not None:
+            mock_core_v1.create_namespaced_service.side_effect = ApiException(
+                status=test_case.service_status, reason="ServiceCreateFailed"
+            )
+
+        if test_case.lws_create_status is not None:
+            mock_custom_api.create_namespaced_custom_object.side_effect = ApiException(
+                status=test_case.lws_create_status,
+                reason="LeaderWorkerSetCreateFailed",
+            )
+
         # Execute cache cluster creation
-        cache_initializer_instance.download_dataset()
+        if test_case.expected_error is None:
+            cache_initializer_instance.download_dataset()
+        else:
+            with pytest.raises(test_case.expected_error):
+                cache_initializer_instance.download_dataset()
 
         # Verify Kubernetes client calls were made
         mock_config.load_incluster_config.assert_called_once()
         mock_client.ApiClient.assert_called_once()
         mock_client.CoreV1Api.assert_called_once_with(mock_api_client)
         mock_client.CustomObjectsApi.assert_called_once_with(mock_api_client)
+
+        mock_core_v1.create_namespaced_service.assert_called_once()
+
+        if test_case.expect_lws_created:
+            mock_custom_api.create_namespaced_custom_object.assert_called_once()
+        else:
+            mock_custom_api.create_namespaced_custom_object.assert_not_called()
+
+        if test_case.expect_service_account_deleted:
+            mock_core_v1.delete_namespaced_service_account.assert_called_once()
+        else:
+            mock_core_v1.delete_namespaced_service_account.assert_not_called()
+
+        if test_case.expect_rollback_precondition:
+            # The rollback carries the UID the create returned, so it can only
+            # delete the ServiceAccount this attempt made.
+            mock_client.V1Preconditions.assert_called_once_with(uid="sa-uid-123")
+            mock_client.V1DeleteOptions.assert_called_once_with(
+                preconditions=mock_client.V1Preconditions.return_value
+            )
+            delete_kwargs = (
+                mock_core_v1.delete_namespaced_service_account.call_args.kwargs
+            )
+            assert delete_kwargs.get("body") is mock_client.V1DeleteOptions.return_value
 
     print("Test execution completed")
 
@@ -400,7 +511,8 @@ def test_download_dataset_stops_when_train_job_lookup_fails():
             status=404, reason="NotFound"
         )
 
-        cache_initializer_instance.download_dataset()
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
 
         mock_core_v1.create_namespaced_service_account.assert_not_called()
         mock_custom_api.create_namespaced_custom_object.assert_not_called()
