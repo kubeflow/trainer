@@ -166,8 +166,20 @@ purpose is observability only: it is not used as a list key.
 
 ### Mutability Constraints
 
-Some fields in `runtimePatches` can be modified when the TrainJob is **suspended**. This prevents
-runtime modifications that could cause inconsistency between running Pods and the declared spec.
+`runtimePatches` can only be changed while the TrainJob is **suspended**, or in the same update that
+suspends or resumes it. This prevents changes that would make running Pods differ from the declared spec.
+
+After the TrainJob is created, an update can only change the fields that JobSet allows to change on an
+existing JobSet:
+
+- the JobSet labels and annotations (`template.metadata`)
+- the Pod template labels and annotations (`replicatedJobs[].template.spec.template.metadata`)
+- `nodeSelector`, `tolerations` and `schedulingGates` in the Pod spec
+
+Any other change, such as container `env` or `resources`, `volumes`, `affinity` or the Job template
+metadata, is rejected, including adding or removing a patch entry that sets them. This applies whether
+or not the JobSet has been created yet. To change those fields, delete and recreate the TrainJob.
+Kueue only sets the fields listed above, so its admission patches are not affected.
 
 ## Common Use Cases
 
