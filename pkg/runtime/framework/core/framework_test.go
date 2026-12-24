@@ -128,6 +128,7 @@ func TestNew(t *testing.T) {
 					&volcano.Volcano{},
 					&jobset.JobSet{},
 					&mpi.MPI{},
+					&trainjobstatus.Status{},
 				},
 				preComponentBuilderPlugins: []framework.PreComponentBuilderPlugin{
 					&jobset.JobSet{},
@@ -2494,7 +2495,7 @@ func TestWatchExtensionPlugins(t *testing.T) {
 		registry    fwkplugins.Registry
 		wantPlugins []framework.WatchExtensionPlugin
 	}{
-		"coscheduling, jobset, and mpi are performed": {
+		"plugins which watch additional resources are performed": {
 			registry: fwkplugins.NewRegistry(),
 			wantPlugins: []framework.WatchExtensionPlugin{
 				&flux.Flux{},
@@ -2502,6 +2503,7 @@ func TestWatchExtensionPlugins(t *testing.T) {
 				&volcano.Volcano{},
 				&jobset.JobSet{},
 				&mpi.MPI{},
+				&trainjobstatus.Status{},
 			},
 		},
 		"an empty registry": {
@@ -2510,7 +2512,7 @@ func TestWatchExtensionPlugins(t *testing.T) {
 	}
 	cmpOpts := []cmp.Option{
 		cmpopts.SortSlices(func(a, b framework.Plugin) bool { return a.Name() < b.Name() }),
-		cmpopts.IgnoreUnexported(coscheduling.CoScheduling{}, volcano.Volcano{}, jobset.JobSet{}, mpi.MPI{}, flux.Flux{}),
+		cmpopts.IgnoreUnexported(coscheduling.CoScheduling{}, volcano.Volcano{}, jobset.JobSet{}, mpi.MPI{}, flux.Flux{}, trainjobstatus.Status{}),
 		cmpopts.IgnoreFields(flux.Flux{}, "client", "scheme"),
 	}
 	for name, tc := range cases {

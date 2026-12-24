@@ -202,6 +202,32 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 				}, util.Timeout, util.Interval).Should(gomega.Succeed())
 			})
 
+			ginkgo.It("Should copy a rotated status server CA certificate to the ConfigMap of an existing TrainJob", func() {
+				ginkgo.By("Creating a TrainingRuntime and a TrainJob")
+				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())
+				gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+				configMapKey := client.ObjectKey{Namespace: ns.Name, Name: trainJobKey.Name + "-tls-config"}
+				expectCACert := func(want string) {
+					ginkgo.GinkgoHelper()
+					gomega.Eventually(func(g gomega.Gomega) {
+						configMap := &corev1.ConfigMap{}
+						g.Expect(k8sClient.Get(ctx, configMapKey, configMap)).Should(gomega.Succeed())
+						g.Expect(configMap.Data).Should(gomega.HaveKeyWithValue("ca.crt", want))
+					}, util.Timeout, util.Interval).Should(gomega.Succeed())
+				}
+				rotateCACert := func(caCert string) {
+					ginkgo.GinkgoHelper()
+					gomega.Expect(k8sClient.Update(ctx, testingutil.MakeWebhookCertSecret(caCert))).Should(gomega.Succeed())
+				}
+				expectCACert("test-ca-cert")
+
+				ginkgo.By("Rotating the CA certificate in the TLS secret")
+				ginkgo.DeferCleanup(rotateCACert, "test-ca-cert")
+				rotateCACert("rotated-ca-cert")
+				expectCACert("rotated-ca-cert")
+			})
+
 			ginkgo.It("Should not reconcile TrainJob managed by an external controller", func() {
 				ginkgo.By("Creating TrainingRuntime and a TrainJob managed by MultiKueue")
 				gomega.Expect(k8sClient.Create(ctx, trainingRuntime)).Should(gomega.Succeed())

@@ -31,6 +31,8 @@ import (
 	"k8s.io/klog/v2/ktesting"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -569,5 +571,127 @@ func TestBuild(t *testing.T) {
 				t.Errorf("Unexpected objects from Build (-want, +got): %s", diff)
 			}
 		})
+	}
+}
+
+func TestReconcilerBuilders(t *testing.T) {
+	cases := map[string]struct {
+		cfg          *configapi.Configuration
+		wantBuilders int
+	}{
+		"no watch when configuration is nil": {},
+		"no watch when CertManagement configuration is nil": {
+			cfg: &configapi.Configuration{},
+		},
+		"no watch when the secret name is empty": {
+			cfg: &configapi.Configuration{CertManagement: &configapi.CertManagement{}},
+		},
+		"watches the TLS secret": {
+			cfg:          utiltesting.DefaultTestConfiguration(),
+			wantBuilders: 1,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := &Status{cfg: tc.cfg}
+			if got := len(p.ReconcilerBuilders()); got != tc.wantBuilders {
+				t.Errorf("Unexpected number of reconciler builders: got %d, want %d", got, tc.wantBuilders)
+			}
+		})
+	}
+}
+
+func TestCACertChanged(t *testing.T) {
+	secretKey := client.ObjectKeyFromObject(utiltesting.MakeWebhookCertSecret("ca"))
+	otherSecret := func(caCert string) *corev1.Secret {
+		secret := utiltesting.MakeWebhookCertSecret(caCert)
+		secret.Name = "other"
+		return secret
+	}
+	otherNamespaceSecret := utiltesting.MakeWebhookCertSecret("ca")
+	otherNamespaceSecret.Namespace = "other"
+	renewedServerCert := utiltesting.MakeWebhookCertSecret("ca")
+	renewedServerCert.Data[corev1.TLSCertKey] = []byte("renewed")
+
+	createCases := map[string]struct {
+		secret *corev1.Secret
+		want   bool
+	}{
+		"TLS secret with a CA certificate":               {secret: utiltesting.MakeWebhookCertSecret("ca"), want: true},
+		"TLS secret without a CA certificate":            {secret: utiltesting.MakeWebhookCertSecret("")},
+		"secret with a different name":                   {secret: otherSecret("ca")},
+		"secret with the same name in another namespace": {secret: otherNamespaceSecret},
+	}
+	for name, tc := range createCases {
+		t.Run("create/"+name, func(t *testing.T) {
+			if got := caCertChanged(secretKey).Create(event.CreateEvent{Object: tc.secret}); got != tc.want {
+				t.Errorf("Create() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	updateCases := map[string]struct {
+		oldSecret *corev1.Secret
+		newSecret *corev1.Secret
+		want      bool
+	}{
+		"CA certificate is rotated": {
+			oldSecret: utiltesting.MakeWebhookCertSecret("ca"),
+			newSecret: utiltesting.MakeWebhookCertSecret("rotated"),
+			want:      true,
+		},
+		"CA certificate is added": {
+			oldSecret: utiltesting.MakeWebhookCertSecret(""),
+			newSecret: utiltesting.MakeWebhookCertSecret("ca"),
+			want:      true,
+		},
+		"CA certificate is removed": {
+			oldSecret: utiltesting.MakeWebhookCertSecret("ca"),
+			newSecret: utiltesting.MakeWebhookCertSecret(""),
+		},
+		"only the server certificate is renewed": {
+			oldSecret: utiltesting.MakeWebhookCertSecret("ca"),
+			newSecret: renewedServerCert,
+		},
+		"CA certificate of a different secret is rotated": {
+			oldSecret: otherSecret("ca"),
+			newSecret: otherSecret("rotated"),
+		},
+	}
+	for name, tc := range updateCases {
+		t.Run("update/"+name, func(t *testing.T) {
+			if got := caCertChanged(secretKey).Update(event.UpdateEvent{ObjectOld: tc.oldSecret, ObjectNew: tc.newSecret}); got != tc.want {
+				t.Errorf("Update() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("delete", func(t *testing.T) {
+		if caCertChanged(secretKey).Delete(event.DeleteEvent{Object: utiltesting.MakeWebhookCertSecret("ca")}) {
+			t.Error("Delete() = true, want false")
+		}
+	})
+}
+
+func TestUnfinishedTrainJobs(t *testing.T) {
+	finished := func(conditionType string) metav1.Condition {
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue}
+	}
+	cli := utiltesting.NewClientBuilder().WithObjects(
+		utiltesting.MakeTrainJobWrapper("ns-1", "running").Obj(),
+		utiltesting.MakeTrainJobWrapper("ns-2", "suspended").Suspend(true).Obj(),
+		utiltesting.MakeTrainJobWrapper("ns-1", "complete").Conditions(finished(trainer.TrainJobComplete)).Obj(),
+		utiltesting.MakeTrainJobWrapper("ns-1", "failed").Conditions(finished(trainer.TrainJobFailed)).Obj(),
+	).Build()
+	p := &Status{client: cli, cfg: utiltesting.DefaultTestConfiguration()}
+
+	got := p.unfinishedTrainJobs(context.Background(), utiltesting.MakeWebhookCertSecret("ca"))
+
+	want := []reconcile.Request{
+		{NamespacedName: client.ObjectKey{Namespace: "ns-1", Name: "running"}},
+		{NamespacedName: client.ObjectKey{Namespace: "ns-2", Name: "suspended"}},
+	}
+	if diff := gocmp.Diff(want, got); diff != "" {
+		t.Errorf("Unexpected requests (-want,+got):\n%s", diff)
 	}
 }
