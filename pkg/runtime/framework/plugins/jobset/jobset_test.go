@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
@@ -620,6 +621,34 @@ func TestJobSet(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
+	nodeInfo := &runtime.Info{
+		TemplateSpec: runtime.TemplateSpec{
+			ObjApply: jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+				jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).WithTemplate(batchv1ac.JobTemplateSpec().
+					WithSpec(batchv1ac.JobSpec().WithTemplate(corev1ac.PodTemplateSpec().
+						WithSpec(corev1ac.PodSpec().WithContainers(corev1ac.Container().WithName(constants.Node))),
+					)),
+				),
+			),
+		},
+	}
+	tolerationKeyPatch := func(key string) []trainer.RuntimePatch {
+		return []trainer.RuntimePatch{{
+			Manager: "test.io/manager",
+			TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{Template: &trainer.JobSetTemplatePatch{Spec: &trainer.JobSetSpecPatch{
+				ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+					Name: constants.Node,
+					Template: &trainer.JobTemplatePatch{Spec: &trainer.JobSpecPatch{Template: &trainer.PodTemplatePatch{Spec: &trainer.PodSpecPatch{
+						Tolerations: []corev1.Toleration{{Key: key, Operator: corev1.TolerationOpExists}},
+					}}}},
+				}},
+			}}},
+		}}
+	}
+	tolerationKeyError := field.Invalid(
+		runtimePatchesPath.Index(0).Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+			Child("template", "spec", "template", "spec", "tolerations").Index(0).Child("key"),
+		"bad key", strings.Join(validation.IsQualifiedName("bad key"), "; "))
 	cases := map[string]struct {
 		info         *runtime.Info
 		oldObj       *trainer.TrainJob
@@ -3367,6 +3396,22 @@ func TestValidate(t *testing.T) {
 			wantError: field.ErrorList{
 				field.NotSupported(runtimePatchesPath.Index(0).Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).Child("template", "spec", "template", "spec", "tolerations").Index(0).Child("operator"), "BadOperator", []string{string(corev1.TolerationOpEqual), string(corev1.TolerationOpExists), string(corev1.TolerationOpLt), string(corev1.TolerationOpGt)}),
 			},
+		},
+		"runtimePatches with toleration having malformed key is rejected on create": {
+			info:      nodeInfo,
+			newObj:    utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").RuntimePatches(tolerationKeyPatch("bad key")).Obj(),
+			wantError: field.ErrorList{tolerationKeyError},
+		},
+		"runtimePatches with toleration having malformed key is rejected when the patch changes": {
+			info:      nodeInfo,
+			oldObj:    utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(true).RuntimePatches(tolerationKeyPatch("example.com/key")).Obj(),
+			newObj:    utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(true).RuntimePatches(tolerationKeyPatch("bad key")).Obj(),
+			wantError: field.ErrorList{tolerationKeyError},
+		},
+		"TrainJob stored with a malformed toleration key can be suspended": {
+			info:   nodeInfo,
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(false).RuntimePatches(tolerationKeyPatch("bad key")).Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Suspend(true).RuntimePatches(tolerationKeyPatch("bad key")).Obj(),
 		},
 		"runtimePatches with toleration having empty value with Equal operator passes": {
 			info: &runtime.Info{
