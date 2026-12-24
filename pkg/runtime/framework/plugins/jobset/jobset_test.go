@@ -4485,7 +4485,7 @@ func TestStatus(t *testing.T) {
 						Succeeded: 0,
 						Failed:    1,
 						Active:    2,
-						Suspended: 0,
+						Suspended: 1,
 					},
 				}).
 				Obj(),
@@ -4505,7 +4505,7 @@ func TestStatus(t *testing.T) {
 						Succeeded: ptr.To[int32](0),
 						Failed:    ptr.To[int32](1),
 						Active:    ptr.To[int32](2),
-						Suspended: ptr.To[int32](0),
+						Suspended: ptr.To[int32](1),
 					},
 				},
 			},
