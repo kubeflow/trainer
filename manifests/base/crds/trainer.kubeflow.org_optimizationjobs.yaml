@@ -3427,6 +3427,20 @@ spec:
                                                                   Pods on specific
                                                                   nodes.
                                                                 type: object
+                                                              priorityClassName:
+                                                                description: priorityClassName
+                                                                  patches the priority
+                                                                  class for the Pods
+                                                                  in the target job
+                                                                  templates.
+                                                                maxLength: 253
+                                                                minLength: 1
+                                                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                                                type: string
+                                                                x-kubernetes-validations:
+                                                                - message: field is
+                                                                    immutable
+                                                                  rule: self == oldSelf
                                                               resourceClaims:
                                                                 description: resourceClaims
                                                                   patches the Pod's

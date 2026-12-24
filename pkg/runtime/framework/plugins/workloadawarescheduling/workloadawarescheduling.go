@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -41,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -60,7 +62,8 @@ const (
 	// nameHashLength is the length of the hash in the generated names.
 	nameHashLength = 10
 
-	resourceClaimsErrorMsg = "must not be set when the runtime sets spec.scheduling.replicatedJobs[].job.resourceClaims"
+	resourceClaimsErrorMsg         = "must not be set when the runtime sets spec.scheduling.replicatedJobs[].job.resourceClaims"
+	sharedPodGroupPriorityErrorMsg = "ReplicatedJob %q has priorityClassName %q, which must match %q of ReplicatedJob %q sharing this PodGroup"
 )
 
 // WorkloadAwareScheduling plugin integrates TrainJob with the Kubernetes Workload-Aware Scheduling APIs.
@@ -95,15 +98,26 @@ func (w *WorkloadAwareScheduling) Name() string {
 }
 
 func (w *WorkloadAwareScheduling) Validate(_ context.Context, info *runtime.Info, oldObj, newObj *trainer.TrainJob) (admission.Warnings, field.ErrorList) {
-	if info == nil || newObj == nil || !hasJobResourceClaims(info.RuntimePolicy.Scheduling) {
+	if info == nil || newObj == nil || info.RuntimePolicy.Scheduling == nil {
 		return nil, nil
 	}
+	var allErrs field.ErrorList
+	if hasJobResourceClaims(info.RuntimePolicy.Scheduling) {
+		allErrs = append(allErrs, validateResourceClaims(oldObj, newObj)...)
+	}
+	if oldObj == nil || !equality.Semantic.DeepEqual(oldObj.Spec.RuntimePatches, newObj.Spec.RuntimePatches) {
+		allErrs = append(allErrs, validateSharedPodGroupPriorityClassNames(info)...)
+	}
+	return nil, allErrs
+}
+
+func validateResourceClaims(oldObj, newObj *trainer.TrainJob) field.ErrorList {
 	var allErrs field.ErrorList
 	if oldObj == nil {
 		for _, path := range trainjob.ResourceClaimsPaths(newObj) {
 			allErrs = append(allErrs, field.Forbidden(path, resourceClaimsErrorMsg))
 		}
-		return nil, allErrs
+		return allErrs
 	}
 	// On update, spec.trainer and the existing Pod resourceClaims of spec.runtimePatches are
 	// immutable, so only Pod resourceClaims added to a runtimePatch need validation. The patched Pod
@@ -123,7 +137,50 @@ func (w *WorkloadAwareScheduling) Validate(_ context.Context, info *runtime.Info
 			allErrs = append(allErrs, field.Forbidden(podSpecPath.Child("resourceClaims"), resourceClaimsErrorMsg))
 		}
 	})
-	return nil, allErrs
+	return allErrs
+}
+
+// validateSharedPodGroupPriorityClassNames ensures that ReplicatedJobs sharing a PodGroup still
+// have matching priorityClassName values after TrainJob runtimePatches are merged.
+func validateSharedPodGroupPriorityClassNames(info *runtime.Info) field.ErrorList {
+	jobSetSpec, ok := runtime.TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info)
+	if !ok || jobSetSpec == nil || len(jobSetSpec.ReplicatedJobs) == 0 {
+		return nil
+	}
+	scheduling := info.RuntimePolicy.Scheduling
+	runtimePatchesPath := field.NewPath("spec", "runtimePatches")
+	var allErrs field.ErrorList
+
+	if len(scheduling.ReplicatedJobs) == 0 {
+		firstName := ptr.Deref(jobSetSpec.ReplicatedJobs[0].Name, "")
+		expected := priorityClassName(jobSetSpec, firstName)
+		for _, rJob := range jobSetSpec.ReplicatedJobs[1:] {
+			name := ptr.Deref(rJob.Name, "")
+			if actual := priorityClassName(jobSetSpec, name); actual != expected {
+				allErrs = append(allErrs, field.Invalid(runtimePatchesPath, actual,
+					fmt.Sprintf(sharedPodGroupPriorityErrorMsg, name, actual, expected, firstName)))
+			}
+		}
+		return allErrs
+	}
+
+	for _, entry := range scheduling.ReplicatedJobs {
+		if entry.Job != nil || len(entry.TargetReplicatedJobs) <= 1 {
+			continue
+		}
+		firstName := entry.TargetReplicatedJobs[0]
+		expected := priorityClassName(jobSetSpec, firstName)
+		for _, name := range entry.TargetReplicatedJobs[1:] {
+			if findReplicatedJob(jobSetSpec, name) == nil {
+				continue
+			}
+			if actual := priorityClassName(jobSetSpec, name); actual != expected {
+				allErrs = append(allErrs, field.Invalid(runtimePatchesPath, actual,
+					fmt.Sprintf(sharedPodGroupPriorityErrorMsg, name, actual, expected, firstName)))
+			}
+		}
+	}
+	return allErrs
 }
 
 // hasJobResourceClaims reports whether any Job-level (level 3) scheduling entry sets resourceClaims.

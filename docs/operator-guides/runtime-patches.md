@@ -203,6 +203,36 @@ If the runtime sets `podGroupPolicy`, the patched scheduler must match it; other
 PodGroup is ignored and gang scheduling is lost.
 `schedulerName` is immutable once set.
 
+### Priority Class
+
+Override `priorityClassName` for the training Pods without creating a separate runtime:
+
+```yaml
+spec:
+  runtimePatches:
+    - manager: example.com/training-platform
+      trainingRuntimeSpec:
+        template:
+          spec:
+            replicatedJobs:
+              - name: node
+                template:
+                  spec:
+                    template:
+                      spec:
+                        priorityClassName: high-priority
+```
+
+The priority class name must be a non-empty DNS subdomain of at most 253 characters, and the
+referenced `PriorityClass` must exist in the cluster. If omitted, the runtime's
+`priorityClassName` is preserved. Only the named ReplicatedJob is patched; initializer and other
+jobs keep their existing configuration.
+
+When the runtime configures a Volcano `podGroupPolicy` or Workload-Aware Scheduling
+(`spec.scheduling`), the patched `priorityClassName` is read from the merged Pod template and
+propagated to the PodGroup or Workload. ReplicatedJobs that share a PodGroup should use the same
+`priorityClassName`. `priorityClassName` is immutable once set.
+
 ### Custom Service Account and Node Selection
 
 Override the service account and pin training Pods to specific GPU nodes:
