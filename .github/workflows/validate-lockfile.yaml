@@ -21,6 +21,8 @@ on:
       - 'cmd/initializers/dataset/uv.lock'
       - 'cmd/initializers/model/pyproject.toml'
       - 'cmd/initializers/model/uv.lock'
+      - 'cmd/search_algorithm/optuna/pyproject.toml'
+      - 'cmd/search_algorithm/optuna/uv.lock'
       - 'api/python_api/pyproject.toml'
       - 'api/python_api/uv.lock'
 
@@ -50,6 +52,7 @@ jobs:
           LOCKFILE_DIRS=(
             "cmd/initializers/dataset"
             "cmd/initializers/model"
+            "cmd/search_algorithm/optuna"
             "api/python_api"
           )
 
@@ -71,6 +74,7 @@ jobs:
             echo "One or more lockfiles are out of sync. To fix:"
             echo "  cd cmd/initializers/dataset && uv lock"
             echo "  cd cmd/initializers/model && uv lock"
+            echo "  cd cmd/search_algorithm/optuna && uv lock"
             echo "  cd api/python_api && uv lock"
             exit 1
           fi
@@ -86,6 +90,7 @@ jobs:
         directory:
           - cmd/initializers/dataset
           - cmd/initializers/model
+          - cmd/search_algorithm/optuna
           - api/python_api
 
     steps:
