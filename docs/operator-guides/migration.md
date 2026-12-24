@@ -304,14 +304,11 @@ to scale PyTorch code with `TrainJob` using Python SDK.
 
 ### MPI support
 
-Kubeflow Trainer currently supports OpenMPI only. See the
-[MLPolicy guide](ml-policy) for the full MPI policy reference, and the
+Kubeflow Trainer supports OpenMPI, Intel MPI, and MPICH. Set
+`mlPolicy.mpi.mpiImplementation` to `OpenMPI`, `Intel`, or `MPICH`. See the
+[MLPolicy guide](ml-policy) for the full MPI policy reference, the
+[MPI guide](../user-guides/mpi) for hostfile formats and launcher environment variables, and the
 [Flux guide](../user-guides/flux) for HPC workloads.
-
-The community is working on extending the MPI plugin's `mpiImplementation` with Intel MPI and
-MPICH backends to reach parity with MPI Operator. Follow
-[kubeflow/trainer#3712](https://github.com/kubeflow/trainer/issues/3712) to track the progress or
-to contribute.
 
 ### Additional information
 
