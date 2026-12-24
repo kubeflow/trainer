@@ -34,7 +34,7 @@ app.kubernetes.io/component: webhook
 Create the name of the webhook secret.
 */}}
 {{- define "trainer.webhook.secret.name" -}}
-{{ include "trainer.webhook.name" . }}-cert
+{{ .Values.manager.config.certManagement.secretName | default (printf "%s-cert" (include "trainer.webhook.name" .)) }}
 {{- end -}}
 
 {{/*
