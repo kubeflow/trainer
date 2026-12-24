@@ -25,11 +25,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -53,10 +56,11 @@ const (
 
 // Server for collecting runtime status updates.
 type Server struct {
-	log        logr.Logger
-	httpServer *http.Server
-	client     client.Client
-	authorizer TokenAuthorizer
+	log         logr.Logger
+	httpServer  *http.Server
+	client      client.Client
+	authorizer  TokenAuthorizer
+	rateLimiter *trainJobRateLimiter
 }
 
 var (
@@ -79,9 +83,10 @@ func NewServer(c client.Client, cfg *configapi.StatusServer, tlsConfig *tls.Conf
 	log := ctrl.Log.WithName("runtime-status")
 
 	s := &Server{
-		log:        log,
-		client:     c,
-		authorizer: authorizer,
+		log:         log,
+		client:      c,
+		authorizer:  authorizer,
+		rateLimiter: newTrainJobRateLimiter(clock.RealClock{}),
 	}
 
 	mux := http.NewServeMux()
@@ -151,8 +156,20 @@ func (s *Server) handleTrainJobRuntimeStatus(w http.ResponseWriter, r *http.Requ
 
 	namespace := r.PathValue("namespace")
 	trainJobName := r.PathValue("name")
+	trainJobKey := types.NamespacedName{Namespace: namespace, Name: trainJobName}
+
+	// Reject a TrainJob which is over its limit before reviewing its token, because the token
+	// reviews of all the TrainJobs share the same Kubernetes client rate limits.
+	if s.rateLimiter.isLimited(trainJobKey) {
+		tooManyRequests(w, s.log, "Too many status updates for the train job")
+		return
+	}
 
 	authorized, err := s.authorizer.Authorize(ctrl.LoggerInto(r.Context(), s.log), r.Header.Get("Authorization"), namespace, trainJobName)
+	if apierrors.IsTooManyRequests(err) {
+		tooManyRequests(w, s.log, "Too many status updates")
+		return
+	}
 	if err != nil {
 		s.log.Error(err, "Failed to authorize TrainJob status update", "namespace", namespace, "name", trainJobName)
 		badRequest(w, s.log, "Internal error", metav1.StatusReasonInternalError, http.StatusInternalServerError)
@@ -160,6 +177,12 @@ func (s *Server) handleTrainJobRuntimeStatus(w http.ResponseWriter, r *http.Requ
 	}
 	if !authorized {
 		badRequest(w, s.log, "Forbidden", metav1.StatusReasonForbidden, http.StatusForbidden)
+		return
+	}
+
+	// Only authorized requests count towards the limit, so that nobody else can exhaust it.
+	if !s.rateLimiter.tryAccept(trainJobKey) {
+		tooManyRequests(w, s.log, "Too many status updates for the train job")
 		return
 	}
 
@@ -206,6 +229,12 @@ func (s *Server) handleTrainJobRuntimeStatus(w http.ResponseWriter, r *http.Requ
 			return
 		}
 
+		// Check if the Kubernetes client or the API server is overloaded
+		if apierrors.IsTooManyRequests(err) {
+			tooManyRequests(w, s.log, "Too many status updates")
+			return
+		}
+
 		// For other errors, return internal server error
 		s.log.Error(err, "Failed to update TrainJob", "namespace", namespace, "name", trainJobName)
 		badRequest(w, s.log, "Internal error", metav1.StatusReasonInternalError, http.StatusInternalServerError)
@@ -238,6 +267,12 @@ func decodeRequestPayload(r io.Reader, payload *trainer.UpdateTrainJobStatusRequ
 // handleDefault is the default handler for unknown requests.
 func (s *Server) handleDefault(w http.ResponseWriter, _ *http.Request) {
 	badRequest(w, s.log, "Not found", metav1.StatusReasonNotFound, http.StatusNotFound)
+}
+
+// tooManyRequests rejects a rate limited request and tells the client when to retry it.
+func tooManyRequests(w http.ResponseWriter, log logr.Logger, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+	badRequest(w, log, message, metav1.StatusReasonTooManyRequests, http.StatusTooManyRequests)
 }
 
 // badRequest sends a kubernetes Status response with the error message

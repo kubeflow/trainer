@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/flowcontrol"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -43,16 +44,20 @@ func SetupServer(mgr ctrl.Manager, cfg *configapi.StatusServer, tlsOpts *configa
 		return err
 	}
 
-	// Create a separate client with its own QPS/Burst limits
+	// Create separate clients with their own QPS/Burst limits
 	// to avoid impacting the main reconciler's rate limits
 	cli, err := createClient(mgr, cfg)
 	if err != nil {
 		return err
 	}
 
-	// Review tokens with the status server client, so unauthenticated requests
-	// cannot consume the main reconciler's rate limits
-	authorizer := NewTokenReviewAuthorizer(cli)
+	// Review tokens with a dedicated client, so unauthenticated requests cannot consume
+	// the rate limits of the main reconciler or of the status updates
+	authClient, err := createClient(mgr, cfg)
+	if err != nil {
+		return err
+	}
+	authorizer := NewTokenReviewAuthorizer(authClient)
 
 	server, err := NewServer(cli, cfg, tlsConfig, authorizer)
 	if err != nil {
@@ -104,16 +109,7 @@ func probeChecker(addr string) healthz.Checker {
 }
 
 func createClient(mgr ctrl.Manager, cfg *configapi.StatusServer) (client.Client, error) {
-	// Copy the manager's rest config and override rate limits
-	mgrCfg := rest.CopyConfig(mgr.GetConfig())
-	if cfg.QPS != nil {
-		mgrCfg.QPS = *cfg.QPS
-	}
-	if cfg.Burst != nil {
-		mgrCfg.Burst = int(*cfg.Burst)
-	}
-
-	cli, err := client.New(mgrCfg, client.Options{
+	cli, err := client.New(clientConfig(mgr.GetConfig(), cfg), client.Options{
 		Scheme: mgr.GetScheme(),
 		Mapper: mgr.GetRESTMapper(),
 	})
@@ -122,4 +118,31 @@ func createClient(mgr ctrl.Manager, cfg *configapi.StatusServer) (client.Client,
 	}
 
 	return cli, nil
+}
+
+// clientConfig copies the manager's rest config and overrides its rate limits.
+func clientConfig(mgrCfg *rest.Config, cfg *configapi.StatusServer) *rest.Config {
+	restCfg := rest.CopyConfig(mgrCfg)
+	if cfg.QPS != nil {
+		restCfg.QPS = *cfg.QPS
+	}
+	if cfg.Burst != nil {
+		restCfg.Burst = int(*cfg.Burst)
+	}
+
+	// Setting a rate limiter disables the client-go handling of QPS and Burst, so keep its
+	// semantics: zero means the default, and a negative QPS disables rate limiting.
+	if restCfg.QPS == 0 {
+		restCfg.QPS = rest.DefaultQPS
+	}
+	if restCfg.Burst == 0 {
+		restCfg.Burst = rest.DefaultBurst
+	}
+	if restCfg.QPS > 0 {
+		restCfg.RateLimiter = &boundedWaitRateLimiter{
+			RateLimiter: flowcontrol.NewTokenBucketRateLimiter(restCfg.QPS, restCfg.Burst),
+			maxWait:     maxClientWait,
+		}
+	}
+	return restCfg
 }

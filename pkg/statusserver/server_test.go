@@ -22,18 +22,24 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -284,6 +290,144 @@ func TestServerErrorResponses(t *testing.T) {
 			}
 
 			if diff := cmp.Diff(tc.wantResponse, &got); diff != "" {
+				t.Errorf("response mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestServerRateLimitsTrainJobs(t *testing.T) {
+	type request struct {
+		trainJobName string
+		token        string
+		wantCode     int
+	}
+	valid := func(trainJobName string, wantCode int) request {
+		return request{trainJobName: trainJobName, token: "valid", wantCode: wantCode}
+	}
+
+	cases := map[string]struct {
+		requests    []request
+		wantReviews int
+	}{
+		"noisy train job is limited without limiting the others": {
+			requests: append(
+				slices.Repeat([]request{valid("noisy", http.StatusOK)}, trainJobBurst),
+				valid("noisy", http.StatusTooManyRequests),
+				valid("noisy", http.StatusTooManyRequests),
+				valid("healthy", http.StatusOK),
+			),
+			// The requests over the limit are rejected before their token is reviewed.
+			wantReviews: trainJobBurst + 1,
+		},
+		"unauthorized requests do not count towards the limit": {
+			requests: append(
+				slices.Repeat([]request{{trainJobName: "healthy", token: "invalid", wantCode: http.StatusForbidden}}, 2*trainJobBurst),
+				valid("healthy", http.StatusOK),
+			),
+			wantReviews: 2*trainJobBurst + 1,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			authorizer := &tokenAuthorizer{validHeader: "Bearer valid"}
+			var trainJobs []client.Object
+			for _, name := range []string{"noisy", "healthy"} {
+				trainJobs = append(trainJobs, utiltesting.MakeTrainJobWrapper("default", name).Obj())
+			}
+			fakeClient := utiltesting.NewClientBuilder().WithObjects(trainJobs...).WithStatusSubresource(trainJobs...).Build()
+			srv, err := NewServer(fakeClient, &configapi.StatusServer{Port: ptr.To[int32](8080)}, &tls.Config{}, authorizer)
+			if err != nil {
+				t.Fatalf("NewServer() error: %v", err)
+			}
+			// Stop the clock, so that the budget never refills during the test.
+			srv.rateLimiter = newTrainJobRateLimiter(testingclock.NewFakePassiveClock(time.Now()))
+
+			for i, r := range tc.requests {
+				body := `{"trainerStatus":{"progressPercentage":50,"lastUpdatedTime":"2026-01-15T12:00:00Z"}}`
+				req := httptest.NewRequest(http.MethodPost, StatusUrl("default", r.trainJobName), strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+r.token)
+				resp := httptest.NewRecorder()
+				srv.httpServer.Handler.ServeHTTP(resp, req)
+
+				if resp.Code != r.wantCode {
+					t.Errorf("Request %d: status = %d, want %d: %s", i, resp.Code, r.wantCode, resp.Body)
+				}
+				wantRetryAfter := ""
+				if r.wantCode == http.StatusTooManyRequests {
+					wantRetryAfter = "1"
+				}
+				if got := resp.Header().Get("Retry-After"); got != wantRetryAfter {
+					t.Errorf("Request %d: Retry-After = %q, want %q", i, got, wantRetryAfter)
+				}
+			}
+			if authorizer.calls != tc.wantReviews {
+				t.Errorf("Unexpected number of authorized requests: got %d, want %d", authorizer.calls, tc.wantReviews)
+			}
+		})
+	}
+}
+
+// tokenAuthorizer authorizes a single Authorization header and counts the requests it receives.
+type tokenAuthorizer struct {
+	validHeader string
+	calls       int
+}
+
+func (a *tokenAuthorizer) Init(_ context.Context) error {
+	return nil
+}
+
+func (a *tokenAuthorizer) Authorize(_ context.Context, authHeader, _, _ string) (bool, error) {
+	a.calls++
+	return authHeader == a.validHeader, nil
+}
+
+func TestServerReportsOverload(t *testing.T) {
+	overloaded := fmt.Errorf("client rate limiter Wait returned an error: %w",
+		apierrors.NewTooManyRequests("The status server is overloaded", retryAfterSeconds))
+
+	cases := map[string]struct {
+		authorizeErr error
+		applyErr     error
+	}{
+		"token review is rate limited":  {authorizeErr: overloaded},
+		"status update is rate limited": {applyErr: overloaded},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fakeClient := utiltesting.NewClientBuilder().
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+						return tc.applyErr
+					},
+				}).
+				Build()
+			srv, err := NewServer(fakeClient, &configapi.StatusServer{Port: ptr.To[int32](8080)}, &tls.Config{},
+				fakeAuthorizer{authorized: tc.authorizeErr == nil, err: tc.authorizeErr})
+			if err != nil {
+				t.Fatalf("NewServer() error: %v", err)
+			}
+
+			req := httptest.NewRequest(http.MethodPost, StatusUrl("default", "test-job"),
+				strings.NewReader(`{"trainerStatus":{"lastUpdatedTime":"2026-01-15T12:00:00Z"}}`))
+			resp := httptest.NewRecorder()
+			srv.httpServer.Handler.ServeHTTP(resp, req)
+
+			if resp.Code != http.StatusTooManyRequests {
+				t.Errorf("status = %d, want %d: %s", resp.Code, http.StatusTooManyRequests, resp.Body)
+			}
+			var got metav1.Status
+			if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil {
+				t.Fatalf("Failed to unmarshal response: %v", err)
+			}
+			want := metav1.Status{
+				Status:  metav1.StatusFailure,
+				Message: "Too many status updates",
+				Reason:  metav1.StatusReasonTooManyRequests,
+				Code:    http.StatusTooManyRequests,
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("response mismatch (-want +got):\n%s", diff)
 			}
 		})

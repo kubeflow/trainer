@@ -19,14 +19,22 @@ package statusserver
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
+	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
+	"k8s.io/apiserver/pkg/authentication/token/cache"
+	"k8s.io/apiserver/pkg/authentication/user"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// tokenReviewCacheTTL is how long the result of a token review is reused. It matches the default
+// of the Kubernetes components which delegate authentication to the API server. A token can still
+// be accepted for this long after it is revoked, e.g. because its pod is deleted.
+const tokenReviewCacheTTL = 10 * time.Second
 
 type TokenAuthorizer interface {
 	Init(ctx context.Context) error
@@ -36,7 +44,7 @@ type TokenAuthorizer interface {
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 
 type tokenReviewAuthorizer struct {
-	client client.Client
+	tokens authenticator.Token
 }
 
 var _ TokenAuthorizer = &tokenReviewAuthorizer{}
@@ -44,9 +52,12 @@ var _ TokenAuthorizer = &tokenReviewAuthorizer{}
 // NewTokenReviewAuthorizer creates a validator for checking a bearer token has permission to
 // update the requested train job. Tokens are validated by the Kubernetes API server using the
 // TokenReview API, so it works with any service account token issuer configured in the cluster.
+// Reviews are cached for a short time, so that a node which reports often does not cause an API
+// request each time.
 func NewTokenReviewAuthorizer(c client.Client) TokenAuthorizer {
 	return &tokenReviewAuthorizer{
-		client: c,
+		// Failures to review a token are not cached, only the outcome of the reviews.
+		tokens: cache.New(&tokenReviewer{client: c}, false, tokenReviewCacheTTL, tokenReviewCacheTTL),
 	}
 }
 
@@ -65,32 +76,57 @@ func (t *tokenReviewAuthorizer) Authorize(ctx context.Context, authHeader, names
 		return false, nil
 	}
 
-	// Ask the API server to check the token signature, expiry, bound pod and the TrainJob-specific audience.
-	expectedAudience := TokenAudience(namespace, trainJobName)
-	review := &authenticationv1.TokenReview{
-		Spec: authenticationv1.TokenReviewSpec{
-			Token:     rawToken,
-			Audiences: []string{expectedAudience},
-		},
+	// The audience is part of the cache key, so a review is only reused for the same TrainJob.
+	audienceCtx := authenticator.WithAudiences(ctx, authenticator.Audiences{TokenAudience(namespace, trainJobName)})
+	resp, authenticated, err := t.tokens.AuthenticateToken(audienceCtx, rawToken)
+	if err != nil {
+		return false, err
 	}
-	if err := t.client.Create(ctx, review); err != nil {
-		return false, fmt.Errorf("failed to review token: %w", err)
-	}
-	if !review.Status.Authenticated || !slices.Contains(review.Status.Audiences, expectedAudience) {
-		log.V(5).Info("Token review rejected", "authenticated", review.Status.Authenticated,
-			"audiences", review.Status.Audiences, "error", review.Status.Error)
+	if !authenticated {
+		log.V(5).Info("Token is not authenticated for the train job")
 		return false, nil
 	}
 
 	// Check token is issued to a service account in the same namespace as the train job
-	tokenNamespace, _, err := serviceaccount.SplitUsername(review.Status.User.Username)
+	tokenNamespace, _, err := serviceaccount.SplitUsername(resp.User.GetName())
 	if err != nil || tokenNamespace != namespace {
 		log.V(5).Info("Token is not issued to a service account in the train job namespace",
-			"username", review.Status.User.Username)
+			"username", resp.User.GetName())
 		return false, nil
 	}
 
 	return true, nil
+}
+
+// tokenReviewer authenticates tokens for the audiences in the context with the TokenReview API.
+type tokenReviewer struct {
+	client client.Client
+}
+
+var _ authenticator.Token = &tokenReviewer{}
+
+// AuthenticateToken asks the API server to check the token signature, expiry, bound pod and audiences.
+func (t *tokenReviewer) AuthenticateToken(ctx context.Context, token string) (*authenticator.Response, bool, error) {
+	expectedAudiences, _ := authenticator.AudiencesFrom(ctx)
+	review := &authenticationv1.TokenReview{
+		Spec: authenticationv1.TokenReviewSpec{
+			Token:     token,
+			Audiences: expectedAudiences,
+		},
+	}
+	if err := t.client.Create(ctx, review); err != nil {
+		return nil, false, fmt.Errorf("failed to review token: %w", err)
+	}
+	audiences := expectedAudiences.Intersect(review.Status.Audiences)
+	if !review.Status.Authenticated || len(audiences) == 0 {
+		ctrl.LoggerFrom(ctx).V(5).Info("Token review rejected", "expectedAudiences", expectedAudiences,
+			"authenticated", review.Status.Authenticated, "audiences", review.Status.Audiences, "error", review.Status.Error)
+		return nil, false, nil
+	}
+	return &authenticator.Response{
+		Audiences: audiences,
+		User:      &user.DefaultInfo{Name: review.Status.User.Username},
+	}, true, nil
 }
 
 // extractRawToken returns the credentials of an RFC 7235 "Bearer" Authorization header.

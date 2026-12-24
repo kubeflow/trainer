@@ -161,6 +161,84 @@ func TestTokenReviewAuthorizerAuthorize(t *testing.T) {
 	}
 }
 
+func TestTokenReviewAuthorizerCachesReviews(t *testing.T) {
+	const namespace = "default"
+
+	type request struct {
+		token        string
+		trainJobName string
+	}
+	testcases := map[string]struct {
+		requests    []request
+		rejected    bool
+		reviewErr   error
+		wantReviews int
+	}{
+		"same token for the same train job is reviewed once": {
+			requests:    []request{{"token", "test-job"}, {"token", "test-job"}, {"token", "test-job"}},
+			wantReviews: 1,
+		},
+		"rejected token is reviewed once": {
+			requests:    []request{{"token", "test-job"}, {"token", "test-job"}},
+			rejected:    true,
+			wantReviews: 1,
+		},
+		"same token is reviewed again for a different train job": {
+			requests:    []request{{"token", "test-job"}, {"token", "other-job"}},
+			wantReviews: 2,
+		},
+		"different tokens for the same train job are reviewed separately": {
+			requests:    []request{{"token", "test-job"}, {"other-token", "test-job"}},
+			wantReviews: 2,
+		},
+		"failure to review a token is not cached": {
+			requests:    []request{{"token", "test-job"}, {"token", "test-job"}},
+			reviewErr:   errors.New("connection refused"),
+			wantReviews: 2,
+		},
+	}
+
+	for name, tc := range testcases {
+		t.Run(name, func(t *testing.T) {
+			gotReviews := 0
+			cli := utiltesting.NewClientBuilder().
+				WithInterceptorFuncs(interceptor.Funcs{
+					Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+						review, ok := obj.(*authenticationv1.TokenReview)
+						if !ok {
+							t.Fatalf("Unexpected object created: %T", obj)
+						}
+						gotReviews++
+						if tc.reviewErr != nil {
+							return tc.reviewErr
+						}
+						review.Status = authenticationv1.TokenReviewStatus{
+							Authenticated: !tc.rejected,
+							Audiences:     review.Spec.Audiences,
+							User:          authenticationv1.UserInfo{Username: "system:serviceaccount:default:trainer"},
+						}
+						return nil
+					},
+				}).
+				Build()
+			authorizer := NewTokenReviewAuthorizer(cli)
+
+			for _, r := range tc.requests {
+				gotAuthorized, err := authorizer.Authorize(context.Background(), "Bearer "+r.token, namespace, r.trainJobName)
+				if (err != nil) != (tc.reviewErr != nil) {
+					t.Errorf("Unexpected error: %v", err)
+				}
+				if wantAuthorized := !tc.rejected && tc.reviewErr == nil; gotAuthorized != wantAuthorized {
+					t.Errorf("Authorize() = %v, want %v", gotAuthorized, wantAuthorized)
+				}
+			}
+			if gotReviews != tc.wantReviews {
+				t.Errorf("Unexpected number of token reviews: got %d, want %d", gotReviews, tc.wantReviews)
+			}
+		})
+	}
+}
+
 func TestExtractRawToken(t *testing.T) {
 	testcases := map[string]struct {
 		authHeader string
