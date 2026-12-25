@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -2575,6 +2576,20 @@ func TestConstructAlgorithmDeployment(t *testing.T) {
 	}
 	if c.ReadinessProbe.TCPSocket != nil {
 		t.Errorf("unexpected TCP readiness probe: %v", c.ReadinessProbe.TCPSocket)
+	}
+	// A ResourceQuota on CPU or memory rejects Pods that do not set requests and limits.
+	wantResources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("50m"),
+			corev1.ResourceMemory: resource.MustParse("100Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("256Mi"),
+		},
+	}
+	if diff := cmp.Diff(wantResources, c.Resources); diff != "" {
+		t.Errorf("container resources mismatch (-want +got):\n%s", diff)
 	}
 
 	controllerRef := metav1.GetControllerOf(deploy)
