@@ -438,3 +438,17 @@ tests:
       - matchRegex:
           path: spec.template.metadata.annotations["checksum/config"]
           pattern: "^[0-9a-f]{64}$"
+
+  - it: Should add `commonLabels` to the Deployment but not to its selector or Pod labels
+    template: manager/deployment.yaml
+    set:
+      commonLabels:
+        team: ml
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: ml
+      - notExists:
+          path: spec.selector.matchLabels.team
+      - notExists:
+          path: spec.template.metadata.labels.team

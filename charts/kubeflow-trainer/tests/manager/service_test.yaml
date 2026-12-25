@@ -29,3 +29,14 @@ tests:
           kind: Service
           name: kubeflow-trainer-controller-manager
           namespace: kubeflow-system
+
+  - it: Should add `commonLabels` to the Service
+    set:
+      commonLabels:
+        team: ml
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: ml
+      - notExists:
+          path: spec.selector.team
