@@ -5284,6 +5284,61 @@ spec:
                                                         - message: field is immutable
                                                           rule: self == oldSelf
                                                     type: object
+                                                    x-kubernetes-validations:
+                                                    - fieldPath: .schedulerName
+                                                      message: schedulerName is immutable
+                                                      rule: has(self.schedulerName)
+                                                        == has(oldSelf.schedulerName)
+                                                    - fieldPath: .serviceAccountName
+                                                      message: serviceAccountName
+                                                        is immutable
+                                                      rule: has(self.serviceAccountName)
+                                                        == has(oldSelf.serviceAccountName)
+                                                    - fieldPath: .volumes
+                                                      message: volumes is immutable
+                                                      rule: (has(self.volumes) &&
+                                                        size(self.volumes) > 0) ==
+                                                        (has(oldSelf.volumes) && size(oldSelf.volumes)
+                                                        > 0)
+                                                    - fieldPath: .resourceClaims
+                                                      message: resourceClaims is immutable
+                                                      rule: (has(self.resourceClaims)
+                                                        && size(self.resourceClaims)
+                                                        > 0) == (has(oldSelf.resourceClaims)
+                                                        && size(oldSelf.resourceClaims)
+                                                        > 0)
+                                                    - fieldPath: .initContainers
+                                                      message: initContainers is immutable
+                                                      rule: (has(self.initContainers)
+                                                        && size(self.initContainers)
+                                                        > 0) == (has(oldSelf.initContainers)
+                                                        && size(oldSelf.initContainers)
+                                                        > 0)
+                                                    - fieldPath: .containers
+                                                      message: containers is immutable
+                                                      rule: (has(self.containers)
+                                                        && size(self.containers) >
+                                                        0) == (has(oldSelf.containers)
+                                                        && size(oldSelf.containers)
+                                                        > 0)
+                                                    - fieldPath: .imagePullSecrets
+                                                      message: imagePullSecrets is
+                                                        immutable
+                                                      rule: (has(self.imagePullSecrets)
+                                                        && size(self.imagePullSecrets)
+                                                        > 0) == (has(oldSelf.imagePullSecrets)
+                                                        && size(oldSelf.imagePullSecrets)
+                                                        > 0)
+                                                    - fieldPath: .securityContext
+                                                      message: securityContext is
+                                                        immutable
+                                                      rule: has(self.securityContext)
+                                                        == has(oldSelf.securityContext)
+                                                    - fieldPath: .terminationGracePeriodSeconds
+                                                      message: terminationGracePeriodSeconds
+                                                        is immutable
+                                                      rule: has(self.terminationGracePeriodSeconds)
+                                                        == has(oldSelf.terminationGracePeriodSeconds)
                                                 type: object
                                             type: object
                                         type: object
@@ -5611,6 +5666,19 @@ spec:
             required:
             - runtimeRef
             type: object
+            x-kubernetes-validations:
+            - fieldPath: .initializer
+              message: initializer is immutable
+              rule: has(self.initializer) == has(oldSelf.initializer)
+            - fieldPath: .trainer
+              message: trainer is immutable
+              rule: has(self.trainer) == has(oldSelf.trainer)
+            - fieldPath: .activeDeadlineSeconds
+              message: activeDeadlineSeconds is immutable
+              rule: has(self.activeDeadlineSeconds) == has(oldSelf.activeDeadlineSeconds)
+            - fieldPath: .managedBy
+              message: managedBy is immutable
+              rule: has(self.managedBy) == has(oldSelf.managedBy)
           status:
             description: status of TrainJob.
             minProperties: 1

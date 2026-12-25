@@ -24,6 +24,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1013,6 +1015,38 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 	})
 
 	ginkgo.When("Updating TrainJob", func() {
+		// suspendedJobWithPodSpecPatch returns a suspended TrainJob with one runtime patch for the node job,
+		// so the webhook allows the runtimePatches update and only the CRD rules can reject it.
+		suspendedJobWithPodSpecPatch := func(name string, podSpec *trainer.PodSpecPatch) *trainer.TrainJob {
+			return testingutil.MakeTrainJobWrapper(ns.Name, name).
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "test.io/manager",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: constants.Node,
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{Spec: podSpec},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj()
+		}
+		podSpecPatch := func(job *trainer.TrainJob) *trainer.PodSpecPatch {
+			return job.Spec.RuntimePatches[0].TrainingRuntimeSpec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec
+		}
+		nodeSelectorOnly := func() *trainer.PodSpecPatch {
+			return &trainer.PodSpecPatch{NodeSelector: map[string]string{"test": "test"}}
+		}
+
 		ginkgo.DescribeTable("Validate TrainJob on update", func(old func() *trainer.TrainJob, new func(*trainer.TrainJob) *trainer.TrainJob, errorMatcher gomega.OmegaMatcher) {
 			oldTrainJob := old()
 			gomega.Expect(k8sClient.Create(ctx, oldTrainJob)).Should(gomega.Succeed())
@@ -1074,6 +1108,75 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 					return job
 				},
 				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should fail to add trainer after creation",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "add-trainer").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						Obj()
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					job.Spec.Trainer = &trainer.Trainer{Image: ptr.To("added-later")}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("trainer is immutable"))),
+			ginkgo.Entry("Should fail to remove trainer after creation",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "remove-trainer").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						Trainer(&trainer.Trainer{Image: ptr.To("test-image")}).
+						Obj()
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					job.Spec.Trainer = nil
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("trainer is immutable"))),
+			ginkgo.Entry("Should fail to add initializer after creation",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "add-initializer").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						Obj()
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					job.Spec.Initializer = &trainer.Initializer{Model: &trainer.ModelInitializer{StorageUri: ptr.To("hf://added/later")}}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("initializer is immutable"))),
+			ginkgo.Entry("Should fail to remove initializer after creation",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "remove-initializer").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						Initializer(&trainer.Initializer{Model: &trainer.ModelInitializer{StorageUri: ptr.To("hf://test/path")}}).
+						Obj()
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					job.Spec.Initializer = nil
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("initializer is immutable"))),
+			ginkgo.Entry("Should fail to add activeDeadlineSeconds after creation",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "add-deadline").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						Obj()
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					job.Spec.ActiveDeadlineSeconds = 30
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("activeDeadlineSeconds is immutable"))),
+			ginkgo.Entry("Should fail to remove activeDeadlineSeconds after creation",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "remove-deadline").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						ActiveDeadlineSeconds(30).
+						Obj()
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					job.Spec.ActiveDeadlineSeconds = 0
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("activeDeadlineSeconds is immutable"))),
 			ginkgo.Entry("Should succeed to update runtimePatches when suspend is true",
 				func() *trainer.TrainJob {
 					return testingutil.MakeTrainJobWrapper(ns.Name, "valid-runtimepatches").
@@ -1143,6 +1246,147 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 					return job
 				},
 				testingutil.BeInvalidError()),
+			ginkgo.Entry("Should succeed to add a runtimePatch for another manager when suspend is true",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-manager-patch", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					patch := *job.Spec.RuntimePatches[0].DeepCopy()
+					patch.Manager = "kueue.x-k8s.io/manager"
+					patch.Time = nil
+					job.Spec.RuntimePatches = append(job.Spec.RuntimePatches, patch)
+					return job
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail to add schedulerName to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-scheduler-name", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).SchedulerName = "volcano"
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("schedulerName is immutable"))),
+			ginkgo.Entry("Should fail to add serviceAccountName to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-service-account", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).ServiceAccountName = ptr.To("custom-sa")
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("serviceAccountName is immutable"))),
+			ginkgo.Entry("Should fail to add volumes to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-volumes", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).Volumes = []corev1.Volume{{
+						Name:         "extra",
+						VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+					}}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("volumes is immutable"))),
+			ginkgo.Entry("Should fail to remove volumes from a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					podSpec := nodeSelectorOnly()
+					podSpec.Volumes = []corev1.Volume{{
+						Name:         "extra",
+						VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+					}}
+					return suspendedJobWithPodSpecPatch("remove-volumes", podSpec)
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).Volumes = nil
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("volumes is immutable"))),
+			ginkgo.Entry("Should fail to add resourceClaims to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-resource-claims", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).ResourceClaims = []corev1.PodResourceClaim{{
+						Name:                      "gpu",
+						ResourceClaimTemplateName: ptr.To("gpu-template"),
+					}}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("resourceClaims is immutable"))),
+			ginkgo.Entry("Should fail to add initContainers to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-init-containers", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).InitContainers = []trainer.ContainerPatch{{Name: constants.Node}}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("initContainers is immutable"))),
+			ginkgo.Entry("Should fail to add containers to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-containers", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).Containers = []trainer.ContainerPatch{{Name: constants.Node}}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("containers is immutable"))),
+			ginkgo.Entry("Should fail to add imagePullSecrets to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-image-pull-secrets", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry"}}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("imagePullSecrets is immutable"))),
+			ginkgo.Entry("Should fail to add securityContext to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-security-context", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).SecurityContext = &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true)}
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("securityContext is immutable"))),
+			ginkgo.Entry("Should fail to add terminationGracePeriodSeconds to a runtimePatch after creation",
+				func() *trainer.TrainJob {
+					return suspendedJobWithPodSpecPatch("add-term-grace-period", nodeSelectorOnly())
+				},
+				func(job *trainer.TrainJob) *trainer.TrainJob {
+					podSpecPatch(job).TerminationGracePeriodSeconds = ptr.To(int64(30))
+					return job
+				},
+				gomega.MatchError(gomega.ContainSubstring("terminationGracePeriodSeconds is immutable"))),
+		)
+
+		// Clients which use the Go types drop empty lists because of omitempty, so an update
+		// which only unsuspends the TrainJob can turn an empty list into a missing one.
+		ginkgo.DescribeTable("Unsuspend TrainJob with an empty list in a runtimePatch", func(listField string) {
+			job := suspendedJobWithPodSpecPatch("empty-list", nodeSelectorOnly())
+			obj, err := apiruntime.DefaultUnstructuredConverter.ToUnstructured(job)
+			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
+			u := &unstructured.Unstructured{Object: obj}
+			u.SetGroupVersionKind(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind))
+			patches := obj["spec"].(map[string]any)["runtimePatches"].([]any)
+			template := patches[0].(map[string]any)["trainingRuntimeSpec"].(map[string]any)["template"].(map[string]any)
+			replicatedJobs := template["spec"].(map[string]any)["replicatedJobs"].([]any)
+			gomega.Expect(unstructured.SetNestedSlice(replicatedJobs[0].(map[string]any), []any{},
+				"template", "spec", "template", "spec", listField)).Should(gomega.Succeed())
+			gomega.Expect(k8sClient.Create(ctx, u)).Should(gomega.Succeed())
+
+			gomega.Eventually(func(g gomega.Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job)).Should(gomega.Succeed())
+				job.Spec.Suspend = ptr.To(false)
+				g.Expect(k8sClient.Update(ctx, job)).Should(gomega.Succeed())
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+		},
+			ginkgo.Entry("volumes", "volumes"),
+			ginkgo.Entry("resourceClaims", "resourceClaims"),
+			ginkgo.Entry("initContainers", "initContainers"),
+			ginkgo.Entry("containers", "containers"),
+			ginkgo.Entry("imagePullSecrets", "imagePullSecrets"),
 		)
 	})
 })

@@ -100,6 +100,10 @@ type TrainJobList struct {
 }
 
 // TrainJobSpec represents specification of the desired TrainJob.
+// +kubebuilder:validation:XValidation:rule="has(self.initializer) == has(oldSelf.initializer)",fieldPath=".initializer",message="initializer is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.trainer) == has(oldSelf.trainer)",fieldPath=".trainer",message="trainer is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.activeDeadlineSeconds) == has(oldSelf.activeDeadlineSeconds)",fieldPath=".activeDeadlineSeconds",message="activeDeadlineSeconds is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.managedBy) == has(oldSelf.managedBy)",fieldPath=".managedBy",message="managedBy is immutable"
 type TrainJobSpec struct {
 	// runtimeRef is the reference to the training runtime.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf", message="field is immutable"
@@ -424,6 +428,15 @@ type PodTemplatePatch struct {
 }
 
 // PodSpecPatch contains the Pod spec fields that managers are permitted to patch.
+// +kubebuilder:validation:XValidation:rule="has(self.schedulerName) == has(oldSelf.schedulerName)",fieldPath=".schedulerName",message="schedulerName is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.serviceAccountName) == has(oldSelf.serviceAccountName)",fieldPath=".serviceAccountName",message="serviceAccountName is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.volumes) && size(self.volumes) > 0) == (has(oldSelf.volumes) && size(oldSelf.volumes) > 0)",fieldPath=".volumes",message="volumes is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.resourceClaims) && size(self.resourceClaims) > 0) == (has(oldSelf.resourceClaims) && size(oldSelf.resourceClaims) > 0)",fieldPath=".resourceClaims",message="resourceClaims is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.initContainers) && size(self.initContainers) > 0) == (has(oldSelf.initContainers) && size(oldSelf.initContainers) > 0)",fieldPath=".initContainers",message="initContainers is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.containers) && size(self.containers) > 0) == (has(oldSelf.containers) && size(oldSelf.containers) > 0)",fieldPath=".containers",message="containers is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.imagePullSecrets) && size(self.imagePullSecrets) > 0) == (has(oldSelf.imagePullSecrets) && size(oldSelf.imagePullSecrets) > 0)",fieldPath=".imagePullSecrets",message="imagePullSecrets is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.securityContext) == has(oldSelf.securityContext)",fieldPath=".securityContext",message="securityContext is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.terminationGracePeriodSeconds) == has(oldSelf.terminationGracePeriodSeconds)",fieldPath=".terminationGracePeriodSeconds",message="terminationGracePeriodSeconds is immutable"
 type PodSpecPatch struct {
 	// schedulerName patches the scheduler for the Pods in the target job templates.
 	// When omitted, the scheduler specified in the runtime template is preserved.
