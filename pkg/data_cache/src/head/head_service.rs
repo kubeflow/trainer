@@ -351,7 +351,10 @@ pub async fn run(
         schema.clone(),
         cache_config,
     );
-    let _ = distributor.init().await;
+    distributor.init().await.map_err(|e| {
+        error!("Failed to assign data files to the workers, exiting: {e}");
+        e
+    })?;
 
     // Create readiness probe server
     let health_state = HealthState::new(ctx.clone(), "memtable".to_string());
