@@ -142,8 +142,9 @@ func (m *MPI) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob) er
 	}
 	if node := info.FindPodSetByName(constants.Node); numNodes != nil && node != nil && node.Count != nil {
 		if ptr.Deref(info.RuntimePolicy.MLPolicySource.MPI.RunLauncherAsNode, false) {
-			// When runLauncherAsNode is enabled, 1 nodes should be allocated to launcher.
-			*node.Count = max(*numNodes-1, 1)
+			// When runLauncherAsNode is enabled, 1 node should be allocated to launcher.
+			// For numNodes=1, the launcher is the only node and no worker is created.
+			*node.Count = max(*numNodes-1, 0)
 		} else {
 			*node.Count = *numNodes
 		}

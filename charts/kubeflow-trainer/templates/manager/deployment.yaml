@@ -38,10 +38,11 @@ spec:
         {{- end }}
 
       {{- $podAnnotations := include "trainer.manager.podAnnotations" . }}
-      {{- if $podAnnotations }}
       annotations:
-        {{- $podAnnotations | nindent 8 }}
-      {{- end }}
+        checksum/config: {{ include (print $.Template.BasePath "/manager/configmap.yaml") . | sha256sum }}
+        {{- with $podAnnotations }}
+        {{- . | nindent 8 }}
+        {{- end }}
     spec:
       containers:
       - name: manager

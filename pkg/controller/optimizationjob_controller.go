@@ -59,7 +59,7 @@ type SearchAlgorithmClient interface {
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=optimizationjobs,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=optimizationjobs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=optimizationjobs/finalizers,verbs=get;update;patch
-// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -317,7 +317,10 @@ func (r *OptimizationJobReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// 3. Ignore completed jobs and trigger cleanup
 	if isJobCompleted(optJob) {
 		r.clearTrialExpectations(req.NamespacedName)
-		return ctrl.Result{}, r.cleanupAlgorithmService(ctx, optJob)
+		return ctrl.Result{}, stderrors.Join(
+			r.cleanupActiveTrials(ctx, optJob, trainJobs),
+			r.cleanupAlgorithmService(ctx, optJob),
+		)
 	}
 
 	// 4. Check for Overall Experiment Failure (Phase 1 logic)
@@ -484,6 +487,30 @@ func (r *OptimizationJobReconciler) cleanupAlgorithmService(ctx context.Context,
 	return nil
 }
 
+// cleanupActiveTrials deletes the trial TrainJobs that are still running once the
+// OptimizationJob has reached a terminal state.
+func (r *OptimizationJobReconciler) cleanupActiveTrials(ctx context.Context, optJob *trainer.OptimizationJob, trainJobs []trainer.TrainJob) error {
+	log := ctrl.LoggerFrom(ctx)
+	var errs []error
+	deleted := 0
+	for i := range trainJobs {
+		tj := &trainJobs[i]
+		if trainjob.IsTrainJobFinished(tj) || !tj.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if err := client.IgnoreNotFound(r.Delete(ctx, tj, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+			log.Error(err, "Failed to delete active trial TrainJob during cleanup", "trainJob", tj.Name)
+			errs = append(errs, err)
+			continue
+		}
+		deleted++
+	}
+	if deleted > 0 {
+		log.Info("Deleted active trial TrainJobs during OptimizationJob cleanup", "count", deleted, "reason", terminalReason(optJob))
+	}
+	return stderrors.Join(errs...)
+}
+
 func (r *OptimizationJobReconciler) createTrainJobs(ctx context.Context, optJob *trainer.OptimizationJob, trainJobs []trainer.TrainJob, trialsToSpawn int32) error {
 	log := ctrl.LoggerFrom(ctx)
 
@@ -611,6 +638,18 @@ func (r *OptimizationJobReconciler) SetupWithManager(mgr ctrl.Manager, options c
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Complete(r)
+}
+
+func terminalReason(optJob *trainer.OptimizationJob) string {
+	if optJob == nil || optJob.Status == nil {
+		return ""
+	}
+	for _, condType := range []string{constants.OptimizationJobFailed, constants.OptimizationJobComplete} {
+		if cond := meta.FindStatusCondition(optJob.Status.Conditions, condType); cond != nil && cond.Status == metav1.ConditionTrue {
+			return cond.Reason
+		}
+	}
+	return ""
 }
 
 func isJobCompleted(optJob *trainer.OptimizationJob) bool {

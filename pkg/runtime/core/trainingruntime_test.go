@@ -3397,6 +3397,12 @@ func TestMPIRuntimePodCounts(t *testing.T) {
 			wantNode:          3,
 			wantLauncher:      1,
 		},
+		"runtime numNodes of 1 runs on the launcher only": {
+			runtimeNumNodes:   ptr.To[int32](1),
+			runLauncherAsNode: true,
+			wantNode:          0,
+			wantLauncher:      1,
+		},
 		"runtime and TrainJob numNodes are unset": {
 			wantNode:     1,
 			wantLauncher: 1,

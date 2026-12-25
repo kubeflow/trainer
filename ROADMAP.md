@@ -11,7 +11,7 @@
   - Enhanced Scalability for Massively Distributed TrainJobs: https://github.com/kubeflow/trainer/issues/2318
 - MPI and HPC on Kubernetes
   - Flux Integration for MPI and HPC workloads: https://github.com/kubeflow/trainer/issues/2841
-  - IntelMPI Support: https://github.com/kubeflow/trainer/issues/1807
+  - MPICH and Intel MPI backends: https://github.com/kubeflow/trainer/issues/3712
   - PMIx Investigation with Flux or Slurm plugins
   - Enhance MPI Orchestration: https://github.com/kubeflow/trainer/issues/2751
 - Observability & Reliability

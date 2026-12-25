@@ -138,7 +138,7 @@ PR titles must:
 
 Examples:
 
-- fix(operator): Check empty value for registry
+- fix(controller): Check empty value for registry
 - chore(ci): Remove unused scripts
 - feat(docs): Create guide for LLM Fine-Tuning
 
