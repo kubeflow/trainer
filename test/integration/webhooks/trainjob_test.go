@@ -24,6 +24,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1alpha3 "k8s.io/api/scheduling/v1alpha3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1357,6 +1359,34 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 					return job
 				},
 				gomega.MatchError(gomega.ContainSubstring("terminationGracePeriodSeconds is immutable"))),
+		)
+
+		// Clients which use the Go types drop empty lists because of omitempty, so an update
+		// which only unsuspends the TrainJob can turn an empty list into a missing one.
+		ginkgo.DescribeTable("Unsuspend TrainJob with an empty list in a runtimePatch", func(listField string) {
+			job := suspendedJobWithPodSpecPatch("empty-list", nodeSelectorOnly())
+			obj, err := apiruntime.DefaultUnstructuredConverter.ToUnstructured(job)
+			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
+			u := &unstructured.Unstructured{Object: obj}
+			u.SetGroupVersionKind(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind))
+			patches := obj["spec"].(map[string]any)["runtimePatches"].([]any)
+			template := patches[0].(map[string]any)["trainingRuntimeSpec"].(map[string]any)["template"].(map[string]any)
+			replicatedJobs := template["spec"].(map[string]any)["replicatedJobs"].([]any)
+			gomega.Expect(unstructured.SetNestedSlice(replicatedJobs[0].(map[string]any), []any{},
+				"template", "spec", "template", "spec", listField)).Should(gomega.Succeed())
+			gomega.Expect(k8sClient.Create(ctx, u)).Should(gomega.Succeed())
+
+			gomega.Eventually(func(g gomega.Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job)).Should(gomega.Succeed())
+				job.Spec.Suspend = ptr.To(false)
+				g.Expect(k8sClient.Update(ctx, job)).Should(gomega.Succeed())
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+		},
+			ginkgo.Entry("volumes", "volumes"),
+			ginkgo.Entry("resourceClaims", "resourceClaims"),
+			ginkgo.Entry("initContainers", "initContainers"),
+			ginkgo.Entry("containers", "containers"),
+			ginkgo.Entry("imagePullSecrets", "imagePullSecrets"),
 		)
 	})
 })

@@ -429,11 +429,11 @@ type PodTemplatePatch struct {
 // PodSpecPatch contains the Pod spec fields that managers are permitted to patch.
 // +kubebuilder:validation:XValidation:rule="has(self.schedulerName) == has(oldSelf.schedulerName)",fieldPath=".schedulerName",message="schedulerName is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.serviceAccountName) == has(oldSelf.serviceAccountName)",fieldPath=".serviceAccountName",message="serviceAccountName is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.volumes) == has(oldSelf.volumes)",fieldPath=".volumes",message="volumes is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.resourceClaims) == has(oldSelf.resourceClaims)",fieldPath=".resourceClaims",message="resourceClaims is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.initContainers) == has(oldSelf.initContainers)",fieldPath=".initContainers",message="initContainers is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.containers) == has(oldSelf.containers)",fieldPath=".containers",message="containers is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.imagePullSecrets) == has(oldSelf.imagePullSecrets)",fieldPath=".imagePullSecrets",message="imagePullSecrets is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.volumes) && size(self.volumes) > 0) == (has(oldSelf.volumes) && size(oldSelf.volumes) > 0)",fieldPath=".volumes",message="volumes is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.resourceClaims) && size(self.resourceClaims) > 0) == (has(oldSelf.resourceClaims) && size(oldSelf.resourceClaims) > 0)",fieldPath=".resourceClaims",message="resourceClaims is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.initContainers) && size(self.initContainers) > 0) == (has(oldSelf.initContainers) && size(oldSelf.initContainers) > 0)",fieldPath=".initContainers",message="initContainers is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.containers) && size(self.containers) > 0) == (has(oldSelf.containers) && size(oldSelf.containers) > 0)",fieldPath=".containers",message="containers is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.imagePullSecrets) && size(self.imagePullSecrets) > 0) == (has(oldSelf.imagePullSecrets) && size(oldSelf.imagePullSecrets) > 0)",fieldPath=".imagePullSecrets",message="imagePullSecrets is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.securityContext) == has(oldSelf.securityContext)",fieldPath=".securityContext",message="securityContext is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.terminationGracePeriodSeconds) == has(oldSelf.terminationGracePeriodSeconds)",fieldPath=".terminationGracePeriodSeconds",message="terminationGracePeriodSeconds is immutable"
 type PodSpecPatch struct {
