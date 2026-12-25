@@ -20,7 +20,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"os"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
@@ -31,6 +30,11 @@ import (
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/util/tlsconfig"
+)
+
+const (
+	healthLivenessEndpoint  = "/healthz"
+	healthReadinessEndpoint = "/readyz"
 )
 
 // fromFile loads configuration from a file.
@@ -47,17 +51,6 @@ func fromFile(path string, scheme *runtime.Scheme, cfg *configapi.Configuration)
 	}
 
 	return nil
-}
-
-// healthEndpointPath returns the probe endpoint name as a rooted path.
-func healthEndpointPath(name string) string {
-	// controller-runtime registers the name as an http.ServeMux pattern, which panics on
-	// a pattern that has no leading slash, and the API and the shipped manifests spell
-	// the names without one.
-	if name == "" || strings.HasPrefix(name, "/") {
-		return name
-	}
-	return "/" + name
 }
 
 // addTo applies the configuration to controller runtime Options.
@@ -87,8 +80,8 @@ func addTo(o *ctrl.Options, cfg *configapi.Configuration) {
 	}
 
 	o.HealthProbeBindAddress = cfg.Health.HealthProbeBindAddress
-	o.ReadinessEndpointName = healthEndpointPath(cfg.Health.ReadinessEndpointName)
-	o.LivenessEndpointName = healthEndpointPath(cfg.Health.LivenessEndpointName)
+	o.ReadinessEndpointName = healthReadinessEndpoint
+	o.LivenessEndpointName = healthLivenessEndpoint
 
 	if cfg.LeaderElection != nil {
 		if cfg.LeaderElection.LeaderElect != nil {

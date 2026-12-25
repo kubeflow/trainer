@@ -17,8 +17,6 @@ kind: Configuration
 # Health configuration
 health:
   healthProbeBindAddress: :8081
-  readinessEndpointName: readyz
-  livenessEndpointName: healthz
 
 # Metrics configuration
 metrics:

@@ -40,12 +40,6 @@ func SetDefaults_Configuration(cfg *Configuration) {
 	if cfg.Health.HealthProbeBindAddress == "" {
 		cfg.Health.HealthProbeBindAddress = ":8081"
 	}
-	if cfg.Health.ReadinessEndpointName == "" {
-		cfg.Health.ReadinessEndpointName = "readyz"
-	}
-	if cfg.Health.LivenessEndpointName == "" {
-		cfg.Health.LivenessEndpointName = "healthz"
-	}
 	if cfg.CertManagement == nil {
 		cfg.CertManagement = &CertManagement{}
 	}
