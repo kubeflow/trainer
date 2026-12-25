@@ -177,6 +177,8 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 
 	allErrs = append(allErrs, j.checkRuntimePatchesImmutability(ctx, oldObj, newObj)...)
 
+	allErrs = append(allErrs, validateRuntimePatchesMetadata(oldObj, newObj)...)
+
 	// Validate per-patch: ensure patched resources exist in the runtime template
 	for _, runtimePatch := range newObj.Spec.RuntimePatches {
 		allErrs = append(allErrs, validation.IsDomainPrefixedPath(runtimePatchesPath.Child("manager"), runtimePatch.Manager)...)
@@ -271,6 +273,68 @@ func (j *JobSet) Validate(ctx context.Context, info *runtime.Info, oldObj, newOb
 	}
 
 	return nil, allErrs
+}
+
+// validateRuntimePatchesMetadata rejects runtime patches that set metadata fields other than
+// labels and annotations, which are the only ones the API allows. The CRD schema of the
+// embedded metadata also accepts name, namespace and finalizers, and for the Job and Pod
+// templates they would be merged into the JobSet. A patch that was already present with the
+// same content is not rejected on update, so existing TrainJobs stay updatable.
+func validateRuntimePatchesMetadata(oldObj, newObj *trainer.TrainJob) field.ErrorList {
+	var allErrs field.ErrorList
+	for i, patch := range newObj.Spec.RuntimePatches {
+		if patch.TrainingRuntimeSpec == nil || patch.TrainingRuntimeSpec.Template == nil {
+			continue
+		}
+		if oldObj != nil && slices.ContainsFunc(oldObj.Spec.RuntimePatches, func(old trainer.RuntimePatch) bool {
+			return old.Manager == patch.Manager && equality.Semantic.DeepEqual(old.TrainingRuntimeSpec, patch.TrainingRuntimeSpec)
+		}) {
+			continue
+		}
+		templatePath := runtimePatchesPath.Index(i).Child("trainingRuntimeSpec", "template")
+		template := patch.TrainingRuntimeSpec.Template
+		allErrs = append(allErrs, validatePatchMetadata(templatePath.Child("metadata"), template.Metadata)...)
+		if template.Spec == nil {
+			continue
+		}
+		for j, rJob := range template.Spec.ReplicatedJobs {
+			if rJob.Template == nil {
+				continue
+			}
+			jobTemplatePath := templatePath.Child("spec", "replicatedJobs").Index(j).Child("template")
+			allErrs = append(allErrs, validatePatchMetadata(jobTemplatePath.Child("metadata"), rJob.Template.Metadata)...)
+			if rJob.Template.Spec != nil && rJob.Template.Spec.Template != nil {
+				podTemplatePath := jobTemplatePath.Child("spec", "template", "metadata")
+				allErrs = append(allErrs, validatePatchMetadata(podTemplatePath, rJob.Template.Spec.Template.Metadata)...)
+			}
+		}
+	}
+	return allErrs
+}
+
+// validatePatchMetadata returns a Forbidden error for each field set in a runtime patch
+// metadata other than labels and annotations.
+func validatePatchMetadata(path *field.Path, metadata *metav1.ObjectMeta) field.ErrorList {
+	if metadata == nil {
+		return nil
+	}
+	const msg = "only labels and annotations can be set in a runtime patch metadata"
+	var allErrs field.ErrorList
+	if metadata.Name != "" {
+		allErrs = append(allErrs, field.Forbidden(path.Child("name"), msg))
+	}
+	if metadata.Namespace != "" {
+		allErrs = append(allErrs, field.Forbidden(path.Child("namespace"), msg))
+	}
+	if len(metadata.Finalizers) > 0 {
+		allErrs = append(allErrs, field.Forbidden(path.Child("finalizers"), msg))
+	}
+	rest := metadata.DeepCopy()
+	rest.Labels, rest.Annotations, rest.Name, rest.Namespace, rest.Finalizers = nil, nil, "", "", nil
+	if !equality.Semantic.DeepEqual(*rest, metav1.ObjectMeta{}) {
+		allErrs = append(allErrs, field.Forbidden(path, msg))
+	}
+	return allErrs
 }
 
 // validateRuntimePatchesPodSpec validates volumeMounts and tolerations introduced by each runtime patch.
