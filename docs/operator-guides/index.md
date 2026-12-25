@@ -104,6 +104,20 @@ Integrate with Kueue, Slurm Bridge, KAI Scheduler, Coscheduling, and Volcano
 
 :::::
 
+## Observability
+
+:::::{grid} 1 1 2 2
+:gutter: 3
+
+::::{grid-item-card} Kubeflow Trainer Observability
+:link: observability
+:link-type: doc
+
+Prometheus metrics for runtime inventory, TrainJob activity, and requested workload capacity
+::::
+
+:::::
+
 ---
 
 ```{toctree}
@@ -120,5 +134,6 @@ runtime-patches
 dynamic-resource-allocation
 workload-aware-scheduling
 extension-framework
+observability
 job-scheduling/index
 ```
