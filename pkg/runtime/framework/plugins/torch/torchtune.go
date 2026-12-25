@@ -109,7 +109,9 @@ func validateTorchTune(runtimeInfo *runtime.Info, newObj *trainer.TrainJob) (adm
 func getRecipeAndConfig(numNodes int32, numProcPerNode intstr.IntOrString, gpuQ int, trainJob *trainer.TrainJob) (string, string) {
 	recipe := constants.TorchTuneFullFinetuneDistributed
 	suffix := constants.TorchTuneFullFinetuneMultiDevicesConfigSuffix
-	if numNodes == 1 && (numProcPerNode.Type == intstr.Int && numProcPerNode.IntVal == 1 || gpuQ == 1) {
+	isExplicitSingleProcess := numProcPerNode.Type == intstr.Int && numProcPerNode.IntVal == 1
+	isAutoWithOneGPU := numProcPerNode.Type == intstr.String && gpuQ == 1
+	if numNodes == 1 && (isExplicitSingleProcess || isAutoWithOneGPU) {
 		if isUseQLoraFinetune(trainJob.Spec.Trainer.Args) {
 			recipe = constants.TorchTuneLoRAFinetuneSingleDevice
 			suffix = constants.TorchTuneQLoRAFinetuneSingleDeviceConfigSuffix
