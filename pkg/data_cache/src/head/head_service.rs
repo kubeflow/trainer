@@ -89,7 +89,9 @@ impl FlightService for HeadService {
         &self,
         _request: Request<Streaming<HandshakeRequest>>,
     ) -> Result<Response<Self::HandshakeStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "handshake is not supported by the data cache head",
+        ))
     }
     type ListFlightsStream =
         Pin<Box<dyn Stream<Item = Result<FlightInfo, Status>> + Send + 'static>>;
@@ -97,7 +99,9 @@ impl FlightService for HeadService {
         &self,
         _request: Request<Criteria>,
     ) -> Result<Response<Self::ListFlightsStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "list_flights is not supported by the data cache head",
+        ))
     }
     /// Provides flight information for distributed query execution.
     ///
@@ -227,13 +231,17 @@ impl FlightService for HeadService {
         &self,
         _request: Request<FlightDescriptor>,
     ) -> Result<Response<PollInfo>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "poll_flight_info is not supported by the data cache head",
+        ))
     }
     async fn get_schema(
         &self,
         _request: Request<FlightDescriptor>,
     ) -> Result<Response<SchemaResult>, Status> {
-        unimplemented!()
+        Err(Status::unimplemented(
+            "get_schema is not supported by the data cache head",
+        ))
     }
 
     type DoGetStream = Pin<Box<dyn Stream<Item = Result<FlightData, Status>> + Send + 'static>>;
@@ -242,7 +250,9 @@ impl FlightService for HeadService {
         &self,
         _request: Request<Ticket>,
     ) -> Result<Response<<Self as FlightService>::DoGetStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "do_get is not supported by the data cache head",
+        ))
     }
 
     type DoPutStream = Pin<Box<dyn Stream<Item = Result<PutResult, Status>> + Send + 'static>>;
@@ -251,7 +261,9 @@ impl FlightService for HeadService {
         &self,
         _request: Request<Streaming<FlightData>>,
     ) -> Result<Response<Self::DoPutStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "do_put is not supported by the data cache head",
+        ))
     }
 
     type DoExchangeStream =
@@ -261,7 +273,9 @@ impl FlightService for HeadService {
         &self,
         _request: Request<Streaming<FlightData>>,
     ) -> Result<Response<Self::DoExchangeStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "do_exchange is not supported by the data cache head",
+        ))
     }
 
     type DoActionStream =
@@ -271,7 +285,9 @@ impl FlightService for HeadService {
         &self,
         _request: Request<Action>,
     ) -> Result<Response<Self::DoActionStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "do_action is not supported by the data cache head",
+        ))
     }
 
     type ListActionsStream =
@@ -281,7 +297,9 @@ impl FlightService for HeadService {
         &self,
         _request: Request<Empty>,
     ) -> Result<Response<Self::ListActionsStream>, Status> {
-        todo!()
+        Err(Status::unimplemented(
+            "list_actions is not supported by the data cache head",
+        ))
     }
 }
 
@@ -467,5 +485,131 @@ fn get_partition_range(
         None
     } else {
         Some((start_index as u64, (end_index - 1) as u64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow_flight::flight_service_client::FlightServiceClient;
+    use iceberg::TableIdent;
+    use iceberg::io::FileIO;
+    use iceberg::spec::{
+        FormatVersion, NestedField, PrimitiveType, Schema as IcebergSchema, SortOrder,
+        TableMetadataBuilder, Type, UnboundPartitionSpec,
+    };
+    use iceberg::table::StaticTable;
+    use std::time::Duration;
+    use tonic::Code;
+    use tonic::transport::Channel;
+    use tonic::transport::server::TcpIncoming;
+
+    /// Builds a head service over an empty in-memory Iceberg table.
+    async fn test_head_service() -> HeadService {
+        let schema = IcebergSchema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            ])
+            .build()
+            .unwrap();
+        let metadata = TableMetadataBuilder::new(
+            schema,
+            UnboundPartitionSpec::builder().build(),
+            SortOrder::unsorted_order(),
+            "memory://data_cache_test".to_string(),
+            FormatVersion::V2,
+            HashMap::new(),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let table = StaticTable::from_metadata(
+            metadata,
+            TableIdent::from_strs(["test_schema", "test_table"]).unwrap(),
+            FileIO::new_with_memory(),
+        )
+        .await
+        .unwrap()
+        .into_table();
+
+        let provider = DataFileTableProvider::from_table(table, arrow_schema(), 1);
+        let config = Arc::new(CacheConfig {
+            dataset: crate::config::config::DatasetConfig {
+                metadata_loc: "memory://data_cache_test/metadata.json".to_string(),
+                schema_name: "test_schema".to_string(),
+                table_name: "test_table".to_string(),
+            },
+            connect_timeout: Duration::from_secs(1),
+        });
+        let distributor = Distributor::new(
+            Arc::new(SessionContext::new()),
+            1,
+            Arc::new(provider),
+            "memtable".to_string(),
+            Arc::new(HashMap::new()),
+            arrow_schema(),
+            config,
+        );
+        HeadService { distributor }
+    }
+
+    /// Serves the head service on a free local port and returns a connected client.
+    async fn start_head_server() -> FlightServiceClient<Channel> {
+        let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = incoming.local_addr().unwrap();
+        let service = test_head_service().await;
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(FlightServiceServer::new(service))
+                .serve_with_incoming(incoming),
+        );
+        let channel = Channel::from_shared(format!("http://{addr}"))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        FlightServiceClient::new(channel)
+    }
+
+    fn assert_unimplemented<T>(rpc: &str, result: Result<T, Status>) {
+        let status = result
+            .err()
+            .unwrap_or_else(|| panic!("{rpc} returned Ok, expected UNIMPLEMENTED"));
+        assert_eq!(
+            status.code(),
+            Code::Unimplemented,
+            "{rpc} returned {status:?}, expected UNIMPLEMENTED"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unsupported_rpcs_return_unimplemented() {
+        let mut client = start_head_server().await;
+
+        let result = client
+            .handshake(futures::stream::iter(vec![HandshakeRequest::default()]))
+            .await;
+        assert_unimplemented("handshake", result);
+        let result = client.list_flights(Criteria::default()).await;
+        assert_unimplemented("list_flights", result);
+        let result = client.poll_flight_info(FlightDescriptor::default()).await;
+        assert_unimplemented("poll_flight_info", result);
+        let result = client.get_schema(FlightDescriptor::default()).await;
+        assert_unimplemented("get_schema", result);
+        let result = client.do_get(Ticket::default()).await;
+        assert_unimplemented("do_get", result);
+        let result = client
+            .do_put(futures::stream::iter(vec![FlightData::default()]))
+            .await;
+        assert_unimplemented("do_put", result);
+        let result = client
+            .do_exchange(futures::stream::iter(vec![FlightData::default()]))
+            .await;
+        assert_unimplemented("do_exchange", result);
+        let result = client.do_action(Action::default()).await;
+        assert_unimplemented("do_action", result);
+        let result = client.list_actions(Empty::default()).await;
+        assert_unimplemented("list_actions", result);
     }
 }
