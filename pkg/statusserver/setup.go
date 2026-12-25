@@ -67,12 +67,21 @@ func SetupServer(mgr ctrl.Manager, cfg *configapi.StatusServer, tlsOpts *configa
 //
 // It must be called before mgr.Start(), because controller-runtime rejects check
 // registrations once the manager is running.
-func RegisterProbes(mgr ctrl.Manager, cfg *configapi.StatusServer) error {
+func RegisterProbes(mgr ctrl.Manager, cfg *configapi.StatusServer, certsReady <-chan struct{}) error {
 	if cfg == nil || cfg.Port == nil {
 		return fmt.Errorf("status server port is required to register probes")
 	}
 	checker := probeChecker(fmt.Sprintf(":%d", *cfg.Port))
-	if err := mgr.AddHealthzCheck("status-server-healthz", checker); err != nil {
+	// The status server starts only after the certificates are ready, so waiting
+	// for them must not fail the liveness probe and restart the controller.
+	if err := mgr.AddHealthzCheck("status-server-healthz", func(req *http.Request) error {
+		select {
+		case <-certsReady:
+			return checker(req)
+		default:
+			return nil
+		}
+	}); err != nil {
 		return fmt.Errorf("unable to set up status server health check: %w", err)
 	}
 	if err := mgr.AddReadyzCheck("status-server-readyz", checker); err != nil {
