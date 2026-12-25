@@ -59,7 +59,7 @@ func NewClusterTrainingRuntime(context.Context, client.Client, client.FieldIndex
 func (r *ClusterTrainingRuntime) NewObjects(ctx context.Context, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
 	var clTrainingRuntime trainer.ClusterTrainingRuntime
 	// Try to get runtime from snapshot first
-	if err := getRuntimeSnapshot(ctx, r.client, trainJob, &clTrainingRuntime); err != nil {
+	if err := getOrMigrateRuntimeSnapshot(ctx, r.client, trainJob, &clTrainingRuntime); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("getting runtime snapshot: %w", err)
 		}

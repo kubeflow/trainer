@@ -29,11 +29,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	"sigs.k8s.io/yaml"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 	testingutil "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
@@ -523,9 +525,12 @@ func TestCreateRuntimeSnapshot(t *testing.T) {
 				t.Fatalf("Failed to get created ConfigMap: %v", err)
 			}
 
-			// Verify owner reference
+			// Verify owner reference and TrainJob label
 			if len(cm.OwnerReferences) == 0 {
 				t.Fatal("ConfigMap should have owner reference")
+			}
+			if got := cm.Labels[constants.LabelTrainJobName]; got != tc.trainJob.Name {
+				t.Errorf("ConfigMap label %q = %q, want %q", constants.LabelTrainJobName, got, tc.trainJob.Name)
 			}
 
 			// Verify runtime data is stored correctly
@@ -656,5 +661,116 @@ func TestRuntimeSnapshotRoundTrip(t *testing.T) {
 				t.Errorf("Runtime mismatch after round-trip (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestPreUpgradeSnapshotMigration(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	resRequests := corev1.ResourceList{
+		corev1.ResourceCPU: resource.MustParse("1"),
+	}
+	trainJob := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "pre-upgrade-job").
+		UID("uid-training").
+		RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-rt").
+		Obj()
+
+	storedYAML := `apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainingRuntime
+metadata:
+  name: test-rt
+  namespace: default
+spec:
+  template:
+    spec:
+      replicatedJobs:
+      - name: node
+        template:
+          spec:
+            template:
+              spec:
+                containers:
+                - name: node
+                  image: stored:v1
+`
+	liveRuntime := testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-rt").
+		RuntimeSpec(
+			testingutil.MakeTrainingRuntimeSpecWrapper(trainer.TrainingRuntimeSpec{}).
+				Container(constants.Node, constants.Node, "live:v2", []string{"runtime"}, []string{"runtime"}, resRequests).
+				Obj(),
+		).Obj()
+
+	unlabeledSnapshot := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      trainJob.Name + runtimeSnapshotSuffix,
+			Namespace: trainJob.Namespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: trainer.GroupVersion.String(),
+					Kind:       trainer.TrainJobKind,
+					Name:       trainJob.Name,
+					UID:        trainJob.UID,
+					Controller: ptr.To(true),
+				},
+			},
+		},
+		Data: map[string]string{
+			runtimeDataKey: storedYAML,
+		},
+	}
+
+	rawClient := testingutil.NewClientBuilder().WithObjects(unlabeledSnapshot, liveRuntime).Build()
+	filteredClient := testingutil.NewClientBuilder().
+		WithObjects(unlabeledSnapshot, liveRuntime).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if err := rawClient.Get(ctx, key, obj, opts...); err != nil {
+					return err
+				}
+				if _, isCM := obj.(*corev1.ConfigMap); isCM {
+					if _, hasLabel := obj.GetLabels()[constants.LabelTrainJobName]; !hasLabel {
+						return apierrors.NewNotFound(corev1.Resource("configmaps"), key.Name)
+					}
+				}
+				return nil
+			},
+			Patch: func(ctx context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				return rawClient.Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+
+	c := cachemigration.WithAPIReader(filteredClient, rawClient)
+
+	// ValidateObjects path remains read-only while reading the pre-upgrade snapshot.
+	if err := getRuntimeSnapshot(ctx, c, trainJob, &trainer.TrainingRuntime{}); err != nil {
+		t.Fatalf("getRuntimeSnapshot() unexpected error: %v", err)
+	}
+	beforeCM := &corev1.ConfigMap{}
+	if err := rawClient.Get(ctx, client.ObjectKeyFromObject(unlabeledSnapshot), beforeCM); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := beforeCM.Labels[constants.LabelTrainJobName]; ok {
+		t.Fatalf("getRuntimeSnapshot() unexpectedly mutated labels during read-only check")
+	}
+
+	// NewObjects path migrates the label while preserving stored runtime v1 data.
+	outRT := &trainer.TrainingRuntime{}
+	if err := getOrMigrateRuntimeSnapshot(ctx, c, trainJob, outRT); err != nil {
+		t.Fatalf("getOrMigrateRuntimeSnapshot() unexpected error: %v", err)
+	}
+
+	afterCM := &corev1.ConfigMap{}
+	if err := rawClient.Get(ctx, client.ObjectKeyFromObject(unlabeledSnapshot), afterCM); err != nil {
+		t.Fatal(err)
+	}
+	if afterCM.Labels[constants.LabelTrainJobName] != trainJob.Name {
+		t.Errorf("migrated label = %q, want %q", afterCM.Labels[constants.LabelTrainJobName], trainJob.Name)
+	}
+	if afterCM.Data[runtimeDataKey] != storedYAML {
+		t.Errorf("stored snapshot YAML was overwritten:\ngot:\n%s\nwant:\n%s", afterCM.Data[runtimeDataKey], storedYAML)
+	}
+	if gotImage := outRT.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.Containers[0].Image; gotImage != "stored:v1" {
+		t.Errorf("got stored container image %q, want %q", gotImage, "stored:v1")
 	}
 }

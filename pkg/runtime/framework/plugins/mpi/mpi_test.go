@@ -26,9 +26,11 @@ import (
 	gocmp "github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
@@ -43,6 +45,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
@@ -1493,6 +1496,85 @@ trainJob-node-1-0.trainJob slots=1
 				t.Errorf("Unexpected objects from Build (-want, +got): %s", diff)
 			}
 		})
+	}
+}
+
+func TestBuildPreUpgradeSSHAuthSecret(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "pre-upgrade-mpi").
+		UID("uid-mpi").
+		Obj()
+
+	existingSecret := utiltesting.MakeSecretWrapper(sshAuthSecretName(trainJob.Name), trainJob.Namespace).
+		WithImmutable(true).
+		WithType(corev1.SecretTypeSSHAuth).
+		WithData(map[string][]byte{
+			constants.MPISSHPublicKey: []byte("PRE-UPGRADE-PUB"),
+			corev1.SSHAuthPrivateKey:  []byte("PRE-UPGRADE-PRIV"),
+		}).
+		ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), trainJob.Name, string(trainJob.UID)).
+		Obj()
+
+	rawClient := utiltesting.NewClientBuilder().WithObjects(existingSecret).Build()
+	filteredClient := utiltesting.NewClientBuilder().
+		WithObjects(existingSecret).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if err := rawClient.Get(ctx, key, obj, opts...); err != nil {
+					return err
+				}
+				if _, isSec := obj.(*corev1.Secret); isSec {
+					if _, hasLabel := obj.GetLabels()[constants.LabelTrainJobName]; !hasLabel {
+						return apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, key.Name)
+					}
+				}
+				return nil
+			},
+			Patch: func(ctx context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				return rawClient.Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+
+	p, err := New(ctx, cachemigration.WithAPIReader(filteredClient, rawClient), nil, nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize MPI plugin: %v", err)
+	}
+
+	info := &runtime.Info{
+		RuntimePolicy: runtime.RuntimePolicy{
+			MLPolicySource: utiltesting.MakeMLPolicySourceWrapper().
+				MPIPolicy(nil, trainer.MPIImplementationOpenMPI, ptr.To("/root/.ssh"), ptr.To(false)).
+				Obj(),
+		},
+	}
+
+	objs, err := p.(framework.ComponentBuilderPlugin).Build(ctx, info, trainJob)
+	if err != nil {
+		t.Fatalf("Build() unexpected error: %v", err)
+	}
+	typedObjs, err := utiltesting.ToObject(rawClient.Scheme(), objs...)
+	if err != nil {
+		t.Fatalf("ToObject() unexpected error: %v", err)
+	}
+	// Existing SSHAuthSecret must NOT be rebuilt (only the hostfile ConfigMap should be returned).
+	for _, obj := range typedObjs {
+		if _, isSecret := obj.(*corev1.Secret); isSecret {
+			t.Fatalf("Build() unexpectedly returned replacement Secret %q for pre-upgrade SSH Secret", obj)
+		}
+	}
+
+	got := &corev1.Secret{}
+	if err := rawClient.Get(ctx, client.ObjectKeyFromObject(existingSecret), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Labels[constants.LabelTrainJobName] != trainJob.Name {
+		t.Errorf("migrated label = %q, want %q", got.Labels[constants.LabelTrainJobName], trainJob.Name)
+	}
+	if string(got.Data[corev1.SSHAuthPrivateKey]) != "PRE-UPGRADE-PRIV" {
+		t.Errorf("SSH private key was modified: got %q", string(got.Data[corev1.SSHAuthPrivateKey]))
 	}
 }
 

@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
+	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
@@ -516,5 +517,57 @@ func TestReconcileObjects(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReconcileObjectsStampsTrainJobLabel(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+	cm := corev1ac.ConfigMap("test-cm", metav1.NamespaceDefault).
+		WithLabels(map[string]string{"plugin-label": "keep"})
+	sec := corev1ac.Secret("test-secret", metav1.NamespaceDefault)
+	js := jobsetv1alpha2ac.JobSet("test-job", metav1.NamespaceDefault)
+
+	var applied []apiruntime.ApplyConfiguration
+	cli := utiltesting.NewClientBuilder().
+		WithInterceptorFuncs(interceptor.Funcs{
+			Apply: func(_ context.Context, _ client.WithWatch, obj apiruntime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				applied = append(applied, obj)
+				return nil
+			},
+		}).
+		Build()
+
+	r := &TrainJobReconciler{client: cli}
+	fr := &fakeRuntime{
+		objsToApply: []apiruntime.ApplyConfiguration{cm, sec, js},
+	}
+
+	if err := r.reconcileObjects(ctx, fr, trainJob); err != nil {
+		t.Fatalf("reconcileObjects() unexpected error: %v", err)
+	}
+	if len(applied) != 3 {
+		t.Fatalf("expected 3 applied objects, got %d", len(applied))
+	}
+
+	gotCM := applied[0].(*corev1ac.ConfigMapApplyConfiguration)
+	if gotCM.Labels[constants.LabelTrainJobName] != trainJob.Name {
+		t.Errorf("ConfigMap label %q = %q, want %q", constants.LabelTrainJobName, gotCM.Labels[constants.LabelTrainJobName], trainJob.Name)
+	}
+	if gotCM.Labels["plugin-label"] != "keep" {
+		t.Errorf("ConfigMap existing label \"plugin-label\" = %q, want \"keep\"", gotCM.Labels["plugin-label"])
+	}
+
+	gotSec := applied[1].(*corev1ac.SecretApplyConfiguration)
+	if gotSec.Labels[constants.LabelTrainJobName] != trainJob.Name {
+		t.Errorf("Secret label %q = %q, want %q", constants.LabelTrainJobName, gotSec.Labels[constants.LabelTrainJobName], trainJob.Name)
+	}
+
+	gotJS := applied[2].(*jobsetv1alpha2ac.JobSetApplyConfiguration)
+	if _, ok := gotJS.Labels[constants.LabelTrainJobName]; ok {
+		t.Errorf("JobSet unexpectedly stamped with %q", constants.LabelTrainJobName)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -154,6 +155,12 @@ func (r *TrainJobReconciler) reconcileObjects(ctx context.Context, runtime jobru
 			applyErr = err
 		}
 		for _, object := range objects {
+			switch obj := object.(type) {
+			case *corev1ac.ConfigMapApplyConfiguration:
+				obj.WithLabels(map[string]string{constants.LabelTrainJobName: trainJob.Name})
+			case *corev1ac.SecretApplyConfiguration:
+				obj.WithLabels(map[string]string{constants.LabelTrainJobName: trainJob.Name})
+			}
 			if err := r.client.Apply(ctx, object, client.FieldOwner("trainer"), client.ForceOwnership); err != nil {
 				applyErr = err
 				break

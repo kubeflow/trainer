@@ -22,14 +22,21 @@ import (
 	"os"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/constants"
+	"github.com/kubeflow/trainer/v2/pkg/util/cert"
 	"github.com/kubeflow/trainer/v2/pkg/util/tlsconfig"
 )
 
@@ -112,10 +119,46 @@ func addTo(o *ctrl.Options, cfg *configapi.Configuration) {
 	}
 }
 
+// CacheOptions returns controller-runtime manager cache options that restrict
+// ConfigMap and Secret informers to Trainer-managed resources, preventing unbounded
+// cache growth in clusters with many unrelated ConfigMaps or Secrets.
+func CacheOptions() (cache.Options, error) {
+	trainJobOwned, err := labels.NewRequirement(constants.LabelTrainJobName, selection.Exists, nil)
+	if err != nil {
+		return cache.Options{}, fmt.Errorf("building TrainJob label requirement: %w", err)
+	}
+	trainJobSelector := labels.NewSelector().Add(*trainJobOwned)
+
+	return cache.Options{
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.ConfigMap{}: {
+				Label: trainJobSelector,
+			},
+			&corev1.Secret{}: {
+				Namespaces: map[string]cache.Config{
+					cache.AllNamespaces: {
+						LabelSelector: trainJobSelector,
+					},
+					// TrainJobStatus reads the webhook CA Secret from the operator namespace.
+					cert.GetOperatorNamespace(): {
+						LabelSelector: labels.Everything(),
+					},
+				},
+			},
+		},
+	}, nil
+}
+
 // Load loads configuration from file and returns controller Options and Configuration.
 func Load(scheme *runtime.Scheme, configFile string) (ctrl.Options, configapi.Configuration, error) {
+	cacheOpts, err := CacheOptions()
+	if err != nil {
+		return ctrl.Options{}, configapi.Configuration{}, fmt.Errorf("building cache options: %w", err)
+	}
+
 	options := ctrl.Options{
 		Scheme: scheme,
+		Cache:  cacheOpts,
 	}
 
 	cfg := configapi.Configuration{}

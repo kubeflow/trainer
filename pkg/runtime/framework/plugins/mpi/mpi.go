@@ -47,6 +47,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
+	"github.com/kubeflow/trainer/v2/pkg/util/cachemigration"
 )
 
 // TODO : Support MPICH and IntelMPI implementations.
@@ -300,7 +301,7 @@ func (m *MPI) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.T
 	var objects []apiruntime.ApplyConfiguration
 
 	// SSHAuthSecret is immutable.
-	if err := m.client.Get(ctx, client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}, &corev1.Secret{}); err != nil {
+	if err := cachemigration.GetOrMigrateTrainJobSecret(ctx, m.client, client.ObjectKey{Name: sshAuthSecretName(trainJob.Name), Namespace: trainJob.Namespace}, trainJob); err != nil {
 		if client.IgnoreNotFound(err) != nil {
 			return nil, err
 		}
