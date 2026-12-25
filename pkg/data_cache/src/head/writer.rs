@@ -256,7 +256,10 @@ pub async fn send_record_batch(
                     ))
                 })?;
                 let mut client = ExecutorClient::try_new(addr, config.connect_timeout).await?;
-                client.send_batch(rb.schema(), vec![Ok(rb)]).await?;
+                client
+                    .send_batch(rb.schema(), vec![Ok(rb)])
+                    .await
+                    .map_err(|e| e.context(format!("Failed to assign data files to {addr}")))?;
             }
             Err(error) => {
                 let err = error.to_string();
@@ -461,6 +464,10 @@ mod tests {
             Ok(_) => panic!("a failed do_put must surface instead of being discarded"),
             Err(e) => e.to_string(),
         };
+        assert!(
+            message.contains(&format!("http://{addr}")),
+            "the failure should identify the worker address, got: {message}"
+        );
         assert!(
             message.contains("Error sending batch") || message.contains("Error calling do_put"),
             "the failure has to come from the do_put exchange, got: {message}"
