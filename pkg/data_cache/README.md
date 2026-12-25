@@ -23,19 +23,44 @@ cargo build --release
 ## Docker Build Instructions
 
 ### Build the Docker image
+Run the build from the root of the repository, since the Dockerfile copies `pkg/data_cache/`
+from the build context:
 ```bash
 docker build -f cmd/data_cache/Dockerfile -t kubeflow_data_cache .
 ```
 
+Both binaries take the host and port to listen on as arguments.
+The host must be an IP address such as `0.0.0.0`; a hostname
+like `localhost` is rejected. Both read the table to cache from the
+`METADATA_LOC`, `SCHEMA_NAME` and `TABLE_NAME` environment variables,
+and need AWS credentials and a region
+(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN`, `AWS_REGION`) to read it from S3.
+The head also needs `RUNTIME_ENV` or the LWS variables described in
+[Environment Configuration](#environment-configuration)
+to find its workers.
+
 ### Run the head service
 ```bash
-docker run -p 50051:50051 kubeflow_data_cache head
+docker run -p 50051:50051 \
+  -e RUNTIME_ENV=LOCAL -e METADATA_LOC -e SCHEMA_NAME -e TABLE_NAME \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
+  kubeflow_data_cache head 0.0.0.0 50051
 ```
 
 ### Run the worker service
 ```bash
-docker run -p 50052:50052 kubeflow_data_cache worker
+docker run -p 50052:50052 \
+  -e METADATA_LOC -e SCHEMA_NAME -e TABLE_NAME \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
+  kubeflow_data_cache worker 0.0.0.0 50052
 ```
+
+These commands start each service on its own, which is enough to check that
+it starts. They do not form a working cluster: with `RUNTIME_ENV` set, the head
+looks for two workers on `localhost:50052` and `localhost:50053`, which it
+cannot reach from its own container. For a working local cluster, use
+[`hack/data_cache/run_with_remote_table.sh`](#option-1-remote-table-testing).
 
 ## Running the System
 
