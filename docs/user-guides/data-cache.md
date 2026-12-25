@@ -154,10 +154,13 @@ adjust settings for your storage configuration:
 DataCacheInitializer(
     storage_uri="cache://schema_name/table_name",      # Cache storage URI
     metadata_loc="s3a://bucket/path/to/metadata.json", # S3 path to Iceberg metadata
-    iam_role="arn:aws:iam::123456:role/test-role",     # IAM role to access Iceberg table
+    iam_role="arn:aws:iam::123456:role/test-role",     # Optional IAM role (EKS IRSA) to access Iceberg table
     num_data_nodes=4,                                  # Number of data cache nodes.
 )
 ```
+
+`iam_role` is optional. When it is set, the cache ServiceAccount gets the EKS IRSA annotations for
+that role; without it, the cache uses the default AWS credential chain, such as the node's role.
 
 You can find all available configurations for `DataCacheInitializer` in
 [the Kubeflow SDK](https://github.com/kubeflow/sdk/blob/8ebd5ed1c30c3385687fe8d0043d9828c07b0cc2/kubeflow/trainer/types/types.py#L340).
