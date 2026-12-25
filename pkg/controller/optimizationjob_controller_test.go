@@ -2577,9 +2577,101 @@ func TestConstructAlgorithmDeployment(t *testing.T) {
 		t.Errorf("unexpected TCP readiness probe: %v", c.ReadinessProbe.TCPSocket)
 	}
 
+	// The Pod must satisfy the restricted Pod Security Standard.
+	wantPodSC := &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		RunAsUser:      ptr.To(constants.SearchAlgorithmRunAsUser),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	if diff := cmp.Diff(wantPodSC, deploy.Spec.Template.Spec.SecurityContext); diff != "" {
+		t.Errorf("pod securityContext mismatch (-want +got):\n%s", diff)
+	}
+	wantContainerSC := &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.To(false),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+	if diff := cmp.Diff(wantContainerSC, c.SecurityContext); diff != "" {
+		t.Errorf("container securityContext mismatch (-want +got):\n%s", diff)
+	}
+
 	controllerRef := metav1.GetControllerOf(deploy)
 	if controllerRef == nil || controllerRef.Name != "test-optjob" {
 		t.Errorf("expected controller reference to test-optjob, got %v", controllerRef)
+	}
+}
+
+func TestCreateAlgorithmServiceIfNecessaryReplicaFailure(t *testing.T) {
+	const failureMessage = `pods "x" is forbidden: violates PodSecurity "restricted:latest"`
+	replicaFailure := []appsv1.DeploymentCondition{{
+		Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Message: failureMessage,
+	}}
+	failedCondition := metav1.Condition{
+		Type: constants.OptimizationJobAlgorithmServiceFailed, Status: metav1.ConditionTrue,
+		Reason: "ReplicaFailure", Message: failureMessage,
+	}
+
+	cases := map[string]struct {
+		conditions        []appsv1.DeploymentCondition
+		initialConditions []metav1.Condition
+		reconciles        int
+		wantEvents        []string
+		wantConditions    []metav1.Condition
+	}{
+		"replica failure sets the condition and records one event": {
+			conditions:     replicaFailure,
+			reconciles:     2,
+			wantEvents:     []string{"Warning AlgorithmServiceReplicaFailure " + failureMessage},
+			wantConditions: []metav1.Condition{failedCondition},
+		},
+		"no replica failure reports nothing": {
+			conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue}},
+			reconciles: 1,
+		},
+		"recovery removes the condition": {
+			conditions:        []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue}},
+			initialConditions: []metav1.Condition{failedCondition},
+			reconciles:        1,
+		},
+	}
+	for caseName, tc := range cases {
+		t.Run(caseName, func(t *testing.T) {
+			optJob := &trainer.OptimizationJob{
+				TypeMeta:   metav1.TypeMeta{APIVersion: trainer.GroupVersion.String(), Kind: trainer.OptimizationJobKind},
+				ObjectMeta: metav1.ObjectMeta{Name: "test-optjob", Namespace: metav1.NamespaceDefault, UID: "test-uid-123"},
+				Status:     &trainer.OptimizationJobStatus{Conditions: tc.initialConditions},
+			}
+			deploy := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: optimizationjob.GetAlgorithmServiceName(optJob), Namespace: metav1.NamespaceDefault},
+				Status:     appsv1.DeploymentStatus{Conditions: tc.conditions},
+			}
+			c := utiltesting.NewClientBuilder().
+				WithObjects(optJob, deploy).
+				WithStatusSubresource(&appsv1.Deployment{}).
+				Build()
+			recorder := events.NewFakeRecorder(10)
+			r := NewOptimizationJobReconciler(c, c.Scheme(), recorder, nil, c)
+
+			for range tc.reconciles {
+				ready, err := r.createAlgorithmServiceIfNecessary(t.Context(), optJob)
+				if err != nil || ready {
+					t.Fatalf("createAlgorithmServiceIfNecessary() = %v, %v, want false, nil", ready, err)
+				}
+			}
+
+			var gotEvents []string
+			for len(recorder.Events) > 0 {
+				gotEvents = append(gotEvents, <-recorder.Events)
+			}
+			if diff := cmp.Diff(tc.wantEvents, gotEvents); diff != "" {
+				t.Errorf("events mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantConditions, optJob.Status.Conditions,
+				cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime"),
+				cmpopts.EquateEmpty(),
+			); diff != "" {
+				t.Errorf("conditions mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
