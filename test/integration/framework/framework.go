@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlpkg "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -100,6 +101,7 @@ func (f *Framework) RunManager(cfg *rest.Config, startControllers bool) (context
 	f.cancel = cancel
 	mgr, err := ctrl.NewManager(cfg, manager.Options{
 		Scheme: scheme.Scheme,
+		Cache:  cache.Options{ByObject: controller.CacheByObject()},
 		Metrics: metricsserver.Options{
 			BindAddress: "0", // disable metrics to avoid conflicts between packages.
 		},
