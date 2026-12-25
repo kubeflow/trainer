@@ -174,6 +174,10 @@ This dataset:
 - Streams RecordBatches and converts them to PyTorch tensors
 - Supports custom preprocessing for your specific use case
 
+The cache divides rows across reader ranks without gaps or overlaps. Partition sizes
+differ by at most one row, with extra rows assigned to the first ranks. When a non-empty
+dataset has fewer rows than reader ranks, ranks without rows receive no Flight endpoints.
+
 You can extend `DataCacheDataset` and override `from_arrow_rb_to_tensor()` to customize data
 preprocessing for your model.
 
