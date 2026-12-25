@@ -67,8 +67,10 @@ class CacheDatasetInitializer:
     storage_uri: str
     train_job_name: str
     cache_image: str
-    iam_role: str
     metadata_loc: str
+    # IAM role for the cache ServiceAccount (EKS IRSA). Optional: without it the cache
+    # uses the default AWS credential chain.
+    iam_role: Optional[str] = None
     cluster_size: str = "3"
     head_cpu: str = "1"
     head_mem: str = "1Gi"

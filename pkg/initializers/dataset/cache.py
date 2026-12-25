@@ -140,10 +140,14 @@ class CacheInitializer(utils.DatasetProvider):
                 metadata=client.V1ObjectMeta(
                     name=f"{train_job_name}-cache",
                     namespace=namespace,
-                    annotations={
-                        "eks.amazonaws.com/sts-regional-endpoints": "true",
-                        "eks.amazonaws.com/role-arn": iam_role,
-                    },
+                    annotations=(
+                        {
+                            "eks.amazonaws.com/sts-regional-endpoints": "true",
+                            "eks.amazonaws.com/role-arn": iam_role,
+                        }
+                        if iam_role
+                        else None
+                    ),
                     owner_references=[owner_ref_dict],
                 )
             )

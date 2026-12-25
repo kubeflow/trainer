@@ -271,6 +271,85 @@ def test_download_dataset(test_name, test_case):
     print("Test execution completed")
 
 
+def test_load_config_without_iam_role(monkeypatch):
+    """IAM_ROLE is optional: the runtime and the SDK do not always set it."""
+    for name, value in {
+        "STORAGE_URI": "cache://test_schema/test_table",
+        "TRAIN_JOB_NAME": "test-job",
+        "CACHE_IMAGE": "test-image:latest",
+        "METADATA_LOC": "s3://test-bucket/metadata",
+        "CLUSTER_SIZE": "3",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("IAM_ROLE", raising=False)
+
+    cache_initializer_instance = CacheInitializer()
+    cache_initializer_instance.load_config()
+
+    assert cache_initializer_instance.config.iam_role is None
+    assert cache_initializer_instance.config.metadata_loc == "s3://test-bucket/metadata"
+
+
+@pytest.mark.parametrize(
+    "test_name, iam_role, expected_annotations",
+    [
+        (
+            "IAM role sets the IRSA annotations",
+            "arn:aws:iam::123456789012:role/test-role",
+            {
+                "eks.amazonaws.com/sts-regional-endpoints": "true",
+                "eks.amazonaws.com/role-arn": "arn:aws:iam::123456789012:role/test-role",
+            },
+        ),
+        ("No IAM role leaves the ServiceAccount unannotated", None, None),
+    ],
+)
+def test_download_dataset_service_account_annotations(
+    test_name, iam_role, expected_annotations
+):
+    """Test the cache ServiceAccount annotations with and without an IAM role"""
+    print(f"Running test: {test_name}")
+
+    test_config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "test-job",
+        "cache_image": "test-image:latest",
+        "metadata_loc": "s3://test-bucket/metadata",
+        "iam_role": iam_role,
+    }
+    cache_initializer_instance = CacheInitializer()
+    with patch.object(utils, "get_config_from_env", return_value=test_config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client"
+    ) as mock_client:
+        mock_custom_api = MagicMock()
+        mock_client.CustomObjectsApi.return_value = mock_custom_api
+        mock_custom_api.get_namespaced_custom_object.side_effect = [
+            {
+                "apiVersion": "trainer.kubeflow.org/v1alpha1",
+                "kind": "TrainJob",
+                "metadata": {"name": "test-job", "uid": "test-uid"},
+            },
+            {"status": {"conditions": [{"type": "Available", "status": "True"}]}},
+        ]
+
+        cache_initializer_instance.download_dataset()
+
+        service_account_metadata = [
+            c.kwargs
+            for c in mock_client.V1ObjectMeta.call_args_list
+            if c.kwargs.get("name") == "test-job-cache"
+        ]
+        assert len(service_account_metadata) == 1
+        assert service_account_metadata[0]["annotations"] == expected_annotations
+
+    print("Test execution completed")
+
+
 def test_download_dataset_service_already_exists():
     """Service creation should be idempotent — a 409 AlreadyExists response
     must be treated as a no-op, not as a creation failure that triggers
