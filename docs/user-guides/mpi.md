@@ -65,9 +65,9 @@ You should see the MPI policy of the runtime as follows:
 
 - With `runLauncherAsNode: true`, as in the built-in runtimes, the launcher is one of the training
   nodes: it is listed in the hostfile and runs MPI processes like the other nodes. The TrainJob
-  creates one launcher Pod and `max(numNodes - 1, 1)` node Pods, so `numNodes: 2` runs on two Pods
-  and no Pod is left idle. Since the `node` replicatedJob keeps at least one Pod and both Pods are
-  listed in the hostfile, `numNodes: 1` behaves like `numNodes: 2`.
+  creates one launcher Pod and `max(numNodes - 1, 0)` node Pods, so `numNodes: 2` runs on two Pods
+  and no Pod is left idle. For `numNodes: 1`, the node Job gets zero Pods and only the launcher Pod
+  runs.
 - With `runLauncherAsNode: false`, the launcher only runs `mpirun` and is not listed in the
   hostfile. The TrainJob creates one launcher Pod and `numNodes` node Pods.
 
