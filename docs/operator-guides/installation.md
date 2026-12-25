@@ -111,9 +111,21 @@ Ensure that the JobSet and Trainer controller manager pods are running:
 
 ```bash
 $ kubectl get pods -n kubeflow-system
+```
 
+The JobSet pod name depends on the installation method. With Helm:
+
+```bash
+NAME                                                   READY   STATUS    RESTARTS   AGE
+jobset-controller-6585cd9c45-gntxz                     1/1     Running   0          65s
+kubeflow-trainer-controller-manager-7455ffbf9b-n5t8c   1/1     Running   0          65s
+```
+
+With Kustomize:
+
+```bash
 NAME                                                  READY   STATUS    RESTARTS   AGE
-jobset-controller-manager-54968bd57b-88dk4            2/2     Running   0          65s
+jobset-controller-manager-54968bd57b-88dk4            1/1     Running   0          65s
 kubeflow-trainer-controller-manager-cc6468559-dblnw   1/1     Running   0          65s
 ```
 
