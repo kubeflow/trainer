@@ -9,8 +9,8 @@ is already deployed using manifests or package distributions, as it includes Kub
 
 These are the minimal requirements to install Kubeflow Trainer control plane:
 
-- Kubernetes >= 1.31
-- `kubectl` >= 1.31
+- Kubernetes >= 1.32
+- `kubectl` >= 1.32
 
 :::{tip}
 If you don't have Kubernetes cluster, you can quickly create one locally using [Kind](https://kind.sigs.k8s.io/docs/user/quick-start#installing-with-a-package-manager):
