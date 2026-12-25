@@ -256,8 +256,9 @@ The number of training nodes depends on the runtime's `mlPolicy.mpi.runLauncherA
 - When `runLauncherAsNode` is disabled, the launcher is separate and `trainer.numNodes` equals the
   old `Worker.replicas` value.
 - When `runLauncherAsNode` is enabled, the launcher also participates as a training node, and the
-  node replica count becomes `max(numNodes - 1, 1)`. Therefore, the old example's two workers and
-  one launcher require `trainer.numNodes: 3` with such a runtime.
+  node replica count becomes `max(numNodes - 1, 0)` (for `trainer.numNodes: 1`, only the launcher
+  Pod runs). Therefore, the old example's two workers and one launcher require
+  `trainer.numNodes: 3` with such a runtime.
 
 Always check the runtime before mapping the old launcher and worker counts.
 
