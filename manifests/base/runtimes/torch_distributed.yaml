@@ -33,6 +33,34 @@ spec:
             spec:
               template:
                 spec:
+                  securityContext:
+                    runAsNonRoot: true
+                    runAsUser: 1000
+                    seccompProfile:
+                      type: RuntimeDefault
                   containers:
                     - name: node
                       image: pytorch/pytorch:2.15.0-cuda13.4-cudnn9-runtime
+                      securityContext:
+                        allowPrivilegeEscalation: false
+                        capabilities:
+                          drop:
+                            - ALL
+                        runAsNonRoot: true
+                        runAsUser: 1000
+                        seccompProfile:
+                          type: RuntimeDefault
+                      volumeMounts:
+                        - name: workspace
+                          mountPath: /workspace
+                      # The image has no user for UID 1000, so HOME defaults to the unwritable "/".
+                      # Point it at the writable workspace so `pip install --user` and caches work.
+                      env:
+                        - name: HOME
+                          value: /workspace
+                  # The default image runs as root and owns /workspace, so the non-root
+                  # trainer cannot write there. The emptyDir keeps the working directory
+                  # writable without changing the image's configured WORKDIR.
+                  volumes:
+                    - name: workspace
+                      emptyDir: {}
