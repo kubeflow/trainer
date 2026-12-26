@@ -31,8 +31,9 @@ export PATH=$PATH:${viewbin}
 # Copy mount software to /opt/software
 cp -R ${viewbase}/software/* /opt/software/
 
-# Flux should use the Python with its install
-foundroot=$(find $viewroot -maxdepth 2 -type d -path $viewroot/lib/python3*) > /dev/null 2>&1
+# Flux should use the Python with its install. The pattern is quoted because a restarted
+# container also has the lib/python3 link created below, which would expand to two paths.
+foundroot=$(find $viewroot -maxdepth 2 -type d -path "$viewroot/lib/python3*") > /dev/null 2>&1
 pythonversion=$(basename ${foundroot})
 pythonversion=${viewroot}/bin/${pythonversion}
 echo "Python version: $pythonversion"
@@ -40,10 +41,10 @@ echo "Python root: $foundroot"
 
 # If we found the right python, ensure it's linked (old link does not work)
 if [[ -f "${pythonversion}" ]]; then
-   rm -rf $viewroot/bin/python3
-   rm -rf $viewroot/bin/python
-   ln -s ${pythonversion} $viewroot/lib/python  || true
-   ln -s ${pythonversion} $viewroot/lib/python3 || true
+   for dir in bin lib; do
+      ln -sf ${pythonversion} $viewroot/$dir/python
+      ln -sf ${pythonversion} $viewroot/$dir/python3
+   done
 fi
 
 # Ensure we have flux's python on the path

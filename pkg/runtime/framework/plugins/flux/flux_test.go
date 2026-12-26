@@ -830,3 +830,56 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 		})
 	}
 }
+
+// TestEntrypointPythonLinks runs the python section of the generated entrypoint. The view's
+// bin directory is on the PATH, so python3 has to resolve there. The section runs twice,
+// because a restarted container sees the links that the first run created.
+func TestEntrypointPythonLinks(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
+	}
+
+	_, ctx := ktesting.NewTestContext(t)
+	p, err := New(ctx, utiltesting.NewClientBuilder().Build(), nil, nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize Flux plugin: %v", err)
+	}
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+	info := &runtime.Info{
+		RuntimePolicy: runtime.RuntimePolicy{
+			MLPolicySource: &trainer.MLPolicySource{
+				Flux: &trainer.FluxMLPolicySource{NumProcPerNode: ptr.To(int32(1))},
+			},
+		},
+	}
+	script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
+	start := strings.Index(script, "# Flux should use the Python with its install")
+	end := strings.Index(script, "# Ensure we have flux's python on the path")
+
+	viewroot := t.TempDir()
+	root := filepath.Join(viewroot, "lib", "python3.11")
+	for _, dir := range []string{root, filepath.Join(viewroot, "bin")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("Failed to create %s: %v", dir, err)
+		}
+	}
+	interpreter := filepath.Join(viewroot, "bin", "python3.11")
+	if err := os.WriteFile(interpreter, nil, 0o755); err != nil {
+		t.Fatalf("Failed to write the interpreter: %v", err)
+	}
+
+	for _, run := range []string{"first run", "restarted container"} {
+		out, err := exec.Command(bashPath, "-c", "viewroot="+viewroot+"\n"+script[start:end]+"\necho \"found=${foundroot}\"").CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v. Output:\n%s", run, err, out)
+		}
+		if !strings.Contains(string(out), "found="+root+"\n") {
+			t.Errorf("%s: expected the python root %s. Output:\n%s", run, root, out)
+		}
+		link := filepath.Join(viewroot, "bin", "python3")
+		if got, err := os.Readlink(link); err != nil || got != interpreter {
+			t.Errorf("%s: expected %s to link to %s, got %q, %v", run, link, interpreter, got, err)
+		}
+	}
+}
