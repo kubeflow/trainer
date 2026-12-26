@@ -42,6 +42,7 @@ const (
 	rJobReplicasErrorMsg       = "must be greater than or equal to 1"
 	rJobContainerNamesErrorMsg = "must contain the required container for the ancestor: %s"
 	rJobContainerClaimErrorMsg = "references resourceClaim %q which is not defined in the Pod's resourceClaims"
+	rJobTrainerDupErrorMsg     = "must be set on only one replicatedJob, it is already set on the replicatedJob %q"
 
 	schedulingFeatureGateErrorMsg      = "TrainJobWorkloadAwareScheduling feature gate is disabled"
 	schedulingTargetNotFoundErrorMsg   = "must reference a replicatedJob in spec.template.spec.replicatedJobs"
@@ -85,6 +86,7 @@ func (w *TrainingRuntimeValidator) ValidateCreate(ctx context.Context, obj *trai
 		))
 	}
 	allErrs := validateReplicatedJobs(obj.Spec.Template.Spec.ReplicatedJobs)
+	allErrs = append(allErrs, validateTrainerAncestor(&obj.Spec, nil)...)
 	allErrs = append(allErrs, validateScheduling(ctx, &obj.Spec, nil)...)
 	return warnings, allErrs.ToAggregate()
 }
@@ -149,6 +151,35 @@ func validateReplicatedJobs(rJobs []jobsetv1alpha2.ReplicatedJob) field.ErrorLis
 				))
 			}
 		}
+	}
+	return allErrs
+}
+
+// validateTrainerAncestor validates that only one replicatedJob has the trainer ancestor label,
+// since the runtime plugins configure only the first trainer replicatedJob, for example with the
+// TrainJob image and the distributed training envs.
+// On update, the validation is skipped when the old runtime already failed it, so a runtime created
+// before this validation existed can still be updated, for example to remove its finalizers.
+func validateTrainerAncestor(newSpec, oldSpec *trainer.TrainingRuntimeSpec) field.ErrorList {
+	if oldSpec != nil && len(validateTrainerAncestor(oldSpec, nil)) > 0 {
+		return nil
+	}
+	rJobsPath := field.NewPath("spec", "template", "spec", "replicatedJobs")
+	var allErrs field.ErrorList
+	trainerRJobIdx := -1
+	for idx, rJob := range newSpec.Template.Spec.ReplicatedJobs {
+		if rJob.Template.Labels[constants.LabelTrainJobAncestor] != constants.AncestorTrainer {
+			continue
+		}
+		if trainerRJobIdx == -1 {
+			trainerRJobIdx = idx
+			continue
+		}
+		allErrs = append(allErrs, field.Invalid(
+			rJobsPath.Index(idx).Child("template", "metadata", "labels").Key(constants.LabelTrainJobAncestor),
+			constants.AncestorTrainer,
+			fmt.Sprintf(rJobTrainerDupErrorMsg, newSpec.Template.Spec.ReplicatedJobs[trainerRJobIdx].Name),
+		))
 	}
 	return allErrs
 }
@@ -259,6 +290,7 @@ func (w *TrainingRuntimeValidator) ValidateUpdate(ctx context.Context, oldObj, n
 		))
 	}
 	allErrs := validateReplicatedJobs(newObj.Spec.Template.Spec.ReplicatedJobs)
+	allErrs = append(allErrs, validateTrainerAncestor(&newObj.Spec, &oldObj.Spec)...)
 	allErrs = append(allErrs, validateScheduling(ctx, &newObj.Spec, &oldObj.Spec)...)
 	return warnings, allErrs.ToAggregate()
 }

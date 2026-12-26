@@ -64,6 +64,13 @@ TrainJob into the corresponding `ReplicatedJob`:
   trainer.kubeflow.org/trainjob-ancestor-step: model-initializer
   ```
 
+:::{note}
+Only one `ReplicatedJob` can have the `trainer` ancestor label, since the runtime plugins
+configure only the first one, for example with the TrainJob image and the distributed training
+environment variables. The runtime webhook rejects a runtime with more than one, and the TrainJob
+webhook rejects `runtimePatches` that add the label to a second one.
+:::
+
 The complete example might look as follows:
 
 ```yaml
