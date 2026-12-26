@@ -29,6 +29,7 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	resourcehelpers "k8s.io/component-helpers/resource"
 	"k8s.io/utils/ptr"
+	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -350,6 +351,54 @@ func ReplicatedJobReplicas(info *Info, rJobName string) int32 {
 	return constants.DefaultJobReplicas
 }
 
+// replicatedJobTemplateJobSpec returns the parallelism and completions set in the Job template
+// of the replicatedJob with the given name from the Info object. A value that is not set is nil.
+func replicatedJobTemplateJobSpec(info *Info, rJobName string) (parallelism, completions *int32) {
+	if jobSetSpec, ok := TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info); ok {
+		for _, rJob := range jobSetSpec.ReplicatedJobs {
+			if ptr.Deref(rJob.Name, "") == rJobName && rJob.Template != nil && rJob.Template.Spec != nil {
+				return rJob.Template.Spec.Parallelism, rJob.Template.Spec.Completions
+			}
+		}
+	}
+	return nil, nil
+}
+
+// IsTrainerPodSet returns true if the PodSet runs the trainer. Runtimes mark it with the trainer
+// ancestor label, except for MPI runtimes where the label is on the launcher and the trainer
+// is the PodSet named node.
+func IsTrainerPodSet(ps PodSet) bool {
+	return ptr.Deref(ps.Ancestor, "") == constants.AncestorTrainer || ps.Name == constants.Node
+}
+
+// UsesInPlaceRestart returns true if the JobSet of the runtime restarts in place. JobSet only
+// accepts such a JobSet when every replicated Job has completions equal to its parallelism.
+func UsesInPlaceRestart(info *Info) bool {
+	jobSetSpec, ok := TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info)
+	if !ok || jobSetSpec == nil || jobSetSpec.FailurePolicy == nil {
+		return false
+	}
+	return ptr.Deref(jobSetSpec.FailurePolicy.RestartStrategy, "") == jobsetv1alpha2.InPlaceRestart
+}
+
+// CompletionsFollowPodCount returns true if the completions of the PodSet's replicated Job are
+// always set to its Pod count. That holds for the trainer, and for every Job when the JobSet
+// restarts in place.
+func CompletionsFollowPodCount(info *Info, ps PodSet) bool {
+	return IsTrainerPodSet(ps) || UsesInPlaceRestart(info)
+}
+
+// EffectiveCompletions returns the completions of a replicated Job given the number of Pods it
+// runs. Completions follow the Pod count when followsPodCount is true. Otherwise a Job whose Pod
+// count equals the parallelism of its template keeps the completions of its template, so
+// an Indexed initializer processing 8 shards 2 at a time still runs all 8.
+func EffectiveCompletions(followsPodCount bool, podsPerReplica int32, templateParallelism, templateCompletions *int32) int32 {
+	if !followsPodCount && templateCompletions != nil && ptr.Deref(templateParallelism, 1) == podsPerReplica {
+		return *templateCompletions
+	}
+	return podsPerReplica
+}
+
 // MaxTrainJobNameLength returns the maximum allowed length of a TrainJob name across all
 // PodSets in the Info object for the given TrainJob.
 // If no PodSets are defined, it returns validation.DNS1035LabelMaxLength.
@@ -373,7 +422,8 @@ func MaxTrainJobNameLength(info *Info, trainJob *trainer.TrainJob) int {
 			}
 		}
 
-		completions := count / replicas
+		templateParallelism, templateCompletions := replicatedJobTemplateJobSpec(info, rJobName)
+		completions := EffectiveCompletions(CompletionsFollowPodCount(info, ps), count/replicas, templateParallelism, templateCompletions)
 		if completions < 1 {
 			completions = 1
 		}
