@@ -733,44 +733,63 @@ func TestGetNumNodes(t *testing.T) {
 	}
 }
 
-// TestEntrypointReturnsCommandStatus runs the execution section of the generated
-// entrypoint with stubs that fail, and asserts the script surfaces the failing
-// status instead of the completion marker's. Regression test for the entrypoint
-// masking a failed application with the exit status of the trailing touch.
-func TestEntrypointReturnsCommandStatus(t *testing.T) {
+// TestEntrypoint runs the whole generated entrypoint with a stubbed flux, so it covers
+// the script's own error handling. A failed step has to stop the script with a non-zero
+// status and without the completion marker.
+func TestEntrypoint(t *testing.T) {
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
 	}
 
-	testCases := map[string]struct {
-		stubs      map[string]string
-		wantStatus int
+	const (
+		leadHost   = "test-job-node-0-0"
+		workerHost = "test-job-node-0-1"
+		fluxOK     = "exit 0"
+	)
+	cases := map[string]struct {
+		hostname     string
+		flux         string
+		stubs        map[string]string
+		missingCurve bool
+		runs         int
+		wantStatus   int
 	}{
-		"flux reports a failed application": {
-			stubs:      map[string]string{"flux": "#!/bin/bash\nexit 3\n"},
-			wantStatus: 3,
+		// The software mount is empty and the view has no python3 in this setup.
+		"healthy setup completes": {
+			hostname: leadHost, flux: fluxOK, runs: 1,
 		},
-		"completion marker fails after a successful application": {
-			stubs: map[string]string{
-				"flux":  "#!/bin/bash\nexit 0\n",
-				"touch": "#!/bin/bash\nexit 1\n",
-			},
-			wantStatus: 1,
+		"restarted container completes": {
+			hostname: leadHost, flux: fluxOK, runs: 2,
+		},
+		"uid without a passwd entry completes": {
+			hostname: leadHost, flux: fluxOK, runs: 1,
+			stubs: map[string]string{"whoami": "exit 1"},
+		},
+		"worker retries until it reaches the lead broker": {
+			hostname: workerHost, runs: 1,
+			flux:  `[ "$1" = R ] && exit 0; [ -e "$0.tried" ] && exit 0; touch "$0.tried"; exit 1`,
+			stubs: map[string]string{"sleep": "exit 0"},
+		},
+		"missing curve certificate stops the script": {
+			hostname: leadHost, flux: fluxOK, runs: 1, missingCurve: true, wantStatus: 1,
+		},
+		"failed resource spec stops the script": {
+			hostname: leadHost, flux: `[ "$1" = R ] && exit 4; exit 0`, runs: 1, wantStatus: 4,
+		},
+		"application status is returned": {
+			hostname: leadHost, flux: `[ "$1" = R ] && exit 0; exit 3`, runs: 1, wantStatus: 3,
 		},
 	}
 
-	for name, tc := range testCases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, ctx := ktesting.NewTestContext(t)
-			cli := utiltesting.NewClientBuilder().Build()
-			p, err := New(ctx, cli, nil, nil)
+			p, err := New(ctx, utiltesting.NewClientBuilder().Build(), nil, nil)
 			if err != nil {
 				t.Fatalf("Failed to initialize Flux plugin: %v", err)
 			}
-
-			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
-				Obj()
+			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
 			info := &runtime.Info{
 				RuntimePolicy: runtime.RuntimePolicy{
 					MLPolicySource: &trainer.MLPolicySource{
@@ -778,54 +797,55 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 					},
 				},
 			}
-			script := p.(*Flux).generateFluxEntrypoint(trainJob, info, 1)
-
-			const branchMarker = "# Start flux with the original entrypoint"
-			branch := script[strings.Index(script, branchMarker):]
 
 			dir := t.TempDir()
-			binDir := filepath.Join(dir, "bin")
-			if err := os.MkdirAll(binDir, 0o755); err != nil {
-				t.Fatalf("Failed to create stub bin dir: %v", err)
-			}
-			mainHost := "test-job-node-0-0"
-			stubs := map[string]string{
-				// hostname selects the lead branch; the case stubs decide how it fails.
-				"hostname": "#!/bin/bash\necho " + mainHost + "\n",
-			}
-			for name, body := range tc.stubs {
-				stubs[name] = body
-			}
-			for name, body := range stubs {
-				if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o755); err != nil {
-					t.Fatalf("Failed to write %s stub: %v", name, err)
+			for _, d := range []string{
+				"bin", "tmp", "curve", "opt/software", "mnt/software", "mnt/view/lib",
+				"mnt/config/etc/curve", "mnt/config/etc/flux/system",
+			} {
+				if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatalf("Failed to create %s: %v", d, err)
 				}
 			}
-
-			harness := strings.Join([]string{
-				"#!/bin/bash",
-				"viewbase=" + dir,
-				"cfg=" + dir + "/config",
-				"configroot=" + dir + "/config",
-				`brokerOptions=""`,
-				`command="python train.py"`,
-				`mainHost="` + mainHost + `"`,
-				branch,
-			}, "\n")
-			harnessPath := filepath.Join(dir, "harness.sh")
-			if err := os.WriteFile(harnessPath, []byte(harness), 0o755); err != nil {
-				t.Fatalf("Failed to write harness: %v", err)
+			writeFile := func(name, content string, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
+					t.Fatalf("Failed to write %s: %v", name, err)
+				}
+			}
+			// Relocate every absolute path the script uses under the temporary directory.
+			script := strings.NewReplacer(
+				"/mnt/flux", filepath.Join(dir, "mnt"),
+				"/opt/software", filepath.Join(dir, "opt/software"),
+				" /curve/", " "+filepath.Join(dir, "curve")+"/",
+				"/tmp/", filepath.Join(dir, "tmp")+"/",
+			).Replace(p.(*Flux).generateFluxEntrypoint(trainJob, info, 2))
+			writeFile("entrypoint.sh", script, 0o644)
+			writeFile("mnt/config/etc/flux/system/hostlist", leadHost, 0o644)
+			if !tc.missingCurve {
+				// The Secret is mounted with mode 0400.
+				writeFile("curve/curve.cert", "cert", 0o400)
+			}
+			writeFile("bin/hostname", "#!/bin/bash\necho "+tc.hostname+"\n", 0o755)
+			writeFile("bin/flux", "#!/bin/bash\n"+tc.flux+"\n", 0o755)
+			for name, body := range tc.stubs {
+				writeFile("bin/"+name, "#!/bin/bash\n"+body+"\n", 0o755)
 			}
 
-			cmd := exec.Command(bashPath, harnessPath)
-			cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
-			out, err := cmd.CombinedOutput()
-			exitErr, ok := err.(*exec.ExitError)
-			if !ok {
-				t.Fatalf("Expected the script to exit non-zero, got err=%v output:\n%s", err, out)
+			for range tc.runs {
+				cmd := exec.Command(bashPath, filepath.Join(dir, "entrypoint.sh"), "python train.py")
+				cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
+				out, err := cmd.CombinedOutput()
+				if cmd.ProcessState == nil {
+					t.Fatalf("Failed to run the entrypoint: %v", err)
+				}
+				if got := cmd.ProcessState.ExitCode(); got != tc.wantStatus {
+					t.Fatalf("Expected exit status %d, got %d. Output:\n%s", tc.wantStatus, got, out)
+				}
 			}
-			if code := exitErr.ExitCode(); code != tc.wantStatus {
-				t.Errorf("Expected the script to return status %d, got %d. Output:\n%s", tc.wantStatus, code, out)
+			_, err = os.Stat(filepath.Join(dir, "mnt/flux-operator-complete.txt"))
+			if got, want := err == nil, tc.wantStatus == 0; got != want {
+				t.Errorf("Completion marker written = %v, want %v", got, want)
 			}
 		})
 	}
