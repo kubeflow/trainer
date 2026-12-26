@@ -416,6 +416,18 @@ func TestValidateScheduling(t *testing.T) {
 				field.Invalid(schedulingPath.Child("replicatedJobs").Index(1).Child("job"), "", ""),
 			},
 		},
+		"per-ReplicatedJob scheduling entries target the same ReplicatedJob": {
+			enableWAS: true,
+			newSpec: runtimeSpec(&trainer.TrainingRuntimeScheduling{
+				ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+					{TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer, constants.Node}},
+					{TargetReplicatedJobs: []string{constants.Node}},
+				},
+			}),
+			wantError: field.ErrorList{
+				field.Duplicate(schedulingPath.Child("replicatedJobs").Index(1).Child("targetReplicatedJobs").Index(0), ""),
+			},
+		},
 		"scheduling is rejected by the workloadbuilder validation": {
 			enableWAS: true,
 			newSpec: runtimeSpec(&trainer.TrainingRuntimeScheduling{
