@@ -101,7 +101,10 @@ spec:
 ## API Structure
 
 A `RuntimePatch` entry is structured as a nested hierarchy that maps from the TrainJob down to
-individual Pod containers. Each level lets you patch metadata (labels/annotations) or spec fields.
+individual Pod containers. Each level lets you patch metadata (labels/annotations) or spec fields. Only
+labels and annotations can be set in `metadata`: a TrainJob whose patch sets another metadata
+field, such as `name`, `namespace` or `finalizers`, is rejected. On update, a patch that is
+already on the TrainJob is still accepted as long as it is unchanged.
 
 ```yaml
 runtimePatches:
