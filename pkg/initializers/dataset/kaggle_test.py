@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
+import requests
 
 import pkg.initializers.utils.utils as utils
 from pkg.initializers.dataset.kaggle import Kaggle
@@ -127,7 +128,14 @@ def test_download_dataset(test_name, test_case):
         "pkg.initializers.dataset.kaggle.os.makedirs"
     ) as mock_makedirs, patch.dict(
         "os.environ", {}, clear=True
-    ) as mock_env:
+    ) as mock_env, patch(
+        "pkg.initializers.dataset.kaggle.Kaggle._copy_to_output"
+    ) as mock_copy:
+        # Mock download function to return cache path
+        mock_cache_path = "/fake/cache/path"
+        mock_dataset_download.return_value = mock_cache_path
+        mock_competition_download.return_value = mock_cache_path
+
         # Execute download
         kaggle_dataset_instance.download_dataset()
 
@@ -147,8 +155,10 @@ def test_download_dataset(test_name, test_case):
             mock_dataset_download.assert_called_once()
             call_args = mock_dataset_download.call_args
             assert call_args.kwargs["handle"] == test_case["expected_handle"]
-            assert call_args.kwargs["output_dir"] == utils.DATASET_PATH
             mock_competition_download.assert_not_called()
+
+        # Verify copy was called
+        mock_copy.assert_called_once_with(mock_cache_path, utils.DATASET_PATH)
 
     print("Test execution completed")
 
@@ -198,7 +208,14 @@ def test_download_competition(test_name, test_case):
         "pkg.initializers.dataset.kaggle.os.makedirs"
     ) as mock_makedirs, patch.dict(
         "os.environ", {}, clear=True
-    ) as mock_env:
+    ) as mock_env, patch(
+        "pkg.initializers.dataset.kaggle.Kaggle._copy_to_output"
+    ) as mock_copy:
+        # Mock download function to return cache path
+        mock_cache_path = "/fake/cache/path"
+        mock_dataset_download.return_value = mock_cache_path
+        mock_competition_download.return_value = mock_cache_path
+
         # Execute download
         kaggle_dataset_instance.download_dataset()
 
@@ -218,8 +235,10 @@ def test_download_competition(test_name, test_case):
             mock_competition_download.assert_called_once()
             call_args = mock_competition_download.call_args
             assert call_args.kwargs["handle"] == test_case["expected_competition"]
-            assert call_args.kwargs["output_dir"] == utils.DATASET_PATH
             mock_dataset_download.assert_not_called()
+
+        # Verify copy was called
+        mock_copy.assert_called_once_with(mock_cache_path, utils.DATASET_PATH)
 
     print("Test execution completed")
 
@@ -273,3 +292,303 @@ def test_invalid_uri(test_name, invalid_uri, expected_error):
         kaggle_dataset_instance.download_dataset()
 
     print("Test execution completed")
+
+
+# Test cases for retry and resume functionality
+@pytest.mark.parametrize(
+    "test_name, test_case",
+    [
+        (
+            "Dataset retry after ConnectionError - Success on second attempt",
+            {
+                "config": {
+                    "storage_uri": "kaggle://datasets/username/spotify-data",
+                    "access_token": "test_token",
+                },
+                "side_effects": [
+                    requests.exceptions.ConnectionError("Network error"),
+                    None,  # Success on second attempt
+                ],
+                "expected_attempts": 2,
+                "should_succeed": True,
+            },
+        ),
+        (
+            "Dataset retry after Timeout - Success on third attempt",
+            {
+                "config": {
+                    "storage_uri": "kaggle://datasets/org/public-data",
+                    "access_token": None,
+                },
+                "side_effects": [
+                    requests.exceptions.Timeout("Request timed out"),
+                    requests.exceptions.Timeout("Request timed out again"),
+                    None,  # Success on third attempt
+                ],
+                "expected_attempts": 3,
+                "should_succeed": True,
+            },
+        ),
+        (
+            "Competition retry after ChunkedEncodingError - Success",
+            {
+                "config": {
+                    "storage_uri": "kaggle://competitions/titanic",
+                    "access_token": "key123",
+                },
+                "side_effects": [
+                    requests.exceptions.ChunkedEncodingError("Connection broken"),
+                    None,  # Success on second attempt
+                ],
+                "expected_attempts": 2,
+                "should_succeed": True,
+            },
+        ),
+        (
+            "Dataset all retries exhausted - ConnectionError",
+            {
+                "config": {
+                    "storage_uri": "kaggle://datasets/user/dataset",
+                    "access_token": "token",
+                },
+                "side_effects": [
+                    requests.exceptions.ConnectionError("Network error 1"),
+                    requests.exceptions.ConnectionError("Network error 2"),
+                    requests.exceptions.ConnectionError("Network error 3"),
+                ],
+                "expected_attempts": 3,
+                "should_succeed": False,
+                "expected_exception": requests.exceptions.ConnectionError,
+            },
+        ),
+        (
+            "Competition all retries exhausted - Timeout",
+            {
+                "config": {
+                    "storage_uri": "kaggle://competitions/digit-recognizer",
+                    "access_token": None,
+                },
+                "side_effects": [
+                    requests.exceptions.Timeout("Timeout 1"),
+                    requests.exceptions.Timeout("Timeout 2"),
+                    requests.exceptions.Timeout("Timeout 3"),
+                ],
+                "expected_attempts": 3,
+                "should_succeed": False,
+                "expected_exception": requests.exceptions.Timeout,
+            },
+        ),
+        (
+            "Non-retryable error - ValueError",
+            {
+                "config": {
+                    "storage_uri": "kaggle://datasets/user/data",
+                    "access_token": "token",
+                },
+                "side_effects": [
+                    ValueError("Invalid dataset handle"),
+                ],
+                "expected_attempts": 1,
+                "should_succeed": False,
+                "expected_exception": ValueError,
+            },
+        ),
+        (
+            "Non-retryable error - Authentication failure",
+            {
+                "config": {
+                    "storage_uri": "kaggle://datasets/user/private-data",
+                    "access_token": "invalid_token",
+                },
+                "side_effects": [
+                    Exception("403 Forbidden"),
+                ],
+                "expected_attempts": 1,
+                "should_succeed": False,
+                "expected_exception": Exception,
+            },
+        ),
+    ],
+)
+def test_download_with_retry(test_name, test_case):
+    """Test retry logic with various network failure scenarios"""
+
+    print(f"Running test: {test_name}")
+
+    kaggle_dataset_instance = Kaggle()
+    kaggle_dataset_instance.config = MagicMock(**test_case["config"])
+
+    with patch(
+        "pkg.initializers.dataset.kaggle.kagglehub.dataset_download"
+    ) as mock_dataset_download, patch(
+        "pkg.initializers.dataset.kaggle.kagglehub.competition_download"
+    ) as mock_competition_download, patch(
+        "pkg.initializers.dataset.kaggle.os.makedirs"
+    ), patch.dict(
+        "os.environ", {}, clear=True
+    ), patch(
+        "pkg.initializers.dataset.kaggle.time.sleep"
+    ) as mock_sleep, patch(
+        "pkg.initializers.dataset.kaggle.Kaggle._copy_to_output"
+    ):
+        # Mock cache path return value
+        mock_cache_path = "/fake/cache/path"
+
+        # Determine which mock to set side effects on
+        if "competitions" in test_case["config"]["storage_uri"]:
+            # For success cases, last item should be cache path
+            side_effects = test_case["side_effects"].copy()
+            if test_case["should_succeed"]:
+                side_effects[-1] = mock_cache_path
+            mock_competition_download.side_effect = side_effects
+            active_mock = mock_competition_download
+        else:
+            side_effects = test_case["side_effects"].copy()
+            if test_case["should_succeed"]:
+                side_effects[-1] = mock_cache_path
+            mock_dataset_download.side_effect = side_effects
+            active_mock = mock_dataset_download
+
+        if test_case["should_succeed"]:
+            # Should succeed after retries
+            kaggle_dataset_instance.download_dataset()
+            assert active_mock.call_count == test_case["expected_attempts"]
+            # Verify sleep was called between retries (attempts - 1 times)
+            assert mock_sleep.call_count == test_case["expected_attempts"] - 1
+        else:
+            # Should fail after all retries or immediately for non-retryable errors
+            with pytest.raises(test_case["expected_exception"]):
+                kaggle_dataset_instance.download_dataset()
+            assert active_mock.call_count == test_case["expected_attempts"]
+            # For retryable errors, verify sleep was called
+            if test_case["expected_attempts"] > 1:
+                assert mock_sleep.call_count == test_case["expected_attempts"] - 1
+
+    print("Test execution completed")
+
+
+@pytest.mark.parametrize(
+    "test_name, test_case",
+    [
+        (
+            "Dataset verify exponential backoff timing",
+            {
+                "config": {
+                    "storage_uri": "kaggle://datasets/user/data",
+                    "access_token": "token",
+                },
+                "side_effects": [
+                    requests.exceptions.ConnectionError("Error 1"),
+                    requests.exceptions.ConnectionError("Error 2"),
+                    None,  # Success on third attempt
+                ],
+                "expected_sleep_calls": [
+                    call(2.0),  # First backoff: INITIAL_BACKOFF
+                    call(4.0),  # Second backoff: 2.0 * BACKOFF_MULTIPLIER
+                ],
+            },
+        ),
+        (
+            "Competition verify backoff with all retries exhausted",
+            {
+                "config": {
+                    "storage_uri": "kaggle://competitions/titanic",
+                    "access_token": None,
+                },
+                "side_effects": [
+                    requests.exceptions.Timeout("Timeout 1"),
+                    requests.exceptions.Timeout("Timeout 2"),
+                    requests.exceptions.Timeout("Timeout 3"),
+                ],
+                "expected_sleep_calls": [
+                    call(2.0),  # First backoff
+                    call(4.0),  # Second backoff
+                ],
+            },
+        ),
+    ],
+)
+def test_exponential_backoff(test_name, test_case):
+    """Test that exponential backoff is working correctly"""
+
+    print(f"Running test: {test_name}")
+
+    kaggle_dataset_instance = Kaggle()
+    kaggle_dataset_instance.config = MagicMock(**test_case["config"])
+
+    with patch(
+        "pkg.initializers.dataset.kaggle.kagglehub.dataset_download"
+    ) as mock_dataset_download, patch(
+        "pkg.initializers.dataset.kaggle.kagglehub.competition_download"
+    ) as mock_competition_download, patch(
+        "pkg.initializers.dataset.kaggle.os.makedirs"
+    ), patch.dict(
+        "os.environ", {}, clear=True
+    ), patch(
+        "pkg.initializers.dataset.kaggle.time.sleep"
+    ) as mock_sleep, patch(
+        "pkg.initializers.dataset.kaggle.Kaggle._copy_to_output"
+    ):
+        # Mock cache path
+        mock_cache_path = "/fake/cache/path"
+
+        # Determine which mock to set side effects on
+        side_effects = test_case["side_effects"].copy()
+        # Last call should return cache path if successful
+        if side_effects[-1] is None:
+            side_effects[-1] = mock_cache_path
+
+        if "competitions" in test_case["config"]["storage_uri"]:
+            mock_competition_download.side_effect = side_effects
+        else:
+            mock_dataset_download.side_effect = side_effects
+
+        try:
+            kaggle_dataset_instance.download_dataset()
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            pass  # Expected for exhausted retries
+
+        # Verify sleep was called with correct backoff times
+        mock_sleep.assert_has_calls(test_case["expected_sleep_calls"])
+        assert mock_sleep.call_count == len(test_case["expected_sleep_calls"])
+
+    print("Test execution completed")
+
+
+def test_resume_message_in_logs():
+    """Test that retry logs mention automatic resume"""
+
+    kaggle_dataset_instance = Kaggle()
+    kaggle_dataset_instance.config = MagicMock(
+        storage_uri="kaggle://datasets/user/data", access_token="token"
+    )
+
+    with patch(
+        "pkg.initializers.dataset.kaggle.kagglehub.dataset_download"
+    ) as mock_download, patch(
+        "pkg.initializers.dataset.kaggle.kagglehub.competition_download"
+    ), patch(
+        "pkg.initializers.dataset.kaggle.os.makedirs"
+    ), patch.dict(
+        "os.environ", {}, clear=True
+    ), patch(
+        "pkg.initializers.dataset.kaggle.time.sleep"
+    ), patch(
+        "pkg.initializers.dataset.kaggle.logging"
+    ) as mock_logging, patch(
+        "pkg.initializers.dataset.kaggle.Kaggle._copy_to_output"
+    ):
+        mock_download.side_effect = [
+            requests.exceptions.ConnectionError("Network error"),
+            "/fake/cache/path",  # Success with cache path
+        ]
+
+        kaggle_dataset_instance.download_dataset()
+
+        # Verify that warning log mentions resume
+        warning_calls = [
+            call_args
+            for call_args in mock_logging.warning.call_args_list
+            if "Partial downloads will be automatically resumed" in str(call_args)
+        ]
+        assert len(warning_calls) > 0, "Resume message not found in warning logs"
