@@ -97,7 +97,7 @@ def train_model():
 backend_config = ContainerBackendConfig(
     container_runtime="docker",  # Explicitly use Docker
     pull_policy="IfNotPresent",  # Pull image if not cached locally
-    auto_remove=True             # Clean up containers after completion
+    auto_remove=True             # Delete the working directory in delete_job()
 )
 
 # Create the client
@@ -130,7 +130,7 @@ print(f"Job completed with status: {job.status}")
 |-----------|------|---------|-------------|
 | `container_runtime` | `str \| None` | `None` | Force specific runtime: `"docker"`, `"podman"`, or `None` (auto-detect). Use `"docker"` to ensure Docker is used. |
 | `pull_policy` | `str` | `"IfNotPresent"` | Image pull policy: `"IfNotPresent"` (pull if missing), `"Always"` (always pull), `"Never"` (use cached only). |
-| `auto_remove` | `bool` | `True` | Automatically remove containers and networks after job completion or deletion. Set to `False` for debugging. |
+| `auto_remove` | `bool` | `True` | Also delete the job's working directory (`~/.kubeflow/trainer/containers/<job-name>`) when the job is deleted with `delete_job()`. Containers and the network are kept after the job finishes and removed by `delete_job()` with either value. Set to `False` to keep the working directory for debugging. |
 | `container_host` | `str \| None` | `None` | Override Docker daemon connection URL (e.g., `"unix:///var/run/docker.sock"`, `"tcp://192.168.1.100:2375"`). |
 | `runtime_source` | `TrainingRuntimeSource` | GitHub sources | Configuration for training runtime sources. See "Custom Runtime Sources" section below. |
 
@@ -154,12 +154,12 @@ backend_config = ContainerBackendConfig(
 )
 ```
 
-#### Keep Containers for Debugging
+#### Keep the Working Directory for Debugging
 
 ```python
 backend_config = ContainerBackendConfig(
     container_runtime="docker",
-    auto_remove=False  # Containers remain after job completion
+    auto_remove=False  # Keep the working directory after delete_job()
 )
 ```
 
@@ -221,7 +221,7 @@ For common job management operations (listing jobs, viewing logs, deleting jobs)
 
 ### Inspecting Containers
 
-When `auto_remove=False`, you can inspect containers after job completion:
+Containers are kept after the job finishes until you call `delete_job()`, so you can inspect them:
 
 ```bash
 # List containers for a job
@@ -297,16 +297,10 @@ trainer = CustomTrainer(
 
 **Problem**: Containers remain after job completion
 
-**Solution**:
+**Solution**: Containers and the job network are kept after the job finishes, so you can read
+logs and inspect them. Delete the job to remove them:
 
 ```python
-# Ensure auto_remove is enabled
-backend_config = ContainerBackendConfig(
-    container_runtime="docker",
-    auto_remove=True  # Default
-)
-
-# Or manually clean up
 client.delete_job(job_name)
 ```
 
