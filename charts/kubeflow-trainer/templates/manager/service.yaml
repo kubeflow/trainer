@@ -33,6 +33,7 @@ spec:
     protocol: TCP
     targetPort: webhook
   - name: status-server
-    port: 10443
+    {{- /* The controller injects this port into the status server URL of trainer Pods. */}}
+    port: {{ include "trainer.manager.statusServerPort" . }}
     targetPort: status-server
     protocol: TCP
