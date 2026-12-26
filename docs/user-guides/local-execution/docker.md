@@ -42,7 +42,7 @@ graph TD
 - **Docker**: Install Docker Desktop (macOS/Windows) or Docker Engine (Linux)
 - macOS/Windows: Download from [docker.com](https://www.docker.com/products/docker-desktop)
 - Linux: Follow [Docker Engine installation guide](https://docs.docker.com/engine/install/)
-- **Python 3.9+**
+- **Python 3.10+**
 - **Kubeflow SDK**: Install with Docker support:
   ```bash
   pip install "kubeflow[docker]"
