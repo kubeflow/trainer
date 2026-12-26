@@ -215,23 +215,35 @@ func validateScheduling(ctx context.Context, newSpec, oldSpec *trainer.TrainingR
 		// A Pod uses a PodGroup ResourceClaim only when it declares a Pod resourceClaim referencing the
 		// same claim, so every Job-level claim must be declared in the Pod template of its target.
 		if entry.Job != nil && len(entry.TargetReplicatedJobs) == 1 {
-			for k, claim := range entry.Job.ResourceClaims {
-				if !slices.ContainsFunc(podClaims[entry.TargetReplicatedJobs[0]], func(podClaim corev1.PodResourceClaim) bool {
-					return podClaim.Name == claim.Name &&
-						ptr.Equal(podClaim.ResourceClaimName, claim.ResourceClaimName) &&
-						ptr.Equal(podClaim.ResourceClaimTemplateName, claim.ResourceClaimTemplateName)
-				}) {
-					allErrs = append(allErrs, field.Invalid(schedulingPath.Child("replicatedJobs").Index(i).Child("job", "resourceClaims").Index(k),
-						claim.Name, schedulingJobClaimErrorMsg))
+			if targetPodClaims, ok := podClaims[entry.TargetReplicatedJobs[0]]; ok {
+				for k, claim := range entry.Job.ResourceClaims {
+					if !slices.ContainsFunc(targetPodClaims, func(podClaim corev1.PodResourceClaim) bool {
+						return podClaim.Name == claim.Name &&
+							ptr.Equal(podClaim.ResourceClaimName, claim.ResourceClaimName) &&
+							ptr.Equal(podClaim.ResourceClaimTemplateName, claim.ResourceClaimTemplateName)
+					}) {
+						allErrs = append(allErrs, field.Invalid(schedulingPath.Child("replicatedJobs").Index(i).Child("job", "resourceClaims").Index(k),
+							claim.Name, schedulingJobClaimErrorMsg))
+					}
 				}
 			}
 		}
 		// The targets of a per-ReplicatedJob (level 2) entry share a PodGroup, which has a single priority.
 		if entry.Job == nil {
-			expected := priorityClassNames[entry.TargetReplicatedJobs[0]]
-			for j, name := range entry.TargetReplicatedJobs[1:] {
-				if actual, ok := priorityClassNames[name]; ok && actual != expected {
-					allErrs = append(allErrs, field.Invalid(targetsPath.Index(j+1), name,
+			var expected string
+			hasExpected := false
+			for j, name := range entry.TargetReplicatedJobs {
+				actual, ok := priorityClassNames[name]
+				if !ok {
+					continue
+				}
+				if !hasExpected {
+					expected = actual
+					hasExpected = true
+					continue
+				}
+				if actual != expected {
+					allErrs = append(allErrs, field.Invalid(targetsPath.Index(j), name,
 						fmt.Sprintf(schedulingGroupPriorityErrorMsg, actual, expected)))
 				}
 			}
