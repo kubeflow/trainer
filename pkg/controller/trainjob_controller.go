@@ -25,6 +25,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
@@ -130,9 +131,11 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
-	setSuspendedCondition(&trainJob)
-
-	deadlineResult := r.reconcileDeadline(ctx, &trainJob)
+	var deadlineResult ctrl.Result
+	if err == nil || !r.resumePending(ctx, &trainJob) {
+		r.setSuspendedCondition(&trainJob)
+		deadlineResult = r.reconcileDeadline(ctx, &trainJob)
+	}
 
 	if !equality.Semantic.DeepEqual(trainJob.Status, prevTrainJob.Status) {
 		// TODO(astefanutti): Consider using SSA once controller-runtime client has SSA support
@@ -237,7 +240,27 @@ func (r *TrainJobReconciler) Generic(e event.TypedGenericEvent[*trainer.TrainJob
 	return true
 }
 
-func setSuspendedCondition(trainJob *trainer.TrainJob) {
+// resumePending checks the child on reconciliation errors only. A later resource
+// can fail after the JobSet has already resumed, in which case its deadline runs.
+func (r *TrainJobReconciler) resumePending(ctx context.Context, trainJob *trainer.TrainJob) bool {
+	if ptr.Deref(trainJob.Spec.Suspend, false) || !meta.IsStatusConditionTrue(trainJob.Status.Conditions, trainer.TrainJobSuspended) {
+		return false
+	}
+	jobSet := &jobsetv1alpha2.JobSet{}
+	key := client.ObjectKeyFromObject(trainJob)
+	if err := r.client.Get(ctx, key, jobSet); err != nil {
+		if apierrors.IsNotFound(err) {
+			// No JobSet could still be resuming, so the deadline keeps running.
+			return false
+		}
+		ctrl.LoggerFrom(ctx).Error(err, "Failed to confirm JobSet resume", "jobSet", key)
+		// The original reconciliation error already triggers a retry.
+		return true
+	}
+	return !metav1.IsControlledBy(jobSet, trainJob) || ptr.Deref(jobSet.Spec.Suspend, false)
+}
+
+func (r *TrainJobReconciler) setSuspendedCondition(trainJob *trainer.TrainJob) {
 	var newCond metav1.Condition
 	switch {
 	case ptr.Deref(trainJob.Spec.Suspend, false):
@@ -249,10 +272,11 @@ func setSuspendedCondition(trainJob *trainer.TrainJob) {
 		}
 	case meta.IsStatusConditionTrue(trainJob.Status.Conditions, trainer.TrainJobSuspended):
 		newCond = metav1.Condition{
-			Type:    trainer.TrainJobSuspended,
-			Status:  metav1.ConditionFalse,
-			Message: constants.TrainJobResumedMessage,
-			Reason:  trainer.TrainJobResumedReason,
+			Type:               trainer.TrainJobSuspended,
+			Status:             metav1.ConditionFalse,
+			Message:            constants.TrainJobResumedMessage,
+			Reason:             trainer.TrainJobResumedReason,
+			LastTransitionTime: metav1.NewTime(r.clock.Now()),
 		}
 	default:
 		return
