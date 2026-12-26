@@ -78,16 +78,23 @@ def xgboost_train_classification():
         dmlc_tracker_port=tracker_port,
         dmlc_task_id=str(rank),
     ):
+        # Generate one synthetic dataset identically on every worker, then
+        # keep only this worker's shard. Seeding make_classification per rank
+        # would draw different class clusters per worker, so the workers
+        # would train on inconsistent labelling functions instead of shards
+        # of one dataset.
         X, y = make_classification(
-            n_samples=10000,
+            n_samples=10000 * world_size,
             n_features=20,
             n_informative=10,
             n_classes=2,
-            random_state=42 + rank,
+            random_state=42,
         )
         X_train, X_valid, y_train, y_valid = train_test_split(
             X, y, test_size=0.2, random_state=42
         )
+        X_train, y_train = X_train[rank::world_size], y_train[rank::world_size]
+        X_valid, y_valid = X_valid[rank::world_size], y_valid[rank::world_size]
 
         dtrain = xgb.QuantileDMatrix(X_train, label=y_train)
         dvalid = xgb.QuantileDMatrix(X_valid, label=y_valid, ref=dtrain)
