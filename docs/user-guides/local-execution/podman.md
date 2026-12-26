@@ -290,6 +290,7 @@ Containers are kept after the job finishes until you call `delete_job()`, so you
 podman ps -a --filter "label=kubeflow.org/job-name=<job-name>"
 podman inspect <job-name>-node-0
 podman logs <job-name>-node-0
+podman start <job-name>-node-0  # exec needs a running container
 podman exec -it <job-name>-node-0 /bin/bash
 podman --url unix:///tmp/podman.sock logs <job-name>-node-0
 ```
