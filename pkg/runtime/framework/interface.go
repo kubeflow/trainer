@@ -70,6 +70,13 @@ type EnforcePodSpecPlugin interface {
 	EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.TrainJob) error
 }
 
+// EnforceRuntimePodSpecPlugin mutates the PodSpec of a TrainJob's PodSets with full runtime Info context.
+// When a plugin implements both this interface and EnforcePodSpecPlugin, the framework prefers EnforceRuntimePodSpec.
+type EnforceRuntimePodSpecPlugin interface {
+	Plugin
+	EnforceRuntimePodSpec(info *runtime.Info, trainJob *trainer.TrainJob) error
+}
+
 // PreComponentBuilderPlugin consolidates the Info object with the concrete runtime
 // template before any component is materialized. Only the plugin that owns the runtime
 // template (e.g. JobSet) can implement it, since consolidation requires knowledge of the

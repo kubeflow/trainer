@@ -1538,6 +1538,7 @@ var _ = ginkgo.Describe("TrainJob controller", ginkgo.Ordered, func() {
 								},
 							).
 							TrainJobStatus(constants.Node, ns.Name, trainJobKey.Name).
+							TrainJobStatus(constants.Launcher, ns.Name, trainJobKey.Name).
 							Env(constants.Node, constants.Node,
 								corev1.EnvVar{
 									Name:  "TRAIN_JOB",
