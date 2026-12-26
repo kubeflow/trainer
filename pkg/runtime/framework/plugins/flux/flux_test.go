@@ -830,3 +830,84 @@ func TestEntrypointReturnsCommandStatus(t *testing.T) {
 		})
 	}
 }
+
+// TestInitEntrypoint runs the whole generated init script against a relocated Flux view
+// image. A step that fails has to stop the script before it writes the done marker.
+func TestInitEntrypoint(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("failed to find bash in PATH: %v. This can be ignored if running locally. Do not ignore in CI.", err)
+	}
+
+	const (
+		viewDir     = "opt/views/._view/hash/bin"
+		softwareDir = "opt/software/bin"
+	)
+	cases := map[string]struct {
+		imageDirs []string
+		runs      int
+		wantError bool
+	}{
+		"complete image": {
+			imageDirs: []string{viewDir, softwareDir},
+			runs:      1,
+		},
+		"retried init container leaves one broker configuration": {
+			imageDirs: []string{viewDir, softwareDir},
+			runs:      2,
+		},
+		"image without a view": {
+			imageDirs: []string{softwareDir},
+			runs:      1,
+			wantError: true,
+		},
+		// The view only has links into /opt/software, so Flux can't run without it.
+		"image without software": {
+			imageDirs: []string{viewDir},
+			runs:      1,
+			wantError: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, d := range append([]string{"mnt"}, tc.imageDirs...) {
+				if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatalf("Failed to create %s: %v", d, err)
+				}
+			}
+			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+			// Relocate every absolute path the script uses under the temporary directory.
+			script := strings.NewReplacer(
+				"/mnt/flux", filepath.Join(dir, "mnt"),
+				"/opt/", filepath.Join(dir, "opt")+"/",
+			).Replace(generateInitEntrypoint(trainJob, map[string]string{}, 1))
+			scriptPath := filepath.Join(dir, "init.sh")
+			if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+				t.Fatalf("Failed to write the script: %v", err)
+			}
+
+			for range tc.runs {
+				out, err := exec.Command(bashPath, scriptPath).CombinedOutput()
+				if gotError := err != nil; gotError != tc.wantError {
+					t.Fatalf("Unexpected result, want error %v, got %v. Output:\n%s", tc.wantError, err, out)
+				}
+			}
+			_, err := os.Stat(filepath.Join(dir, "mnt/flux-operator-done.txt"))
+			if got, want := err == nil, !tc.wantError; got != want {
+				t.Errorf("Done marker written = %v, want %v", got, want)
+			}
+			if tc.wantError {
+				return
+			}
+			broker, err := os.ReadFile(filepath.Join(dir, "mnt/config/etc/flux/config/broker.toml"))
+			if err != nil {
+				t.Fatalf("Failed to read the broker configuration: %v", err)
+			}
+			if got := strings.Count(string(broker), "[bootstrap]"); got != 1 {
+				t.Errorf("Expected one [bootstrap] table, got %d:\n%s", got, broker)
+			}
+		})
+	}
+}

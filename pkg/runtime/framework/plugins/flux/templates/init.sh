@@ -13,6 +13,10 @@
 # limitations under the License.
 
 #!/bin/sh
+
+# Fail closed: the application container relies on everything this script prepares.
+set -eu
+
 fluxroot=%s
 mainHost=%s
 
@@ -41,9 +45,10 @@ hosts="%s"
 # Echo hosts here in case the main container needs to generate
 echo "${hosts}" > ${installRoot}/etc/flux/system/hostlist
 
-# Write the broker configuration
+# Write the broker configuration. Replace the file, since a retried init container
+# would otherwise append a second copy that Flux refuses to parse.
 mkdir -p ${installRoot}/etc/flux/config
-cat <<EOT >> ${installRoot}/etc/flux/config/broker.toml
+cat <<EOT > ${installRoot}/etc/flux/config/broker.toml
 %s
 EOT
 
