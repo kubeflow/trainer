@@ -60,6 +60,14 @@ func validateTorchTune(runtimeInfo *runtime.Info, newObj *trainer.TrainJob) (adm
 		resourcesPerNode = ptr.Deref(jobTrainer.ResourcesPerNode, corev1.ResourceRequirements{})
 	}
 	_, config := getRecipeAndConfig(numNodes, numProcPerNode, runtime.GetNumGPUPerNode(&resourcesPerNode), newObj)
+	// TorchTune only ships distributed configs for Llama 3.3 70B.
+	if model == constants.TORCHTUNE_MODEL_LLAMA3_3_70B && strings.HasSuffix(config, "_single_device") {
+		allErrs = append(allErrs, field.Invalid(
+			numProcPerNodeRefPath,
+			numProcPerNode,
+			fmt.Sprintf("must use at least 2 devices for %v model, TorchTune has no %v config", model, config),
+		))
+	}
 	if strings.Contains(config, constants.TorchTuneQLoRAFinetuneDistributedConfigSuffix) {
 		if model == constants.TORCHTUNE_MODEL_QWEN2_5_1_5B {
 			allErrs = append(allErrs, field.Invalid(runtimeRefNamePath, newObj.Spec.RuntimeRef.Name, fmt.Sprintf("QLoRA is not supported for %v model", model)))
