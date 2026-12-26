@@ -542,6 +542,58 @@ func TestValidateScheduling(t *testing.T) {
 				field.Invalid(schedulingPath.Child("replicatedJobs").Index(1).Child("job", "resourceClaims").Index(0), "", ""),
 			},
 		},
+		"unknown first targetReplicatedJobs does not cause spurious priorityClassName mismatch": {
+			enableWAS: true,
+			newSpec: func() *trainer.TrainingRuntimeSpec {
+				spec := runtimeSpec(&trainer.TrainingRuntimeScheduling{
+					ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+						{TargetReplicatedJobs: []string{"invalid", constants.DatasetInitializer, constants.ModelInitializer}},
+						{TargetReplicatedJobs: []string{constants.Node}},
+					},
+				})
+				spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.PriorityClassName = "high-priority"
+				spec.Template.Spec.ReplicatedJobs[1].Template.Spec.Template.Spec.PriorityClassName = "high-priority"
+				return spec
+			}(),
+			wantError: field.ErrorList{
+				field.Invalid(schedulingPath.Child("replicatedJobs").Index(0).Child("targetReplicatedJobs").Index(0), "", ""),
+			},
+		},
+		"unknown first targetReplicatedJobs still detects priorityClassName mismatch among existing targets": {
+			enableWAS: true,
+			newSpec: func() *trainer.TrainingRuntimeSpec {
+				spec := runtimeSpec(&trainer.TrainingRuntimeScheduling{
+					ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+						{TargetReplicatedJobs: []string{"invalid", constants.DatasetInitializer, constants.ModelInitializer}},
+						{TargetReplicatedJobs: []string{constants.Node}},
+					},
+				})
+				spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.PriorityClassName = "high-priority"
+				spec.Template.Spec.ReplicatedJobs[1].Template.Spec.Template.Spec.PriorityClassName = "low-priority"
+				return spec
+			}(),
+			wantError: field.ErrorList{
+				field.Invalid(schedulingPath.Child("replicatedJobs").Index(0).Child("targetReplicatedJobs").Index(0), "", ""),
+				field.Invalid(schedulingPath.Child("replicatedJobs").Index(0).Child("targetReplicatedJobs").Index(2), "", ""),
+			},
+		},
+		"Job-level resourceClaims targeting a nonexistent ReplicatedJob does not emit spurious claim errors": {
+			enableWAS: true,
+			newSpec: runtimeSpec(&trainer.TrainingRuntimeScheduling{
+				ReplicatedJobs: []trainer.ReplicatedJobScheduling{
+					{TargetReplicatedJobs: []string{constants.DatasetInitializer, constants.ModelInitializer, constants.Node}},
+					{TargetReplicatedJobs: []string{"invalid"}, Job: &trainer.JobScheduling{
+						ResourceClaims: []schedulingv1alpha3.WorkloadPodGroupResourceClaim{{
+							Name:                      "tpu-slice",
+							ResourceClaimTemplateName: ptr.To("tpu-slice-template"),
+						}},
+					}},
+				},
+			}),
+			wantError: field.ErrorList{
+				field.Invalid(schedulingPath.Child("replicatedJobs").Index(1).Child("targetReplicatedJobs").Index(0), "", ""),
+			},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
