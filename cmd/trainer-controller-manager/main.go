@@ -149,7 +149,7 @@ func main() {
 	// The status server probes must be registered before the manager starts,
 	// because controller-runtime rejects check registrations afterwards.
 	if features.Enabled(features.TrainJobStatus) {
-		if err := statusserver.RegisterProbes(mgr, cfg.StatusServer); err != nil {
+		if err := statusserver.RegisterProbes(mgr, cfg.StatusServer, certsReady); err != nil {
 			setupLog.Error(err, "Could not register runtime status server probes")
 			os.Exit(1)
 		}
