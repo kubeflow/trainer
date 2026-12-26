@@ -742,7 +742,7 @@ func TestValidate(t *testing.T) {
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
 				Obj(),
 		},
-		"queue annotation is empty": {
+		"queue annotation is empty in runtime template": {
 			info: runtime.NewInfo(
 				runtime.WithPodGroupPolicy(&trainer.PodGroupPolicy{
 					PodGroupPolicySource: trainer.PodGroupPolicySource{
@@ -757,7 +757,44 @@ func TestValidate(t *testing.T) {
 				Obj(),
 			wantError: field.ErrorList{
 				field.Invalid(
-					field.NewPath("spec").Child("annotations").Key(volcanov1beta1.QueueNameAnnotationKey),
+					field.NewPath("spec", "runtimeRef"),
+					"",
+					"Volcano queue name must not be empty",
+				),
+			},
+		},
+		"queue annotation is empty in runtimePatches": {
+			info: runtime.NewInfo(
+				runtime.WithPodGroupPolicy(&trainer.PodGroupPolicy{
+					PodGroupPolicySource: trainer.PodGroupPolicySource{
+						Volcano: &trainer.VolcanoPodGroupPolicySource{},
+					},
+				}),
+				runtime.WithAnnotations(map[string]string{
+					volcanov1beta1.QueueNameAnnotationKey: "",
+				}),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "test-manager",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Metadata: &metav1.ObjectMeta{
+									Annotations: map[string]string{
+										volcanov1beta1.QueueNameAnnotationKey: "",
+									},
+								},
+							},
+						},
+					},
+				}).
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(
+					field.NewPath("spec", "runtimePatches").Index(0).
+						Child("trainingRuntimeSpec", "template", "metadata", "annotations").
+						Key(volcanov1beta1.QueueNameAnnotationKey),
 					"",
 					"Volcano queue name must not be empty",
 				),
