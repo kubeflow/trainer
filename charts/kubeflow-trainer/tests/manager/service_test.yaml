@@ -40,3 +40,18 @@ tests:
           value: ml
       - notExists:
           path: spec.selector.team
+
+  - it: Should keep the chart's labels when `commonLabels` sets the same keys
+    set:
+      commonLabels:
+        app.kubernetes.io/version: common
+        app.kubernetes.io/component: common
+    asserts:
+      - equal:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: manager
+      - notEqual:
+          path: metadata.labels["app.kubernetes.io/version"]
+          value: common
+      - notMatchRegexRaw:
+          pattern: "(?s)app.kubernetes.io/version: .*app.kubernetes.io/version: "

@@ -20,13 +20,7 @@ metadata:
   name: {{ include "trainer.manager.deployment.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "trainer.manager.selectorLabels" . | nindent 4 }}
-    {{- with .Values.commonLabels }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
-    {{- with .Values.manager.labels }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- include "trainer.mergeLabels" (list .Values.manager.labels (fromYaml (include "trainer.manager.selectorLabels" .)) .Values.commonLabels) | nindent 4 }}
 spec:
   replicas: {{ .Values.manager.replicas }}
   selector:

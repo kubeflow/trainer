@@ -51,3 +51,20 @@ tests:
       - matchRegex:
           path: data["runtimes.yaml"]
           pattern: "name: torch-distributed"
+
+  - it: Should render each runtime label once when `runtimes.commonLabels` overlaps `commonLabels`
+    set:
+      commonLabels:
+        team: common
+      runtimes:
+        torchDistributed:
+          enabled: true
+        commonLabels:
+          team: runtimes
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "team: runtimes"
+      - notMatchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "team: common"

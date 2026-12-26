@@ -25,9 +25,7 @@ Create the name of the webhook.
 Common labels for the webhook.
 */}}
 {{- define "trainer.webhook.labels" -}}
-{{ include "trainer.labels" . }}
-app.kubernetes.io/part-of: kubeflow
-app.kubernetes.io/component: webhook
+{{- include "trainer.componentLabels" (list . "webhook" dict) }}
 {{- end -}}
 
 {{/*
