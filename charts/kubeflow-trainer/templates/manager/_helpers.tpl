@@ -84,7 +84,7 @@ Usage: include "trainer.manager.portFromAddress" (list <address> <default>)
 {{- define "trainer.manager.portFromAddress" -}}
 {{- $port := regexFind "[0-9]+$" (index . 0 | default "" | toString) -}}
 {{- if and $port (gt (atoi $port) 0) (le (atoi $port) 65535) -}}
-{{- $port -}}
+{{- atoi $port -}}
 {{- else -}}
 {{- index . 1 -}}
 {{- end -}}

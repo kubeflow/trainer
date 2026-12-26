@@ -502,3 +502,18 @@ tests:
             name: metrics
             containerPort: 8443
             protocol: TCP
+
+  - it: Should render a zero-padded bind address port as a decimal port
+    template: manager/deployment.yaml
+    set:
+      manager:
+        config:
+          health:
+            healthProbeBindAddress: ":08082"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports[0]
+          value:
+            name: health
+            containerPort: 8082
+            protocol: TCP
