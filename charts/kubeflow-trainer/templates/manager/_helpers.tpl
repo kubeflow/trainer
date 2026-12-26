@@ -25,12 +25,7 @@ Create the name of the manager.
 Common labels for the manager.
 */}}
 {{- define "trainer.manager.labels" -}}
-{{ include "trainer.labels" . }}
-app.kubernetes.io/part-of: kubeflow
-app.kubernetes.io/component: manager
-{{- with .Values.manager.labels }}
-{{- toYaml . | nindent 0 }}
-{{- end }}
+{{- include "trainer.componentLabels" (list . "manager" .Values.manager.labels) }}
 {{- end -}}
 
 {{/*

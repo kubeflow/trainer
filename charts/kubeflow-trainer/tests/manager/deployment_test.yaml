@@ -438,3 +438,36 @@ tests:
       - matchRegex:
           path: spec.template.metadata.annotations["checksum/config"]
           pattern: "^[0-9a-f]{64}$"
+
+  - it: Should add `commonLabels` to the Deployment but not to its selector or Pod labels
+    template: manager/deployment.yaml
+    set:
+      commonLabels:
+        team: ml
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: ml
+      - notExists:
+          path: spec.selector.matchLabels.team
+      - notExists:
+          path: spec.template.metadata.labels.team
+
+  - it: Should render each label once when `commonLabels` overlaps the chart and manager labels
+    template: manager/deployment.yaml
+    set:
+      commonLabels:
+        app.kubernetes.io/component: common
+        team: common
+      manager:
+        labels:
+          team: manager
+    asserts:
+      - equal:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: manager
+      - equal:
+          path: metadata.labels.team
+          value: manager
+      - notMatchRegexRaw:
+          pattern: "(?s)team: .*team: "

@@ -70,3 +70,18 @@ tests:
       - equal:
           path: spec.minAvailable
           value: 2
+
+  - it: Should add `commonLabels` to the PodDisruptionBudget but not to its selector
+    set:
+      commonLabels:
+        team: ml
+      manager:
+        replicas: 2
+        podDisruptionBudget:
+          enabled: true
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: ml
+      - notExists:
+          path: spec.selector.matchLabels.team

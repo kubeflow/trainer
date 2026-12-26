@@ -50,10 +50,43 @@ Create chart name and version as used by the chart label.
 Common labels
 */}}
 {{- define "trainer.labels" -}}
+{{- include "trainer.mergeLabels" (list (fromYaml (include "trainer.chartLabels" .)) .Values.commonLabels) }}
+{{- end }}
+
+{{/*
+Labels the chart sets on every resource, before commonLabels are added.
+*/}}
+{{- define "trainer.chartLabels" -}}
 helm.sh/chart: {{ include "trainer.chart" . }}
 {{ include "trainer.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.Version | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
+Renders a list of label maps as one map, so that a key set in more than one of them
+appears once. For each key, the first map in the list that sets it wins: pass the
+chart's own labels before commonLabels so that commonLabels cannot change them.
+*/}}
+{{- define "trainer.mergeLabels" -}}
+{{- $labels := dict }}
+{{- range . }}
+{{- $labels = merge $labels (deepCopy (. | default dict)) }}
+{{- end }}
+{{- toYaml $labels }}
+{{- end }}
+
+{{/*
+Labels for a chart component: the common labels plus part-of and component, then
+the component's own labels (the second item of the list), which win over both.
+*/}}
+{{- define "trainer.componentLabels" -}}
+{{- $ctx := index . 0 }}
+{{- $component := index . 1 }}
+{{- $extra := index . 2 | default dict }}
+{{- $base := fromYaml (include "trainer.labels" $ctx) }}
+{{- $part := dict "app.kubernetes.io/part-of" "kubeflow" "app.kubernetes.io/component" $component }}
+{{- include "trainer.mergeLabels" (list $extra $part $base) }}
 {{- end }}
 
 {{/*
