@@ -225,7 +225,7 @@ When `auto_remove=False`, you can inspect containers after job completion:
 
 ```bash
 # List containers for a job
-docker ps -a --filter "label=kubeflow.org/job-name=<job-name>"
+docker ps -a --filter "label=trainer.kubeflow.org/trainjob-name=<job-name>"
 
 # Inspect a specific container
 docker inspect <job-name>-node-0
@@ -313,7 +313,7 @@ client.delete_job(job_name)
 Or use Docker CLI:
 
 ```bash
-docker rm -f $(docker ps -aq --filter "label=kubeflow.org/job-name=<job-name>")
+docker rm -f $(docker ps -aq --filter "label=trainer.kubeflow.org/trainjob-name=<job-name>")
 ```
 
 ### Network Conflicts
