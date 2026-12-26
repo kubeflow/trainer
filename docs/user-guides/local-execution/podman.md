@@ -304,12 +304,15 @@ For information about using runtimes and custom runtime sources, see the [Workin
 
 **Error**: `ConnectionRefusedError: [Errno 61] Connection refused`
 
-**Solution**:
+**Solution**: Check that the Podman machine exists and is running, and start it:
 ```bash
 podman machine list
 podman machine start
-podman machine stop
-podman machine start --now
+```
+
+If `podman machine list` shows no machine, create one and start it in one step:
+```bash
+podman machine init --now
 ```
 
 ### Socket Not Found (Linux)
