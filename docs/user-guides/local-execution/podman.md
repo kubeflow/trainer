@@ -287,7 +287,7 @@ For common job management operations (listing jobs, viewing logs, deleting jobs)
 When `auto_remove=False`, you can inspect containers:
 
 ```bash
-podman ps -a --filter "label=kubeflow.org/job-name=<job-name>"
+podman ps -a --filter "label=trainer.kubeflow.org/trainjob-name=<job-name>"
 podman inspect <job-name>-node-0
 podman logs <job-name>-node-0
 podman exec -it <job-name>-node-0 /bin/bash
@@ -358,7 +358,7 @@ client.delete_job(job_name)
 
 Or:
 ```bash
-podman rm -f $(podman ps -aq --filter "label=kubeflow.org/job-name=<job-name>")
+podman rm -f $(podman ps -aq --filter "label=trainer.kubeflow.org/trainjob-name=<job-name>")
 ```
 
 ## Next Steps
