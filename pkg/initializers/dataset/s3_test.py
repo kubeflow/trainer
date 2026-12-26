@@ -109,6 +109,38 @@ def test_load_config(test_name, test_config, expected):
                 "expected_prefix": "path",
             },
         ),
+        (
+            "Successful download with a '#' in the object key",
+            {
+                "config": {
+                    "storage_uri": "s3://dataset/data#v1/",
+                    "endpoint": None,
+                    "access_key_id": None,
+                    "secret_access_key": None,
+                    "region": None,
+                    "role_arn": None,
+                    "ignore_patterns": None,
+                },
+                "expected_bucket": "dataset",
+                "expected_prefix": "data#v1/",
+            },
+        ),
+        (
+            "Successful download with a '?' in the object key",
+            {
+                "config": {
+                    "storage_uri": "s3://dataset/exp?1/",
+                    "endpoint": None,
+                    "access_key_id": None,
+                    "secret_access_key": None,
+                    "region": None,
+                    "role_arn": None,
+                    "ignore_patterns": None,
+                },
+                "expected_bucket": "dataset",
+                "expected_prefix": "exp?1/",
+            },
+        ),
     ],
 )
 def test_download_dataset(test_name, test_case):
