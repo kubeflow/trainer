@@ -617,8 +617,8 @@ func (j *JobSet) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 	jobSet := jobSetBuilder.
 		Initializer(trainJob).
 		Trainer(info, trainJob).
-		PodLabels(info.Scheduler.PodLabels).
-		PodAnnotations(info.Scheduler.PodAnnotations).
+		PodLabelsForReplicatedJobs(info.Scheduler.PodLabels, info.Scheduler.TargetReplicatedJobs).
+		PodAnnotationsForReplicatedJobs(info.Scheduler.PodAnnotations, info.Scheduler.TargetReplicatedJobs).
 		Suspend(trainJob.Spec.Suspend).
 		Build().
 		WithOwnerReferences(metav1ac.OwnerReference().
