@@ -450,7 +450,7 @@ XGBoost Plugin:
 │   ├── Guard: Return early if XGBoost policy not configured
 │   ├── Override numNodes from TrainJob if specified
 │   │
-│   ├── Compute: numWorkers = numNodes (one worker process per node pod)
+│   ├── One worker process per node pod
 │   │
 │   └── Inject DMLC_* environment variables:
 │       ├── DMLC_NUM_WORKER = numNodes
