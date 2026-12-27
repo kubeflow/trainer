@@ -160,21 +160,23 @@ func (w *WorkloadAwareScheduling) EnforceScheduling(info *runtime.Info, trainJob
 // never updated once created, so only the missing objects are built.
 func (w *WorkloadAwareScheduling) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
 	// Delete() removes the Workload and PodGroups while suspended, so do not recreate them here.
-	if info == nil || trainJob == nil || info.RuntimePolicy.Scheduling == nil || ptr.Deref(trainJob.Spec.Suspend, false) {
+	if info == nil || trainJob == nil || info.RuntimePolicy.Scheduling == nil || ptr.Deref(trainJob.Spec.Suspend, false) || len(info.TemplateSpec.PodSets) == 0 {
 		return nil, nil
-	}
-	workload, err := buildWorkload(info, trainJob)
-	if err != nil || workload == nil {
-		return nil, err
 	}
 
 	var objects []apiruntime.ApplyConfiguration
+	workload := &schedulingv1beta1.Workload{}
 	// The Workload and PodGroups are applied only when they don't exist, since most of their spec
 	// fields are immutable. Applying them on every reconcile might break running TrainJobs after a
 	// controller upgrade: if the new version computes a slightly different spec, the apply would be rejected.
-	if err := w.client.Get(ctx, client.ObjectKeyFromObject(workload), &schedulingv1beta1.Workload{}); err != nil {
+	if err := w.client.Get(ctx, client.ObjectKey{Namespace: trainJob.Namespace, Name: workloadName(trainJob)}, workload); err != nil {
 		if client.IgnoreNotFound(err) != nil {
 			return nil, err
+		}
+		var buildErr error
+		workload, buildErr = buildWorkload(info, trainJob)
+		if buildErr != nil || workload == nil {
+			return nil, buildErr
 		}
 		spec, err := apply.FromTypedObjWithFields[schedulingv1beta1ac.WorkloadSpecApplyConfiguration](workload, "spec")
 		if err != nil {
@@ -191,7 +193,7 @@ func (w *WorkloadAwareScheduling) Build(ctx context.Context, info *runtime.Info,
 			WithSpec(spec))
 	}
 
-	// Materialize the PodGroups from the PodGroupTemplates of the compiled Workload.
+	// Materialize missing PodGroups from the stored Workload so recovery keeps its scheduling spec.
 	podGroupBuilder := workloadbuilder.NewBuilderFromExistingWorkload(workload, buildOptions(trainJob))
 	for _, template := range workload.Spec.PodGroupTemplates {
 		podGroup, err := podGroupBuilder.NewPodGroup(podGroupName(trainJob, template.Name), template.Name)
