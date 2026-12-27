@@ -100,10 +100,6 @@ func (x *XGBoost) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob
 
 		numNodes := ptr.Deref(ptr.Deref(trainerPS, runtime.PodSet{}).Count, 1)
 
-		// Each node pod runs a single XGBoost worker, so DMLC_NUM_WORKER is the number of nodes.
-		// DMLC_TASK_ID comes from the Job completion index, which only covers one process per pod.
-		numWorkers := numNodes
-
 		// Build tracker URI: <trainjob-name>-node-0-0.<trainjob-name>
 		trackerURI := fmt.Sprintf("%s-%s-0-0.%s",
 			trainJob.Name, constants.Node, trainJob.Name)
@@ -124,10 +120,11 @@ func (x *XGBoost) EnforceMLPolicy(info *runtime.Info, trainJob *trainer.TrainJob
 				WithValueFrom(corev1ac.EnvVarSource().
 					WithFieldRef(corev1ac.ObjectFieldSelector().
 						WithFieldPath(constants.JobCompletionIndexFieldPath))),
-			// DMLC_NUM_WORKER - Total number of workers, one per node.
+			// DMLC_NUM_WORKER - one worker process per node pod. DMLC_TASK_ID is the
+			// Job completion index, which only covers a single process per pod.
 			*corev1ac.EnvVar().
 				WithName(constants.XGBoostEnvNumWorker).
-				WithValue(fmt.Sprintf("%d", numWorkers)),
+				WithValue(fmt.Sprintf("%d", numNodes)),
 		)
 
 		// Add container port for tracker communication.
