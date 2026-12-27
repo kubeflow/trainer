@@ -19,6 +19,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -30,9 +31,17 @@ import (
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=clustertrainingruntimes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=create;get;list;watch;update;patch
 
-var runtimes map[string]runtime.Runtime
+var (
+	// mu serializes runtime initialization and guards runtimes and trainingRuntimeFactory.
+	// New holds the write lock for the whole initialization so that the dependent
+	// ClusterTrainingRuntime always reuses the TrainingRuntime created by the same call.
+	mu       sync.RWMutex
+	runtimes map[string]runtime.Runtime
+)
 
 func New(ctx context.Context, client client.Client, indexer client.FieldIndexer, cfg *configapi.Configuration) (map[string]runtime.Runtime, error) {
+	mu.Lock()
+	defer mu.Unlock()
 	registry := NewRuntimeRegistry()
 	newRuntimes := make(map[string]runtime.Runtime, len(registry))
 	for name, registrar := range registry {
@@ -60,6 +69,8 @@ func New(ctx context.Context, client client.Client, indexer client.FieldIndexer,
 }
 
 func Runtimes() map[string]runtime.Runtime {
+	mu.RLock()
+	defer mu.RUnlock()
 	runtimesCopy := make(map[string]runtime.Runtime, len(runtimes))
 	for d, r := range runtimes {
 		runtimesCopy[d] = r
