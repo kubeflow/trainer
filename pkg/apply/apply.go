@@ -17,14 +17,13 @@ limitations under the License.
 package apply
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -166,20 +165,26 @@ func EnvVars(e ...corev1.EnvVar) []corev1ac.EnvVarApplyConfiguration {
 }
 
 func FromTypedObjWithFields[A any](typed client.Object, fields ...string) (*A, error) {
-	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(typed)
+	if typed == nil {
+		return nil, errors.New("cannot convert nil object")
+	}
+	raw, err := json.Marshal(typed)
 	if err != nil {
 		return nil, err
 	}
-	uObj, ok, err := unstructured.NestedFieldCopy(u, fields...)
-	if err != nil {
-		return nil, err
+	if bytes.Equal(raw, []byte("null")) {
+		return nil, errors.New("cannot convert nil object")
 	}
-	if !ok {
-		return nil, fmt.Errorf("%w: '.%s'", errorRequestedFieldPathNotFound, strings.Join(fields, "."))
-	}
-	raw, err := json.Marshal(uObj)
-	if err != nil {
-		return nil, err
+	for i, field := range fields {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf(".%s accessor error: %w", strings.Join(fields[:i+1], "."), err)
+		}
+		next, ok := obj[field]
+		if !ok {
+			return nil, fmt.Errorf("%w: '.%s'", errorRequestedFieldPathNotFound, strings.Join(fields, "."))
+		}
+		raw = next
 	}
 	var objApply *A
 	if err = json.Unmarshal(raw, &objApply); err != nil {
