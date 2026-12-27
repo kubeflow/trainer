@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -409,18 +410,48 @@ func TestReconcileFormatsErrorEventLiterally(t *testing.T) {
 	r.runtimes[jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef)] = &fakeRuntime{
 		newObjectsErr: longErr,
 	}
-	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(trainJob)})
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(trainJob)})
+	if !errors.Is(err, longErr) {
+		t.Fatalf("Expected error %v, got %v", longErr, err)
+	}
+	wantLongEvent := "Warning TrainJobResourcesCreationFailed TrainJob resources reconciliation failed: " + strings.Repeat("%s", 475) + " ..."
 	select {
 	case gotEvent := <-recorder.Events:
+		if gotEvent != wantLongEvent {
+			t.Errorf("Unexpected long event:\nwant: %q\ngot:  %q", wantLongEvent, gotEvent)
+		}
 		note := strings.TrimPrefix(gotEvent, "Warning TrainJobResourcesCreationFailed ")
 		if len(note) > 1024 {
 			t.Errorf("Expected event note <= 1024 bytes, got %d bytes", len(note))
 		}
-		if strings.Contains(note, "MISSING") {
-			t.Errorf("Expected event note not to contain printf artifacts, got %q", note[:min(len(note), 120)])
-		}
 	default:
 		t.Fatal("Expected a Warning event to be recorded for long error")
+	}
+
+	// Verify multibyte UTF-8 errors are truncated by bytes on a valid rune boundary.
+	multibyteErr := errors.New("a" + strings.Repeat("é", 600))
+	r.runtimes[jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef)] = &fakeRuntime{
+		newObjectsErr: multibyteErr,
+	}
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(trainJob)})
+	if !errors.Is(err, multibyteErr) {
+		t.Fatalf("Expected error %v, got %v", multibyteErr, err)
+	}
+	wantMultibyteNote := "TrainJob resources reconciliation failed: a" + strings.Repeat("é", 474) + " ..."
+	select {
+	case gotEvent := <-recorder.Events:
+		note := strings.TrimPrefix(gotEvent, "Warning TrainJobResourcesCreationFailed ")
+		if !utf8.ValidString(note) {
+			t.Errorf("Expected valid UTF-8 event note, got invalid UTF-8")
+		}
+		if len(note) > 1024 {
+			t.Errorf("Expected multibyte event note <= 1024 bytes, got %d bytes", len(note))
+		}
+		if note != wantMultibyteNote {
+			t.Errorf("Unexpected multibyte event note:\nwant len=%d %q\ngot  len=%d %q", len(wantMultibyteNote), wantMultibyteNote[:60], len(note), note[:min(len(note), 60)])
+		}
+	default:
+		t.Fatal("Expected a Warning event to be recorded for multibyte error")
 	}
 }
 
