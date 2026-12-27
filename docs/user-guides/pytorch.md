@@ -175,6 +175,7 @@ def fine_tune_qwen():
 
     # Configure the PyTorch training loop.
     for epoch in range(10):
+        train_loader.sampler.set_epoch(epoch)
         for batch_idx, batch in enumerate(train_loader):
             output = model(...)
             model.backward(output.loss)

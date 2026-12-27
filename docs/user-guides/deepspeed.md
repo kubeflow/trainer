@@ -210,6 +210,7 @@ def fine_tune_t5_deepspeed():
 
     # Start DeepSpeed training loop.
     for epoch in range(10):
+        train_loader.sampler.set_epoch(epoch)
         for batch_idx, batch in enumerate(train_loader):
             for key in batch.keys():
                 batch[key] = batch[key].to(os.environ["LOCAL_RANK"])
