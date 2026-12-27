@@ -44,3 +44,13 @@ tests:
             port: 11443
             targetPort: status-server
             protocol: TCP
+
+  - it: Should fail when the status server port conflicts with another Service port
+    set:
+      manager:
+        config:
+          statusServer:
+            port: 8443
+    asserts:
+      - failedTemplate:
+          errorMessage: "manager.config.statusServer.port 8443 conflicts with a port the manager Service already exposes (443 for the webhook, 8443 for metrics)"
