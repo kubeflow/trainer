@@ -107,6 +107,7 @@ def train_pytorch():
 
     # [5] Define the training loop.
     for epoch in range(3):
+        train_loader.sampler.set_epoch(epoch)
         for batch_idx, (inputs, labels) in enumerate(train_loader):
             # Attach tensors to the device.
             inputs, labels = inputs.to(device), labels.to(device)
