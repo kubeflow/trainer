@@ -73,4 +73,4 @@ tests:
     asserts:
       - matchRegex:
           path: data["runtimes.yaml"]
-          pattern: '(?s)- name: dataset-initializer.*volumeMounts:\s+- name: initializer\s+mountPath: /workspace.*volumes:\s+- name: initializer\s+emptyDir: \{\}'
+          pattern: 'volumeMounts:\s+- name: initializer\s+mountPath: /workspace\s+volumes:\s+- name: initializer\s+emptyDir: \{\}\s+- name: node\s+dependsOn:'
