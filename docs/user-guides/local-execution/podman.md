@@ -315,6 +315,12 @@ If `podman machine list` shows no machine, create one and start it in one step:
 podman machine init --now
 ```
 
+Podman 3.x doesn't have the `--now` option, so create the machine and start it separately:
+```bash
+podman machine init
+podman machine start
+```
+
 ### Socket Not Found (Linux)
 
 **Error**: `FileNotFoundError: [Errno 2] No such file or directory: '/run/user/1000/podman/podman.sock'`
