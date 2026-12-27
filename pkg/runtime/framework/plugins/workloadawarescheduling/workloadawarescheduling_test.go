@@ -674,7 +674,14 @@ func TestWorkload(t *testing.T) {
 				},
 			},
 			objs: []client.Object{
-				&schedulingv1beta1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "test-job-e2577dd78b", Namespace: metav1.NamespaceDefault}},
+				&schedulingv1beta1.Workload{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-job-e2577dd78b", Namespace: metav1.NamespaceDefault},
+					Spec: schedulingv1beta1.WorkloadSpec{
+						PodGroupTemplates: []schedulingv1beta1.PodGroupTemplate{
+							{Name: "test-job", SchedulingPolicy: schedulingv1beta1.PodGroupSchedulingPolicy{Gang: &schedulingv1beta1.GangSchedulingPolicy{MinCount: 2}}},
+						},
+					},
+				},
 			},
 			expectInfo: &runtime.Info{
 				RuntimePolicy: runtime.RuntimePolicy{Scheduling: &trainer.TrainingRuntimeScheduling{}},
@@ -706,6 +713,73 @@ func TestWorkload(t *testing.T) {
 					Spec: schedulingv1beta1.PodGroupSpec{
 						WorkloadRef:      &schedulingv1beta1.WorkloadReference{WorkloadName: "test-job-e2577dd78b", TemplateName: "test-job"},
 						SchedulingPolicy: schedulingv1beta1.PodGroupSchedulingPolicy{Gang: &schedulingv1beta1.GangSchedulingPolicy{MinCount: 2}},
+					},
+				},
+			},
+		},
+		"missing PodGroup uses existing Workload spec when recomputed spec differs": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").UID("uid").Obj(),
+			info: &runtime.Info{
+				RuntimePolicy: runtime.RuntimePolicy{Scheduling: &trainer.TrainingRuntimeScheduling{}},
+				TemplateSpec: runtime.TemplateSpec{
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+						jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).WithReplicas(1).
+							WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+								WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("recomputed-priority"))))),
+					),
+					PodSets: []runtime.PodSet{{Name: constants.Node, Count: ptr.To[int32](4)}},
+				},
+			},
+			objs: []client.Object{
+				&schedulingv1beta1.Workload{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-job-e2577dd78b", Namespace: metav1.NamespaceDefault},
+					Spec: schedulingv1beta1.WorkloadSpec{
+						PodGroupTemplates: []schedulingv1beta1.PodGroupTemplate{
+							{
+								Name:              "test-job",
+								SchedulingPolicy:  schedulingv1beta1.PodGroupSchedulingPolicy{Gang: &schedulingv1beta1.GangSchedulingPolicy{MinCount: 2}},
+								PriorityClassName: "stored-priority",
+							},
+						},
+					},
+				},
+			},
+			expectInfo: &runtime.Info{
+				RuntimePolicy: runtime.RuntimePolicy{Scheduling: &trainer.TrainingRuntimeScheduling{}},
+				TemplateSpec: runtime.TemplateSpec{
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(
+						jobsetv1alpha2ac.ReplicatedJob().WithName(constants.Node).WithReplicas(1).
+							WithTemplate(batchv1ac.JobTemplateSpec().WithSpec(batchv1ac.JobSpec().
+								WithTemplate(corev1ac.PodTemplateSpec().WithSpec(corev1ac.PodSpec().WithPriorityClassName("recomputed-priority"))))),
+					),
+					PodSets: []runtime.PodSet{
+						{
+							Name:            constants.Node,
+							Count:           ptr.To[int32](4),
+							SchedulingGroup: corev1ac.PodSchedulingGroup().WithPodGroupName("test-job-e2577dd78b-b6ff97ef4e"),
+						},
+					},
+				},
+			},
+			expectObjs: []apiruntime.Object{
+				&schedulingv1beta1.PodGroup{
+					TypeMeta: metav1.TypeMeta{APIVersion: schedulingv1beta1.SchemeGroupVersion.String(), Kind: "PodGroup"},
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-job-e2577dd78b-b6ff97ef4e",
+						Namespace: metav1.NamespaceDefault,
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion:         trainer.GroupVersion.String(),
+							Kind:               trainer.TrainJobKind,
+							Name:               "test-job",
+							UID:                "uid",
+							Controller:         ptr.To(true),
+							BlockOwnerDeletion: ptr.To(true),
+						}},
+					},
+					Spec: schedulingv1beta1.PodGroupSpec{
+						WorkloadRef:       &schedulingv1beta1.WorkloadReference{WorkloadName: "test-job-e2577dd78b", TemplateName: "test-job"},
+						SchedulingPolicy:  schedulingv1beta1.PodGroupSchedulingPolicy{Gang: &schedulingv1beta1.GangSchedulingPolicy{MinCount: 2}},
+						PriorityClassName: "stored-priority",
 					},
 				},
 			},
