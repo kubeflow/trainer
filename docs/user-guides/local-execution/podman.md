@@ -315,11 +315,13 @@ If `podman machine list` shows no machine, create one and start it in one step:
 podman machine init --now
 ```
 
-Podman 3.x doesn't have the `--now` option, so create the machine and start it separately:
+`--now` needs Podman 4.0 or later. On Podman 3.2 to 3.x, create the machine and start it separately:
 ```bash
 podman machine init
 podman machine start
 ```
+
+Podman releases before 3.2 don't have `podman machine`; upgrade Podman to use it.
 
 ### Socket Not Found (Linux)
 
