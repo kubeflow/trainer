@@ -132,7 +132,8 @@ class CacheInitializer(utils.DatasetProvider):
             )
         except ApiException as e:
             logging.error(f"Failed to get TrainJob {train_job_name}: {e}")
-            return
+            # Fail the initializer so the TrainJob does not start without a cache.
+            raise
 
         try:
             # Create ServiceAccount
@@ -341,6 +342,6 @@ class CacheInitializer(utils.DatasetProvider):
                 )
             except Exception as cleanup_error:
                 logging.error(f"Error cleaning up ServiceAccount: {cleanup_error}")
-            return
+            raise
 
         logging.info("Cache cluster creation completed")

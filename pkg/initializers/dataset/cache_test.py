@@ -400,8 +400,70 @@ def test_download_dataset_stops_when_train_job_lookup_fails():
             status=404, reason="NotFound"
         )
 
-        cache_initializer_instance.download_dataset()
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
 
         mock_core_v1.create_namespaced_service_account.assert_not_called()
         mock_custom_api.create_namespaced_custom_object.assert_not_called()
         mock_core_v1.create_namespaced_service.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failing_call",
+    [
+        "create_namespaced_service_account",
+        "create_namespaced_custom_object",
+        "create_namespaced_service",
+        "wait_for_leader_worker_set",
+    ],
+)
+def test_download_dataset_fails_when_cache_cluster_creation_fails(failing_call):
+    """A failed cache cluster creation fails the initializer instead of exiting 0."""
+    cache_initializer_instance = CacheInitializer()
+    config = {
+        "storage_uri": "cache://test_schema/test_table",
+        "train_job_name": "test-job",
+        "cache_image": "test-image:latest",
+        "iam_role": "arn:aws:iam::123456789012:role/test-role",
+        "metadata_loc": "s3://test-bucket/metadata",
+    }
+
+    with patch.object(utils, "get_config_from_env", return_value=config):
+        cache_initializer_instance.load_config()
+
+    with patch(
+        "pkg.initializers.dataset.cache.get_namespace", return_value="test-namespace"
+    ), patch("pkg.initializers.dataset.cache.config"), patch(
+        "pkg.initializers.dataset.cache.client"
+    ) as mock_client:
+        mock_core_v1 = MagicMock()
+        mock_custom_api = MagicMock()
+        mock_client.CoreV1Api.return_value = mock_core_v1
+        mock_client.CustomObjectsApi.return_value = mock_custom_api
+
+        error = ApiException(status=403, reason="Forbidden")
+        train_job = {
+            "apiVersion": "trainer.kubeflow.org/v1alpha1",
+            "kind": "TrainJob",
+            "metadata": {"name": "test-job", "uid": "test-uid"},
+        }
+        if failing_call == "wait_for_leader_worker_set":
+            mock_custom_api.get_namespaced_custom_object.side_effect = [
+                train_job,
+                error,
+            ]
+        else:
+            mock_custom_api.get_namespaced_custom_object.return_value = train_job
+            target = (
+                mock_custom_api
+                if failing_call == "create_namespaced_custom_object"
+                else mock_core_v1
+            )
+            getattr(target, failing_call).side_effect = error
+
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
+
+        mock_core_v1.delete_namespaced_service_account.assert_called_once_with(
+            name="test-job-cache", namespace="test-namespace"
+        )
