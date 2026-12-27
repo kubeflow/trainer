@@ -57,16 +57,16 @@ spec:
 
         ports:
         - name: health
-          containerPort: 8081
+          containerPort: {{ include "trainer.manager.healthPort" . }}
           protocol: TCP
         - name: metrics
-          containerPort: 8443
+          containerPort: {{ include "trainer.manager.metricsPort" . }}
           protocol: TCP
         - name: webhook
-          containerPort: 9443
+          containerPort: {{ include "trainer.manager.webhookPort" . }}
           protocol: TCP
         - name: status-server
-          containerPort: 10443
+          containerPort: {{ include "trainer.manager.statusServerPort" . }}
           protocol: TCP
 
         {{- with .Values.manager.env }}

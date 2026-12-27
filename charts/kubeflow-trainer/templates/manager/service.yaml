@@ -14,6 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */ -}}
 
+{{- $statusServerPort := include "trainer.manager.statusServerPort" . | atoi }}
+{{- if has $statusServerPort (list 443 8443) }}
+{{- fail (printf "manager.config.statusServer.port %d conflicts with a port the manager Service already exposes (443 for the webhook, 8443 for metrics)" $statusServerPort) }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -33,6 +37,7 @@ spec:
     protocol: TCP
     targetPort: webhook
   - name: status-server
-    port: 10443
+    {{- /* The controller injects this port into the status server URL of trainer Pods. */}}
+    port: {{ include "trainer.manager.statusServerPort" . }}
     targetPort: status-server
     protocol: TCP
