@@ -290,10 +290,18 @@ Containers are kept after the job finishes until you call `delete_job()`, so you
 podman ps -a --filter "label=kubeflow.org/job-name=<job-name>"
 podman inspect <job-name>-node-0
 podman logs <job-name>-node-0
-podman start <job-name>-node-0  # exec needs a running container
-podman exec -it <job-name>-node-0 /bin/bash
 podman --url unix:///tmp/podman.sock logs <job-name>-node-0
+# Copy files out of a finished container
+podman cp <job-name>-node-0:/path/in/container ./local-copy
 ```
+
+While the job is still running, you can open a shell in a node:
+
+```bash
+podman exec -it <job-name>-node-0 /bin/bash
+```
+
+Don't use `podman start` on a finished container to get a shell: it runs the training command again.
 
 ## Working with Runtimes
 

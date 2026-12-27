@@ -233,10 +233,17 @@ docker inspect <job-name>-node-0
 # View logs directly
 docker logs <job-name>-node-0
 
-# Execute commands in a stopped container
-docker start <job-name>-node-0
+# Copy files out of a finished container
+docker cp <job-name>-node-0:/path/in/container ./local-copy
+```
+
+While the job is still running, you can open a shell in a node:
+
+```bash
 docker exec -it <job-name>-node-0 /bin/bash
 ```
+
+Don't use `docker start` on a finished container to get a shell: it runs the training command again.
 
 ## Working with Runtimes
 
