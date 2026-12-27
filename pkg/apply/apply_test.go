@@ -21,12 +21,15 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
+	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 )
 
 func TestUpsertEnvVars(t *testing.T) {
@@ -591,10 +594,11 @@ func TestEnvVars(t *testing.T) {
 
 func TestFromTypedObjWithFields(t *testing.T) {
 	cases := map[string]struct {
-		input     client.Object
-		fields    []string
-		want      interface{}
-		wantError error
+		input      client.Object
+		fields     []string
+		want       interface{}
+		wantError  error
+		wantAnyErr bool
 	}{
 		"extract simple field from Pod": {
 			input: &corev1.Pod{
@@ -647,16 +651,50 @@ func TestFromTypedObjWithFields(t *testing.T) {
 			fields:    []string{"spec", "nonexistent"},
 			wantError: errorRequestedFieldPathNotFound,
 		},
+		"empty fields returns whole object": {
+			input: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "test-pod",
+				},
+			},
+			want: ptr.To(interface{}(map[string]interface{}{
+				"metadata": map[string]interface{}{
+					"name": "test-pod",
+				},
+				"spec": map[string]interface{}{
+					"containers": nil,
+				},
+				"status": map[string]interface{}{},
+			})),
+		},
+		"nil interface input returns error": {
+			input:      nil,
+			fields:     []string{"spec"},
+			wantAnyErr: true,
+		},
+		"typed nil input returns error": {
+			input:      (*corev1.Pod)(nil),
+			wantAnyErr: true,
+		},
+		"non-object intermediate field returns error": {
+			input: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "test-pod",
+				},
+			},
+			fields:     []string{"metadata", "name", "nested"},
+			wantAnyErr: true,
+		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if tc.wantError != nil {
+			if tc.wantError != nil || tc.wantAnyErr {
 				_, err := FromTypedObjWithFields[interface{}](tc.input, tc.fields...)
 				if err == nil {
-					t.Errorf("expected error %v but got none", tc.wantError)
+					t.Errorf("expected error but got none")
 				}
-				if !errors.Is(err, tc.wantError) {
+				if tc.wantError != nil && !errors.Is(err, tc.wantError) {
 					t.Errorf("expected error %v, got %v", tc.wantError, err)
 				}
 				return
@@ -758,5 +796,106 @@ func TestUpsertResourceClaims(t *testing.T) {
 				t.Errorf("Unexpected container resource claims (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func BenchmarkFromTypedObjWithFields(b *testing.B) {
+	jobSet := &jobsetv1alpha2.JobSet{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: jobsetv1alpha2.GroupVersion.String(),
+			Kind:       "JobSet",
+		},
+		Spec: jobsetv1alpha2.JobSetSpec{
+			ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{
+				{
+					Name:     "dataset-initializer",
+					Replicas: 1,
+					Template: batchv1.JobTemplateSpec{
+						Spec: batchv1.JobSpec{
+							Template: corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									Containers: []corev1.Container{
+										{
+											Name:  "dataset-initializer",
+											Image: "ghcr.io/kubeflow/trainer/dataset-initializer:latest",
+											Env: []corev1.EnvVar{
+												{Name: "STORAGE_URI", Value: "hf://tatsu-lab/alpaca"},
+											},
+											VolumeMounts: []corev1.VolumeMount{
+												{Name: "initializer", MountPath: "/workspace"},
+											},
+										},
+									},
+									Volumes: []corev1.Volume{
+										{Name: "initializer", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+									},
+								},
+							},
+						},
+					},
+				},
+				{
+					Name:     "node",
+					Replicas: 1,
+					Template: batchv1.JobTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{
+							Labels: map[string]string{"trainer.kubeflow.org/trainjob-ancestor-step": "trainer"},
+						},
+						Spec: batchv1.JobSpec{
+							Parallelism: ptr.To[int32](4),
+							Completions: ptr.To[int32](4),
+							Template: corev1.PodTemplateSpec{
+								ObjectMeta: metav1.ObjectMeta{
+									Labels:      map[string]string{"app": "trainer", "tier": "gpu"},
+									Annotations: map[string]string{"prometheus.io/scrape": "true"},
+								},
+								Spec: corev1.PodSpec{
+									Containers: []corev1.Container{
+										{
+											Name:    "node",
+											Image:   "ghcr.io/kubeflow/trainer/pytorch-cuda:latest",
+											Command: []string{"torchrun"},
+											Args:    []string{"--nproc_per_node=8", "train.py"},
+											Env: []corev1.EnvVar{
+												{Name: "NCCL_DEBUG", Value: "INFO"},
+												{Name: "OMP_NUM_THREADS", Value: "4"},
+												{Name: "MASTER_PORT", Value: "29500"},
+											},
+											Resources: corev1.ResourceRequirements{
+												Requests: corev1.ResourceList{
+													corev1.ResourceCPU:    resource.MustParse("8"),
+													corev1.ResourceMemory: resource.MustParse("32Gi"),
+												},
+												Limits: corev1.ResourceList{
+													corev1.ResourceCPU:    resource.MustParse("8"),
+													corev1.ResourceMemory: resource.MustParse("32Gi"),
+												},
+											},
+											VolumeMounts: []corev1.VolumeMount{
+												{Name: "initializer", MountPath: "/workspace"},
+												{Name: "shm", MountPath: "/dev/shm"},
+											},
+										},
+									},
+									Volumes: []corev1.Volume{
+										{Name: "initializer", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+										{Name: "shm", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		res, err := FromTypedObjWithFields[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](jobSet, "spec")
+		if err != nil || res == nil {
+			b.Fatalf("unexpected result: res=%v err=%v", res, err)
+		}
 	}
 }
