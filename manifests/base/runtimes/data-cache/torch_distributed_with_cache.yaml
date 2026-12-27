@@ -47,6 +47,12 @@ spec:
                           fieldRef:
                             apiVersion: v1
                             fieldPath: metadata.labels['jobset.sigs.k8s.io/jobset-name']
+                    volumeMounts:
+                      - name: initializer
+                        mountPath: /workspace
+                volumes:
+                  - name: initializer
+                    emptyDir: {}
       - name: node
         dependsOn:
           - name: dataset-initializer
