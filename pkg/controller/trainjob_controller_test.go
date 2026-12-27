@@ -518,3 +518,133 @@ func TestReconcileObjects(t *testing.T) {
 		})
 	}
 }
+
+func TestSetSuspendedCondition(t *testing.T) {
+	priorTime := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+
+	suspendedTrue := metav1.Condition{
+		Type:    trainer.TrainJobSuspended,
+		Status:  metav1.ConditionTrue,
+		Reason:  trainer.TrainJobSuspendedReason,
+		Message: constants.TrainJobSuspendedMessage,
+	}
+	suspendedFalse := metav1.Condition{
+		Type:    trainer.TrainJobSuspended,
+		Status:  metav1.ConditionFalse,
+		Reason:  trainer.TrainJobResumedReason,
+		Message: constants.TrainJobResumedMessage,
+	}
+	completeCondition := metav1.Condition{
+		Type:               trainer.TrainJobComplete,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Complete",
+		Message:            "TrainJob completed",
+		LastTransitionTime: priorTime,
+	}
+
+	withTransitionTime := func(cond metav1.Condition, ts metav1.Time) metav1.Condition {
+		cond.LastTransitionTime = ts
+		return cond
+	}
+
+	cases := map[string]struct {
+		trainJob       *trainer.TrainJob
+		wantConditions []metav1.Condition
+	}{
+		"nil suspend without prior condition leaves conditions empty": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").Obj(),
+		},
+		"false suspend without prior condition leaves conditions empty": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Suspend(false).
+				Obj(),
+		},
+		"suspend true adds Suspended=True condition": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Suspend(true).
+				Obj(),
+			wantConditions: []metav1.Condition{suspendedTrue},
+		},
+		"resume with explicit false transitions Suspended=True to Suspended=False": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Suspend(false).
+				Conditions(withTransitionTime(suspendedTrue, priorTime)).
+				Obj(),
+			wantConditions: []metav1.Condition{suspendedFalse},
+		},
+		"resume with nil suspend transitions Suspended=True to Suspended=False": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Conditions(withTransitionTime(suspendedTrue, priorTime)).
+				Obj(),
+			wantConditions: []metav1.Condition{suspendedFalse},
+		},
+		"re-suspend transitions Suspended=False back to Suspended=True": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Suspend(true).
+				Conditions(withTransitionTime(suspendedFalse, priorTime)).
+				Obj(),
+			wantConditions: []metav1.Condition{suspendedTrue},
+		},
+		"repeated suspend true preserves LastTransitionTime": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Suspend(true).
+				Conditions(withTransitionTime(suspendedTrue, priorTime)).
+				Obj(),
+			wantConditions: []metav1.Condition{withTransitionTime(suspendedTrue, priorTime)},
+		},
+		"repeated false after resume preserves LastTransitionTime": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Suspend(false).
+				Conditions(withTransitionTime(suspendedFalse, priorTime)).
+				Obj(),
+			wantConditions: []metav1.Condition{withTransitionTime(suspendedFalse, priorTime)},
+		},
+		"repeated nil after resume preserves LastTransitionTime": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Conditions(withTransitionTime(suspendedFalse, priorTime)).
+				Obj(),
+			wantConditions: []metav1.Condition{withTransitionTime(suspendedFalse, priorTime)},
+		},
+		"unrelated conditions are preserved across suspend/resume transitions": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Suspend(false).
+				Conditions(completeCondition, withTransitionTime(suspendedTrue, priorTime)).
+				Obj(),
+			wantConditions: []metav1.Condition{completeCondition, suspendedFalse},
+		},
+		"unrelated conditions are preserved when suspend is unset": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-trainjob").
+				Conditions(completeCondition).
+				Obj(),
+			wantConditions: []metav1.Condition{completeCondition},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			setSuspendedCondition(tc.trainJob)
+			after := time.Now()
+
+			if diff := cmp.Diff(tc.wantConditions, tc.trainJob.Status.Conditions,
+				cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime"),
+			); len(diff) != 0 {
+				t.Fatalf("Unexpected TrainJob conditions (-want, +got): \n%s", diff)
+			}
+
+			for i, wantCond := range tc.wantConditions {
+				gotCond := tc.trainJob.Status.Conditions[i]
+				if wantCond.LastTransitionTime.IsZero() {
+					if !gotCond.LastTransitionTime.After(priorTime.Time) || gotCond.LastTransitionTime.After(after) {
+						t.Errorf("Expected condition %q LastTransitionTime (%v) to be in (%v, %v]",
+							wantCond.Type, gotCond.LastTransitionTime, priorTime, after)
+					}
+					continue
+				}
+				if !gotCond.LastTransitionTime.Equal(&wantCond.LastTransitionTime) {
+					t.Errorf("Expected condition %q LastTransitionTime = %v, got %v",
+						wantCond.Type, wantCond.LastTransitionTime, gotCond.LastTransitionTime)
+				}
+			}
+		})
+	}
+}
