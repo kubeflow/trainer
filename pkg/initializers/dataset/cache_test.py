@@ -149,7 +149,7 @@ def test_load_config(test_name, test_config, expected):
 
 
 @pytest.mark.parametrize(
-    "test_name, test_case",
+    ("test_name", "test_case"),
     [
         (
             "Full configuration with all substitutions",
@@ -210,10 +210,75 @@ def test_load_config(test_name, test_config, expected):
                 "expected_train_job_name": "required-job",
             },
         ),
+        (
+            "Service failure stops before the LeaderWorkerSet",
+            {
+                "config": {
+                    "storage_uri": "cache://test_schema/test_table",
+                    "train_job_name": "service-failure-job",
+                    "cache_image": "test-image:latest",
+                    "iam_role": "arn:aws:iam::123456789012:role/test-role",
+                    "metadata_loc": "s3://test-bucket/metadata",
+                },
+                "expected_train_job_name": "service-failure-job",
+                "service_status": 403,
+                "expected_error": ApiException,
+                "expect_lws_created": False,
+                "expect_service_account_deleted": True,
+                "expect_rollback_precondition": True,
+            },
+        ),
+        (
+            "A ServiceAccount this attempt did not create survives the failure",
+            {
+                "config": {
+                    "storage_uri": "cache://test_schema/test_table",
+                    "train_job_name": "preexisting-sa-job",
+                    "cache_image": "test-image:latest",
+                    "iam_role": "arn:aws:iam::123456789012:role/test-role",
+                    "metadata_loc": "s3://test-bucket/metadata",
+                },
+                "expected_train_job_name": "preexisting-sa-job",
+                "service_account_status": 409,
+                "service_status": 403,
+                "expected_error": ApiException,
+                "expect_lws_created": False,
+            },
+        ),
+        (
+            "A LeaderWorkerSet create failure keeps the ServiceAccount",
+            {
+                "config": {
+                    "storage_uri": "cache://test_schema/test_table",
+                    "train_job_name": "lws-failure-job",
+                    "cache_image": "test-image:latest",
+                    "iam_role": "arn:aws:iam::123456789012:role/test-role",
+                    "metadata_loc": "s3://test-bucket/metadata",
+                },
+                "expected_train_job_name": "lws-failure-job",
+                "lws_create_status": 500,
+                "expected_error": ApiException,
+            },
+        ),
+        (
+            "A LeaderWorkerSet that never becomes ready keeps the ServiceAccount",
+            {
+                "config": {
+                    "storage_uri": "cache://test_schema/test_table",
+                    "train_job_name": "lws-not-ready-job",
+                    "cache_image": "test-image:latest",
+                    "iam_role": "arn:aws:iam::123456789012:role/test-role",
+                    "metadata_loc": "s3://test-bucket/metadata",
+                },
+                "expected_train_job_name": "lws-not-ready-job",
+                "lws_ready_status": 500,
+                "expected_error": ApiException,
+            },
+        ),
     ],
 )
 def test_download_dataset(test_name, test_case):
-    """Test cache cluster creation with different configurations"""
+    """Test cache cluster creation across configurations and API outcomes"""
 
     print(f"Running test: {test_name}")
 
@@ -253,20 +318,80 @@ def test_download_dataset(test_name, test_case):
             "status": {"conditions": [{"type": "Available", "status": "True"}]}
         }
 
-        # Set side_effect to return training job first, then ready LWS status
+        # First call reads the TrainJob, the next one the LeaderWorkerSet status.
+        lws_ready_status = test_case.get("lws_ready_status")
+        lws_lookup = (
+            mock_lws_ready
+            if lws_ready_status is None
+            else ApiException(
+                status=lws_ready_status, reason="LeaderWorkerSetLookupFailed"
+            )
+        )
         mock_custom_api.get_namespaced_custom_object.side_effect = [
-            mock_training_job,  # First call for training job
-            mock_lws_ready,  # Second call for LWS status check
+            mock_training_job,
+            lws_lookup,
         ]
 
+        service_account_status = test_case.get("service_account_status")
+        if service_account_status is None:
+            mock_core_v1.create_namespaced_service_account.return_value = MagicMock(
+                metadata=MagicMock(uid="sa-uid-123")
+            )
+        else:
+            mock_core_v1.create_namespaced_service_account.side_effect = ApiException(
+                status=service_account_status, reason="AlreadyExists"
+            )
+
+        service_status = test_case.get("service_status")
+        if service_status is not None:
+            mock_core_v1.create_namespaced_service.side_effect = ApiException(
+                status=service_status, reason="ServiceCreateFailed"
+            )
+
+        lws_create_status = test_case.get("lws_create_status")
+        if lws_create_status is not None:
+            mock_custom_api.create_namespaced_custom_object.side_effect = ApiException(
+                status=lws_create_status,
+                reason="LeaderWorkerSetCreateFailed",
+            )
+
         # Execute cache cluster creation
-        cache_initializer_instance.download_dataset()
+        expected_error = test_case.get("expected_error")
+        if expected_error is None:
+            cache_initializer_instance.download_dataset()
+        else:
+            with pytest.raises(expected_error):
+                cache_initializer_instance.download_dataset()
 
         # Verify Kubernetes client calls were made
         mock_config.load_incluster_config.assert_called_once()
         mock_client.ApiClient.assert_called_once()
         mock_client.CoreV1Api.assert_called_once_with(mock_api_client)
         mock_client.CustomObjectsApi.assert_called_once_with(mock_api_client)
+
+        mock_core_v1.create_namespaced_service.assert_called_once()
+
+        if test_case.get("expect_lws_created", True):
+            mock_custom_api.create_namespaced_custom_object.assert_called_once()
+        else:
+            mock_custom_api.create_namespaced_custom_object.assert_not_called()
+
+        if test_case.get("expect_service_account_deleted", False):
+            mock_core_v1.delete_namespaced_service_account.assert_called_once()
+        else:
+            mock_core_v1.delete_namespaced_service_account.assert_not_called()
+
+        if test_case.get("expect_rollback_precondition", False):
+            # The rollback carries the UID the create returned, so it can only
+            # delete the ServiceAccount this attempt made.
+            mock_client.V1Preconditions.assert_called_once_with(uid="sa-uid-123")
+            mock_client.V1DeleteOptions.assert_called_once_with(
+                preconditions=mock_client.V1Preconditions.return_value
+            )
+            delete_kwargs = (
+                mock_core_v1.delete_namespaced_service_account.call_args.kwargs
+            )
+            assert delete_kwargs.get("body") is mock_client.V1DeleteOptions.return_value
 
     print("Test execution completed")
 
@@ -400,7 +525,8 @@ def test_download_dataset_stops_when_train_job_lookup_fails():
             status=404, reason="NotFound"
         )
 
-        cache_initializer_instance.download_dataset()
+        with pytest.raises(ApiException):
+            cache_initializer_instance.download_dataset()
 
         mock_core_v1.create_namespaced_service_account.assert_not_called()
         mock_custom_api.create_namespaced_custom_object.assert_not_called()
