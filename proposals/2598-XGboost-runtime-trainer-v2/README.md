@@ -199,10 +199,9 @@ type MLPolicySource struct {
 }
 
 // XGBoostMLPolicySource represents an XGBoost runtime configuration.
-// The number of workers per node is automatically derived from container GPU resources:
-//   - GPU training: 1 worker per GPU (from resourcesPerNode)
-//   - CPU training: 1 worker per node
-// DMLC_NUM_WORKER = numNodes × workersPerNode (where workersPerNode = GPU count or 1)
+// Each node pod runs a single XGBoost worker process, so DMLC_NUM_WORKER = numNodes.
+// On CPU nodes the worker uses all cores via XGBoost's multi-threading (nthread);
+// on GPU nodes it uses one GPU per worker.
 type XGBoostMLPolicySource struct {
     // Empty for initial implementation.
     // Future: TrackerPort, TrackerTimeout can be added here.
@@ -230,15 +229,13 @@ The plugin injects XGBoost's native collective/Rabit environment variables:
 
 **How `DMLC_NUM_WORKER` is calculated:**
 ```
-DMLC_NUM_WORKER = numNodes × workersPerNode
-
-where workersPerNode:
-  - GPU training: number of GPUs per node (from container limits)
-  - CPU training: 1
+DMLC_NUM_WORKER = numNodes
 ```
 
-- **CPU Training:** Typically 1 worker per node (XGBoost uses multi-threading within a process)
-- **GPU Training:** 1 worker per GPU (XGBoost 2.0+ uses one GPU per worker process)
+Each node pod runs a single worker process whose rank is `DMLC_TASK_ID` (the Job completion index), so the worker count equals the number of nodes.
+
+- **CPU Training:** one worker per node; XGBoost parallelizes across cores within the process (`nthread`).
+- **GPU Training:** one worker per node, using one GPU per worker.
 
 ---
 
@@ -252,7 +249,7 @@ XGBoost has two levels of parallelism:
 | **Inter-worker** | Distributed coordination across workers | Collective/Rabit (this KEP) |
 
 > [!IMPORTANT]
-> **XGBoost 2.0+ Architecture:** The deprecated `n_gpus` parameter was removed. Modern XGBoost uses **one worker process per GPU**. This means `DMLC_NUM_WORKER = numNodes × workersPerNode` (where `workersPerNode` is derived from GPU count or defaults to 1).
+> **XGBoost 2.0+ Architecture:** The deprecated `n_gpus` parameter was removed; modern XGBoost uses one GPU per worker process. Each node pod runs a single worker, so `DMLC_NUM_WORKER = numNodes`. Running multiple workers per node would require starting more than one process per pod, which is out of scope here.
 
 #### CPU Training
 
@@ -271,15 +268,15 @@ spec:
 #### GPU Training
 
 - Set `device="cuda"` in XGBoost params
-- **One worker per GPU** (XGBoost 2.0+ removed the deprecated `n_gpus` parameter)
-- `numWorkersPerNode` is **auto-derived** from container GPU resources when not set
+- **One worker per node**, using one GPU per worker
+- Give each node a single GPU and scale out with `numNodes`; extra GPUs on a node are not used
 
 ```yaml
-# GPU training: 2 nodes × 4 GPUs each = 8 workers total
+# GPU training: 2 nodes, one worker (one GPU) per node = 2 workers total
 spec:
   mlPolicy:
     numNodes: 2
-    xgboost: {}  # numWorkersPerNode auto-derived from container resources
+    xgboost: {}
   template:
     spec:
       replicatedJobs:
@@ -292,14 +289,14 @@ spec:
                     - name: node
                       resources:
                         limits:
-                          nvidia.com/gpu: 4  # Auto-derives numWorkersPerNode=4
+                          nvidia.com/gpu: 1  # One GPU per worker
 ```
 
-| Configuration | numNodes | numWorkersPerNode | DMLC_NUM_WORKER |
-|:--------------|:---------|:------------------|:----------------|
-| 4 nodes, CPU-only | 4 | 1 | 4 |
-| 2 nodes, 4 GPUs each | 2 | 4 | 8 |
-| 1 node, 8 GPUs | 1 | 8 | 8 |
+| Configuration | numNodes | DMLC_NUM_WORKER |
+|:--------------|:---------|:----------------|
+| 4 nodes, CPU-only | 4 | 4 |
+| 2 nodes, one GPU each | 2 | 2 |
+| 1 node, one GPU | 1 | 1 |
 
 ```python
 # CPU training
@@ -399,7 +396,7 @@ spec:
     numNodes: 4
 ```
 
-**GPU Training (multi-node, multi-GPU):**
+**GPU Training (2 nodes, one GPU per node):**
 ```yaml
 apiVersion: trainer.kubeflow.org/v2alpha1
 kind: TrainJob
@@ -411,12 +408,11 @@ spec:
   trainer:
     image: ghcr.io/kubeflow/xgboost-gpu:latest
     command: ["python", "train.py"]
-    numNodes: 2                    # Number of nodes
+    numNodes: 2                    # One worker per node → DMLC_NUM_WORKER=2
     resourcesPerNode:
       limits:
-        nvidia.com/gpu: 4          # 4 GPUs per node → auto-derives numWorkersPerNode=4
-# Total workers = 2 nodes × 4 GPUs = 8 (auto-calculated)
-# Note: numWorkersPerNode is automatically derived from GPU resources
+        nvidia.com/gpu: 1          # One GPU per worker
+# To use more GPUs, increase numNodes; extra GPUs on a node are not used
 ```
 
 ---
@@ -454,14 +450,10 @@ XGBoost Plugin:
 │   ├── Guard: Return early if XGBoost policy not configured
 │   ├── Override numNodes from TrainJob if specified
 │   │
-│   ├── Derive numWorkersPerNode:
-│   │   ├── If explicitly set → use that value
-│   │   └── Else → numWorkersPerNode = max(1, gpuCount)
-│   │
-│   ├── Calculate: totalWorkers = numNodes × numWorkersPerNode
+│   ├── One worker process per node pod
 │   │
 │   └── Inject DMLC_* environment variables:
-│       ├── DMLC_NUM_WORKER = totalWorkers
+│       ├── DMLC_NUM_WORKER = numNodes
 │       ├── DMLC_TASK_ID = JOB_COMPLETION_INDEX (pod index from JobSet)
 │       ├── DMLC_TRACKER_URI = <trainjob>-node-0-0.<trainjob>
 │       └── DMLC_TRACKER_PORT = 9091
@@ -544,8 +536,7 @@ Provide runnable notebook examples demonstrating how to create and run XGBoost t
 |:----------|:------|
 | `pkg/runtime/framework/plugins/xgboost/xgboost_test.go` | Validate environment variable injection |
 | | Test `numNodes` override from TrainJob |
-| | Test `numWorkersPerNode` for multi-GPU scenarios |
-| | Verify `DMLC_NUM_WORKER = numNodes × numWorkersPerNode` |
+| | Verify `DMLC_NUM_WORKER = numNodes` (one worker per node) |
 | | Verify tracker URI format generation |
 | | Ensure reserved env validation works |
 
@@ -574,8 +565,8 @@ Provide runnable notebook examples demonstrating how to create and run XGBoost t
 // XGBoostMLPolicySource represents an XGBoost runtime configuration.
 // Future iteration - add tracker configuration options for advanced use cases.
 type XGBoostMLPolicySource struct {
-    // NumWorkersPerNode specifies the number of worker processes per node.
-    // Already implemented - see Design Details section.
+    // NumWorkersPerNode would allow more than one worker process per node.
+    // Not implemented: each node pod currently runs a single worker.
     NumWorkersPerNode *int32 `json:"numWorkersPerNode,omitempty"`
 
     // TrackerPort overrides the default Rabit tracker port.
