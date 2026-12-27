@@ -61,6 +61,7 @@ type Volcano struct {
 }
 
 var _ framework.EnforcePodGroupPolicyPlugin = (*Volcano)(nil)
+var _ framework.CustomValidationPlugin = (*Volcano)(nil)
 var _ framework.ComponentBuilderPlugin = (*Volcano)(nil)
 var _ framework.ComponentDeleterPlugin = (*Volcano)(nil)
 var _ framework.WatchExtensionPlugin = (*Volcano)(nil)
@@ -100,11 +101,12 @@ func (v *Volcano) Validate(ctx context.Context, info *runtime.Info, _, newObj *t
 	specPath := field.NewPath("spec")
 
 	// Validate queue (must not be empty if explicitly set)
-	if queue, ok := info.Annotations[volcanov1beta1.QueueNameAnnotationKey]; ok {
-		if queue == "" {
-			allErrs = append(allErrs, field.Invalid(specPath.Child("annotations").Key(volcanov1beta1.QueueNameAnnotationKey),
-				queue, "Volcano queue name must not be empty"))
-		}
+	if queue, ok := info.Annotations[volcanov1beta1.QueueNameAnnotationKey]; ok && queue == "" {
+		allErrs = append(allErrs, field.Invalid(
+			queueAnnotationFieldPath(specPath, newObj),
+			queue,
+			"Volcano queue name must not be empty",
+		))
 	}
 
 	// Validate priorityClassName from the Pod template
@@ -128,6 +130,24 @@ func (v *Volcano) Validate(ctx context.Context, info *runtime.Info, _, newObj *t
 	}
 
 	return nil, allErrs
+}
+
+// queueAnnotationFieldPath returns the TrainJob field path that set the empty Volcano queue annotation,
+// checking runtimePatches in reverse order since later patches override earlier ones and the runtime template.
+func queueAnnotationFieldPath(specPath *field.Path, trainJob *trainer.TrainJob) *field.Path {
+	for i := len(trainJob.Spec.RuntimePatches) - 1; i >= 0; i-- {
+		patch := trainJob.Spec.RuntimePatches[i]
+		if patch.TrainingRuntimeSpec == nil || patch.TrainingRuntimeSpec.Template == nil ||
+			patch.TrainingRuntimeSpec.Template.Metadata == nil {
+			continue
+		}
+		if _, ok := patch.TrainingRuntimeSpec.Template.Metadata.Annotations[volcanov1beta1.QueueNameAnnotationKey]; ok {
+			return specPath.Child("runtimePatches").Index(i).
+				Child("trainingRuntimeSpec", "template", "metadata", "annotations").
+				Key(volcanov1beta1.QueueNameAnnotationKey)
+		}
+	}
+	return specPath.Child("runtimeRef")
 }
 
 func (v *Volcano) EnforcePodGroupPolicy(info *runtime.Info, trainJob *trainer.TrainJob) error {
