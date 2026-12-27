@@ -800,6 +800,55 @@ func TestValidate(t *testing.T) {
 				),
 			},
 		},
+		"queue annotation overridden to empty in later runtimePatch": {
+			info: runtime.NewInfo(
+				runtime.WithPodGroupPolicy(&trainer.PodGroupPolicy{
+					PodGroupPolicySource: trainer.PodGroupPolicySource{
+						Volcano: &trainer.VolcanoPodGroupPolicySource{},
+					},
+				}),
+				runtime.WithAnnotations(map[string]string{
+					volcanov1beta1.QueueNameAnnotationKey: "",
+				}),
+			),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "test-manager-0",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Metadata: &metav1.ObjectMeta{
+									Annotations: map[string]string{
+										volcanov1beta1.QueueNameAnnotationKey: "x",
+									},
+								},
+							},
+						},
+					},
+					{
+						Manager: "test-manager-1",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Metadata: &metav1.ObjectMeta{
+									Annotations: map[string]string{
+										volcanov1beta1.QueueNameAnnotationKey: "",
+									},
+								},
+							},
+						},
+					},
+				}).
+				Obj(),
+			wantError: field.ErrorList{
+				field.Invalid(
+					field.NewPath("spec", "runtimePatches").Index(1).
+						Child("trainingRuntimeSpec", "template", "metadata", "annotations").
+						Key(volcanov1beta1.QueueNameAnnotationKey),
+					"",
+					"Volcano queue name must not be empty",
+				),
+			},
+		},
 		"priorityClassName does not exist": {
 			info: runtime.NewInfo(
 				runtime.WithPodGroupPolicy(&trainer.PodGroupPolicy{
