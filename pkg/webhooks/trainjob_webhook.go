@@ -22,6 +22,7 @@ import (
 	"fmt"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -131,11 +132,13 @@ func (w *TrainJobValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *
 	log := ctrl.LoggerFrom(ctx).WithName("trainJob-webhook")
 	log.V(5).Info("Validating update", "TrainJob", klog.KObj(newObj))
 
-	// spec.trainer is immutable, but spec.runtimePatches entries can still be appended on update,
-	// so only reject an update that introduces DRA fields; a TrainJob created with them while the
-	// gate was enabled stays updatable (e.g. suspend) after the gate is disabled.
-	if !features.Enabled(features.TrainJobDynamicResourceAllocation) && usesDRA(newObj) && !usesDRA(oldObj) {
-		return nil, draFieldPaths(newObj).ToAggregate()
+	// spec.trainer is immutable, but spec.runtimePatches entries can still be added or edited on
+	// update while suspended, so reject any newly introduced or modified DRA fields while the gate
+	// is disabled; existing unchanged DRA fields stay updatable (e.g. suspend).
+	if !features.Enabled(features.TrainJobDynamicResourceAllocation) {
+		if errs := addedOrModifiedDRAFieldPaths(oldObj, newObj); len(errs) > 0 {
+			return nil, errs.ToAggregate()
+		}
 	}
 
 	runtimeRefGK := runtime.RuntimeRefToRuntimeRegistryKey(newObj.Spec.RuntimeRef)
@@ -156,12 +159,90 @@ func usesDRA(trainJob *trainer.TrainJob) bool {
 	return len(trainjob.ResourceClaimsPaths(trainJob)) > 0 || len(trainjob.ContainerResourceClaimsPaths(trainJob)) > 0
 }
 
+const draGateDisabledMsg = "TrainJobDynamicResourceAllocation feature gate is disabled"
+
 // draFieldPaths returns field.Forbidden errors for every DRA field set on the TrainJob.
 func draFieldPaths(trainJob *trainer.TrainJob) field.ErrorList {
 	var allErrs field.ErrorList
-	msg := "TrainJobDynamicResourceAllocation feature gate is disabled"
 	for _, path := range append(trainjob.ResourceClaimsPaths(trainJob), trainjob.ContainerResourceClaimsPaths(trainJob)...) {
-		allErrs = append(allErrs, field.Forbidden(path, msg))
+		allErrs = append(allErrs, field.Forbidden(path, draGateDisabledMsg))
 	}
 	return allErrs
+}
+
+type runtimePatchPodSpecKey struct {
+	manager  string
+	rJobName string
+}
+
+// addedOrModifiedDRAFieldPaths returns field.Forbidden errors for DRA fields on newObj that were
+// not already present with the same value on oldObj.
+func addedOrModifiedDRAFieldPaths(oldObj, newObj *trainer.TrainJob) field.ErrorList {
+	var allErrs field.ErrorList
+
+	if newObj.Spec.Trainer != nil && len(newObj.Spec.Trainer.ResourceClaimsPerNode) > 0 {
+		if oldObj.Spec.Trainer == nil || !sameNamedClaims(oldObj.Spec.Trainer.ResourceClaimsPerNode, newObj.Spec.Trainer.ResourceClaimsPerNode, func(c trainer.TrainerResourceClaim) string { return c.Name }) {
+			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "trainer", "resourceClaimsPerNode"), draGateDisabledMsg))
+		}
+	}
+
+	oldPodSpecs := make(map[runtimePatchPodSpecKey]*trainer.PodSpecPatch)
+	trainjob.ForEachRuntimePatchPodSpec(oldObj, func(_ *field.Path, manager, rJobName string, podSpec *trainer.PodSpecPatch) {
+		oldPodSpecs[runtimePatchPodSpecKey{manager: manager, rJobName: rJobName}] = podSpec
+	})
+
+	trainjob.ForEachRuntimePatchPodSpec(newObj, func(podSpecPath *field.Path, manager, rJobName string, podSpec *trainer.PodSpecPatch) {
+		oldPodSpec := oldPodSpecs[runtimePatchPodSpecKey{manager: manager, rJobName: rJobName}]
+		if len(podSpec.ResourceClaims) > 0 {
+			if oldPodSpec == nil || !sameNamedClaims(oldPodSpec.ResourceClaims, podSpec.ResourceClaims, func(c corev1.PodResourceClaim) string { return c.Name }) {
+				allErrs = append(allErrs, field.Forbidden(podSpecPath.Child("resourceClaims"), draGateDisabledMsg))
+			}
+		}
+		var oldContainers, oldInitContainers []trainer.ContainerPatch
+		if oldPodSpec != nil {
+			oldContainers = oldPodSpec.Containers
+			oldInitContainers = oldPodSpec.InitContainers
+		}
+		allErrs = append(allErrs, addedOrModifiedContainerDRAErrors(oldContainers, podSpec.Containers, podSpecPath.Child("containers"))...)
+		allErrs = append(allErrs, addedOrModifiedContainerDRAErrors(oldInitContainers, podSpec.InitContainers, podSpecPath.Child("initContainers"))...)
+	})
+
+	return allErrs
+}
+
+func addedOrModifiedContainerDRAErrors(oldContainers, newContainers []trainer.ContainerPatch, fldPath *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+	oldByName := make(map[string]*trainer.ContainerPatch, len(oldContainers))
+	for i := range oldContainers {
+		oldByName[oldContainers[i].Name] = &oldContainers[i]
+	}
+	for i, c := range newContainers {
+		if c.Resources == nil || len(c.Resources.Claims) == 0 {
+			continue
+		}
+		oldC := oldByName[c.Name]
+		if oldC == nil || oldC.Resources == nil || !sameNamedClaims(oldC.Resources.Claims, c.Resources.Claims, func(c corev1.ResourceClaim) string { return c.Name }) {
+			allErrs = append(allErrs, field.Forbidden(fldPath.Index(i).Child("resources", "claims"), draGateDisabledMsg))
+		}
+	}
+	return allErrs
+}
+
+// sameNamedClaims reports whether two DRA claim lists hold the same entries, matched by name.
+// The lists are maps keyed by name, so their order carries no meaning.
+func sameNamedClaims[T any](oldClaims, newClaims []T, name func(T) string) bool {
+	if len(oldClaims) != len(newClaims) {
+		return false
+	}
+	oldByName := make(map[string]T, len(oldClaims))
+	for _, c := range oldClaims {
+		oldByName[name(c)] = c
+	}
+	for _, c := range newClaims {
+		old, ok := oldByName[name(c)]
+		if !ok || !equality.Semantic.DeepEqual(old, c) {
+			return false
+		}
+	}
+	return true
 }
