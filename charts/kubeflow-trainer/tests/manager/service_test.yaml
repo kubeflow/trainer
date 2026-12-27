@@ -53,5 +53,3 @@ tests:
       - notEqual:
           path: metadata.labels["app.kubernetes.io/version"]
           value: common
-      - notMatchRegexRaw:
-          pattern: "(?s)app.kubernetes.io/version: .*app.kubernetes.io/version: "

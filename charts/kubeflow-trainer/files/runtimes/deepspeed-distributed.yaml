@@ -16,8 +16,7 @@ kind: ClusterTrainingRuntime
 metadata:
   name: deepspeed-distributed
   labels:
-    trainer.kubeflow.org/framework: deepspeed
-    {{- include "trainer.mergeLabels" (list .Values.runtimes.commonLabels (fromYaml (include "trainer.labels" .))) | nindent 4 }}
+    {{- include "trainer.mergeLabels" (list .Values.runtimes.commonLabels (dict "trainer.kubeflow.org/framework" "deepspeed") (fromYaml (include "trainer.labels" .))) | nindent 4 }}
 spec:
   mlPolicy:
     numNodes: 1

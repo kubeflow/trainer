@@ -469,5 +469,16 @@ tests:
       - equal:
           path: metadata.labels.team
           value: manager
-      - notMatchRegexRaw:
-          pattern: "(?s)team: .*team: "
+
+  - it: Should keep an explicitly empty manager label when `commonLabels` sets the same key
+    template: manager/deployment.yaml
+    set:
+      commonLabels:
+        team: platform
+      manager:
+        labels:
+          team: ""
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: ""

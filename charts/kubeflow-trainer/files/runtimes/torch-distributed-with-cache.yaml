@@ -16,8 +16,7 @@ kind: ClusterTrainingRuntime
 metadata:
   name: torch-distributed-with-cache
   labels:
-    trainer.kubeflow.org/framework: torch
-    {{- include "trainer.mergeLabels" (list .Values.runtimes.commonLabels (fromYaml (include "trainer.labels" .))) | nindent 4 }}
+    {{- include "trainer.mergeLabels" (list .Values.runtimes.commonLabels (dict "trainer.kubeflow.org/framework" "torch") (fromYaml (include "trainer.labels" .))) | nindent 4 }}
 spec:
   mlPolicy:
     numNodes: 1

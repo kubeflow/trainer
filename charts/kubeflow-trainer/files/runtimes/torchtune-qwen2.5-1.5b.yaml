@@ -16,8 +16,7 @@ kind: ClusterTrainingRuntime
 metadata:
   name: torchtune-qwen2.5-1.5b
   labels:
-    trainer.kubeflow.org/framework: torchtune
-    {{- include "trainer.mergeLabels" (list .Values.runtimes.commonLabels (fromYaml (include "trainer.labels" .))) | nindent 4 }}
+    {{- include "trainer.mergeLabels" (list .Values.runtimes.commonLabels (dict "trainer.kubeflow.org/framework" "torchtune") (fromYaml (include "trainer.labels" .))) | nindent 4 }}
 spec:
   mlPolicy:
     numNodes: 1

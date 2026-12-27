@@ -65,13 +65,18 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 
 {{/*
 Renders a list of label maps as one map, so that a key set in more than one of them
-appears once. For each key, the first map in the list that sets it wins: pass the
-chart's own labels before commonLabels so that commonLabels cannot change them.
+appears once. For each key, the first map in the list that sets it wins, even when its
+value is empty: pass the chart's own labels before commonLabels so that commonLabels
+cannot change them.
 */}}
 {{- define "trainer.mergeLabels" -}}
 {{- $labels := dict }}
 {{- range . }}
-{{- $labels = merge $labels (deepCopy (. | default dict)) }}
+{{- range $key, $value := (. | default dict) }}
+{{- if not (hasKey $labels $key) }}
+{{- $_ := set $labels $key $value }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- toYaml $labels }}
 {{- end }}
