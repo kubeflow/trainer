@@ -396,7 +396,7 @@ spec:
     numNodes: 4
 ```
 
-**GPU Training (multi-node, multi-GPU):**
+**GPU Training (2 nodes, one GPU per node):**
 ```yaml
 apiVersion: trainer.kubeflow.org/v2alpha1
 kind: TrainJob
@@ -408,12 +408,11 @@ spec:
   trainer:
     image: ghcr.io/kubeflow/xgboost-gpu:latest
     command: ["python", "train.py"]
-    numNodes: 2                    # Number of nodes
+    numNodes: 2                    # One worker per node → DMLC_NUM_WORKER=2
     resourcesPerNode:
       limits:
-        nvidia.com/gpu: 4          # 4 GPUs per node → auto-derives numWorkersPerNode=4
-# Total workers = 2 nodes × 4 GPUs = 8 (auto-calculated)
-# Note: numWorkersPerNode is automatically derived from GPU resources
+        nvidia.com/gpu: 1          # One GPU per worker
+# To use more GPUs, increase numNodes; extra GPUs on a node are not used
 ```
 
 ---
