@@ -47,6 +47,18 @@ repos:
         name: cargo check (data_cache)
         files: ^pkg/data_cache/.*\.rs$
         args: [--manifest-path, pkg/data_cache/Cargo.toml]
+  # Keep revs and shfmt args in sync with SHFMT_VERSION/SHELLCHECK_VERSION/SHFMT_OPTIONS in the Makefile.
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: v3.13.1-1
+    hooks:
+      - id: shfmt
+        # Overriding args replaces the hook's default [--write], so it must be repeated here.
+        args: [--write, --indent, "2", --case-indent, --space-redirects]
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        files: \.sh$
 exclude: |
   (?x)^(
     docs/images/.*|

@@ -86,7 +86,7 @@ EXTRA_PACKAGES=(
   volcano.sh/apis/pkg/apis/scheduling/v1beta1
 )
 
-go run ${OPENAPI_PKG}/cmd/openapi-gen \
+go run "${OPENAPI_PKG}/cmd/openapi-gen" \
   --go-header-file "${TRAINER_ROOT}/hack/boilerplate/boilerplate.go.txt" \
   --output-pkg "${TRAINER_PKG}/pkg/apis/trainer/v1alpha1" \
   --output-dir "${TRAINER_ROOT}/pkg/apis/trainer/v1alpha1" \
@@ -97,4 +97,4 @@ go run ${OPENAPI_PKG}/cmd/openapi-gen \
 
 # Generating OpenAPI Swagger for Kubeflow Trainer.
 echo "Generate OpenAPI Swagger for Kubeflow Trainer"
-go run hack/swagger/main.go >api/openapi-spec/swagger.json
+go run hack/swagger/main.go > api/openapi-spec/swagger.json
