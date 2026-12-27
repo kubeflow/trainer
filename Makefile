@@ -274,29 +274,6 @@ golangci-lint: golangci-lint-install golangci-lint-kal ## Run golangci-lint to v
 	$(GOLANGCI_LINT) run --timeout 5m $(LINT_PKG)
 	$(GOLANGCI_LINT_KAL) run -v --config $(PROJECT_DIR)/.golangci-kal.yml
 
-# Keep shfmt options in sync with the shfmt hook args in .pre-commit-config.yaml.
-SHFMT_OPTIONS ?= --indent 2 --case-indent --space-redirects
-SHELLCHECK_OPTIONS ?=
-LIST_SHELL_SCRIPTS := git ls-files -z '*.sh'
-
-.PHONY: shell-fmt
-shell-fmt: $(SHFMT) ## Format shell scripts with shfmt.
-	@if [ -n "$$($(LIST_SHELL_SCRIPTS) | tr -d '\0')" ]; then \
-		$(LIST_SHELL_SCRIPTS) | xargs -0 $(SHFMT) --write --list $(SHFMT_OPTIONS); \
-	fi
-
-.PHONY: shell-fmt-check
-shell-fmt-check: $(SHFMT) ## Check shell script formatting without modifying files.
-	@if [ -n "$$($(LIST_SHELL_SCRIPTS) | tr -d '\0')" ]; then \
-		$(LIST_SHELL_SCRIPTS) | xargs -0 $(SHFMT) --diff $(SHFMT_OPTIONS); \
-	fi
-
-.PHONY: shell-lint
-shell-lint: $(SHELLCHECK) ## Lint shell scripts with shellcheck.
-	@if [ -n "$$($(LIST_SHELL_SCRIPTS) | tr -d '\0')" ]; then \
-		$(LIST_SHELL_SCRIPTS) | xargs -0 $(SHELLCHECK) $(SHELLCHECK_OPTIONS); \
-	fi
-
 # Instructions to run tests.
 .PHONY: test
 test: ## Run Go unit test.
@@ -351,6 +328,30 @@ PAPERMILL_TIMEOUT=900
 .PHONY: test-e2e-notebook
 test-e2e-notebook: ## Run Jupyter Notebook with Papermill.
 	NOTEBOOK_INPUT=$(NOTEBOOK_INPUT) NOTEBOOK_OUTPUT=$(NOTEBOOK_OUTPUT) PAPERMILL_PARAMS="$(PAPERMILL_PARAMS)" PAPERMILL_TIMEOUT=$(PAPERMILL_TIMEOUT) ./hack/e2e-run-notebook.sh
+
+##@ Shell Linting
+
+# shfmt options: 2-space indent, indent switch cases, space after redirect operators.
+# Keep in sync with the shfmt hook args in .pre-commit-config.yaml.
+SHFMT_OPTIONS ?= --indent 2 --case-indent --space-redirects
+
+# Extra shellcheck options, e.g. SHELLCHECK_OPTIONS=--severity=warning to ignore info/style findings.
+SHELLCHECK_OPTIONS ?=
+
+# All tracked shell scripts, NUL-delimited so paths with spaces are handled.
+LIST_SHELL_SCRIPTS := git ls-files -z '*.sh'
+
+.PHONY: shell-fmt
+shell-fmt: $(SHFMT) ## Format shell scripts with shfmt.
+	@$(LIST_SHELL_SCRIPTS) | xargs -0 -r $(SHFMT) --write --list $(SHFMT_OPTIONS)
+
+.PHONY: shell-fmt-check
+shell-fmt-check: $(SHFMT) ## Check shell script formatting without modifying files.
+	@$(LIST_SHELL_SCRIPTS) | xargs -0 -r $(SHFMT) --diff $(SHFMT_OPTIONS)
+
+.PHONY: shell-lint
+shell-lint: $(SHELLCHECK) ## Lint shell scripts with shellcheck.
+	@$(LIST_SHELL_SCRIPTS) | xargs -0 -r $(SHELLCHECK) $(SHELLCHECK_OPTIONS)
 
 ##@ Documentation
 
