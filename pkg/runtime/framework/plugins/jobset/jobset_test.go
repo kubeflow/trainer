@@ -1721,6 +1721,53 @@ func TestValidate(t *testing.T) {
 					fmt.Sprintf("must not have container that doesn't exist in the runtime job %s", constants.Node)),
 			},
 		},
+		"runtimePatches set a finalizer in the Pod template metadata": {
+			info: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(
+							jobsetv1alpha2ac.ReplicatedJob().
+								WithName(constants.Node).
+								WithTemplate(batchv1ac.JobTemplateSpec().
+									WithSpec(batchv1ac.JobSpec().
+										WithTemplate(corev1ac.PodTemplateSpec().
+											WithSpec(corev1ac.PodSpec().
+												WithContainers(corev1ac.Container().WithName(constants.Node)),
+											),
+										),
+									),
+								),
+						),
+				},
+			},
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "test.io/manager",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Spec: &trainer.JobSetSpecPatch{
+									ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+										Name: constants.Node,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Metadata: &metav1.ObjectMeta{Finalizers: []string{"example.com/finalizer"}},
+												},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+				}).Obj(),
+			wantError: field.ErrorList{
+				field.Forbidden(runtimePatchesPath.Index(0).Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+					Child("template", "spec", "template", "metadata", "finalizers"),
+					"only labels and annotations can be set in a runtime patch metadata"),
+			},
+		},
 		"runtimePatches contain envs for reserved container": {
 			info: &runtime.Info{
 				TemplateSpec: runtime.TemplateSpec{
@@ -3835,6 +3882,100 @@ func TestValidate(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.wantWarnings, warnings); len(diff) != 0 {
 				t.Errorf("Unexpected warnings from Validate (-want, +got): %s", diff)
+			}
+		})
+	}
+}
+
+func TestValidateRuntimePatchesMetadata(t *testing.T) {
+	const msg = "only labels and annotations can be set in a runtime patch metadata"
+	templatePath := runtimePatchesPath.Index(0).Child("trainingRuntimeSpec", "template")
+	jobTemplatePath := templatePath.Child("spec", "replicatedJobs").Index(0).Child("template")
+	podTemplatePath := jobTemplatePath.Child("spec", "template")
+	patch := func(manager string, jobSet, job, pod *metav1.ObjectMeta) trainer.RuntimePatch {
+		return trainer.RuntimePatch{
+			Manager: manager,
+			TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+				Template: &trainer.JobSetTemplatePatch{
+					Metadata: jobSet,
+					Spec: &trainer.JobSetSpecPatch{
+						ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+							Name: constants.Node,
+							Template: &trainer.JobTemplatePatch{
+								Metadata: job,
+								Spec: &trainer.JobSpecPatch{
+									Template: &trainer.PodTemplatePatch{Metadata: pod},
+								},
+							},
+						}},
+					},
+				},
+			},
+		}
+	}
+	labelsAndAnnotations := &metav1.ObjectMeta{
+		Labels:      map[string]string{"key": "value"},
+		Annotations: map[string]string{"key": "value"},
+	}
+	trainJob := func(patches ...trainer.RuntimePatch) *trainer.TrainJob {
+		return utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").RuntimePatches(patches).Obj()
+	}
+
+	cases := map[string]struct {
+		oldObj    *trainer.TrainJob
+		newObj    *trainer.TrainJob
+		wantError field.ErrorList
+	}{
+		"labels and annotations are allowed at every level": {
+			newObj: trainJob(patch("test.io/manager", labelsAndAnnotations, labelsAndAnnotations, labelsAndAnnotations)),
+		},
+		"patch without template is ignored": {
+			newObj: trainJob(trainer.RuntimePatch{Manager: "test.io/manager"}),
+		},
+		"name, namespace and finalizers are rejected at every level": {
+			newObj: trainJob(patch("test.io/manager",
+				&metav1.ObjectMeta{Name: "jobset"},
+				&metav1.ObjectMeta{Namespace: "other", Finalizers: []string{"example.com/job"}},
+				&metav1.ObjectMeta{Name: "pod", Finalizers: []string{"example.com/pod"}, Labels: map[string]string{"key": "value"}},
+			)),
+			wantError: field.ErrorList{
+				field.Forbidden(templatePath.Child("metadata", "name"), msg),
+				field.Forbidden(jobTemplatePath.Child("metadata", "namespace"), msg),
+				field.Forbidden(jobTemplatePath.Child("metadata", "finalizers"), msg),
+				field.Forbidden(podTemplatePath.Child("metadata", "name"), msg),
+				field.Forbidden(podTemplatePath.Child("metadata", "finalizers"), msg),
+			},
+		},
+		"other metadata fields are rejected": {
+			newObj: trainJob(patch("test.io/manager", &metav1.ObjectMeta{GenerateName: "jobset-"}, nil, nil)),
+			wantError: field.ErrorList{
+				field.Forbidden(templatePath.Child("metadata"), msg),
+			},
+		},
+		"unchanged patch is allowed on update": {
+			oldObj: trainJob(patch("test.io/manager", nil, nil, &metav1.ObjectMeta{Finalizers: []string{"example.com/pod"}})),
+			newObj: trainJob(patch("test.io/manager", nil, nil, &metav1.ObjectMeta{Finalizers: []string{"example.com/pod"}})),
+		},
+		"changed patch is rejected on update": {
+			oldObj: trainJob(patch("test.io/manager", nil, nil, &metav1.ObjectMeta{Finalizers: []string{"example.com/pod"}})),
+			newObj: trainJob(patch("test.io/manager", nil, nil, &metav1.ObjectMeta{Finalizers: []string{"example.com/other"}})),
+			wantError: field.ErrorList{
+				field.Forbidden(podTemplatePath.Child("metadata", "finalizers"), msg),
+			},
+		},
+		"same patch from another manager is rejected on update": {
+			oldObj: trainJob(patch("test.io/manager", nil, nil, &metav1.ObjectMeta{Finalizers: []string{"example.com/pod"}})),
+			newObj: trainJob(patch("other.io/manager", nil, nil, &metav1.ObjectMeta{Finalizers: []string{"example.com/pod"}})),
+			wantError: field.ErrorList{
+				field.Forbidden(podTemplatePath.Child("metadata", "finalizers"), msg),
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			errs := validateRuntimePatchesMetadata(tc.oldObj, tc.newObj)
+			if diff := cmp.Diff(tc.wantError, errs); len(diff) != 0 {
+				t.Errorf("Unexpected error from validateRuntimePatchesMetadata (-want, +got): %s", diff)
 			}
 		})
 	}
