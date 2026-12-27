@@ -329,9 +329,10 @@ func validatePatchMetadata(path *field.Path, metadata *metav1.ObjectMeta) field.
 	if len(metadata.Finalizers) > 0 {
 		allErrs = append(allErrs, field.Forbidden(path.Child("finalizers"), msg))
 	}
-	rest := metadata.DeepCopy()
+	// A shallow copy is enough: rest is only compared, never modified in place.
+	rest := *metadata
 	rest.Labels, rest.Annotations, rest.Name, rest.Namespace, rest.Finalizers = nil, nil, "", "", nil
-	if !equality.Semantic.DeepEqual(*rest, metav1.ObjectMeta{}) {
+	if !equality.Semantic.DeepEqual(rest, metav1.ObjectMeta{}) {
 		allErrs = append(allErrs, field.Forbidden(path, msg))
 	}
 	return allErrs

@@ -666,6 +666,39 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 						Obj()
 				},
 				testingutil.BeForbiddenError()),
+			ginkgo.Entry("Should succeed to create TrainJob with labels and annotations in RuntimePatches metadata",
+				func() *trainer.TrainJob {
+					meta := &metav1.ObjectMeta{Labels: map[string]string{"example.com/key": "value"}, Annotations: map[string]string{"example.com/key": "value"}}
+					return testingutil.MakeTrainJobWrapper(ns.Name, "patch-metadata-labels").
+						RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						RuntimePatches(runtimePatchWithMetadata(meta, meta, meta)).
+						Obj()
+				},
+				gomega.Succeed()),
+			ginkgo.Entry("Should fail to create TrainJob with name in RuntimePatches JobSet metadata",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "patch-metadata-name").
+						RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						RuntimePatches(runtimePatchWithMetadata(&metav1.ObjectMeta{Name: "other"}, nil, nil)).
+						Obj()
+				},
+				testingutil.BeForbiddenError()),
+			ginkgo.Entry("Should fail to create TrainJob with namespace in RuntimePatches Job metadata",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "patch-metadata-namespace").
+						RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						RuntimePatches(runtimePatchWithMetadata(nil, &metav1.ObjectMeta{Namespace: "other"}, nil)).
+						Obj()
+				},
+				testingutil.BeForbiddenError()),
+			ginkgo.Entry("Should fail to create TrainJob with finalizers in RuntimePatches Pod metadata",
+				func() *trainer.TrainJob {
+					return testingutil.MakeTrainJobWrapper(ns.Name, "patch-metadata-finalizers").
+						RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+						RuntimePatches(runtimePatchWithMetadata(nil, nil, &metav1.ObjectMeta{Finalizers: []string{"example.com/finalizer"}})).
+						Obj()
+				},
+				testingutil.BeForbiddenError()),
 			ginkgo.Entry("Should succeed to create TrainJob with valid terminationGracePeriodSeconds in RuntimePatches",
 				func() *trainer.TrainJob {
 					return testingutil.MakeTrainJobWrapper(ns.Name, "valid-termination-grace-period").
@@ -1146,3 +1179,27 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 		)
 	})
 })
+
+// runtimePatchWithMetadata returns a runtime patch that sets the given metadata on the JobSet,
+// the node Job, and the node Pod templates.
+func runtimePatchWithMetadata(jobSet, job, pod *metav1.ObjectMeta) []trainer.RuntimePatch {
+	return []trainer.RuntimePatch{{
+		Manager: "acme.io/manager",
+		TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+			Template: &trainer.JobSetTemplatePatch{
+				Metadata: jobSet,
+				Spec: &trainer.JobSetSpecPatch{
+					ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+						Name: constants.Node,
+						Template: &trainer.JobTemplatePatch{
+							Metadata: job,
+							Spec: &trainer.JobSpecPatch{
+								Template: &trainer.PodTemplatePatch{Metadata: pod},
+							},
+						},
+					}},
+				},
+			},
+		},
+	}}
+}
