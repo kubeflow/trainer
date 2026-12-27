@@ -19,8 +19,10 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -354,6 +356,103 @@ func (f *fakeRuntime) NewObjects(context.Context, *trainer.TrainJob) ([]apirunti
 func (f *fakeRuntime) DeleteObjects(context.Context, *trainer.TrainJob) ([]client.Object, error) {
 	f.deleteObjectsCalled = true
 	return f.objsToDelete, f.deleteObjectsErr
+}
+
+func (f *fakeRuntime) TrainJobStatus(context.Context, *trainer.TrainJob) (*trainer.TrainJobStatus, error) {
+	return nil, nil
+}
+
+// TestReconcileFormatsErrorEventLiterally verifies that percent sequences in a
+// reconciliation error are emitted verbatim rather than interpreted as printf verbs
+// by Eventf (which corrupts the note and can expand it past the 1024-byte Event limit).
+func TestReconcileFormatsErrorEventLiterally(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "event-format-job").
+		RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+		Obj()
+
+	cli := utiltesting.NewClientBuilder().
+		WithObjects(trainJob).
+		WithStatusSubresource(trainJob).
+		Build()
+
+	recorder := events.NewFakeRecorder(1)
+	reconcileErr := errors.New("invalid value %s at 100% progress (%20encoded)")
+	r := &TrainJobReconciler{
+		client:   cli,
+		recorder: recorder,
+		clock:    clocktesting.NewFakePassiveClock(time.Now()),
+		runtimes: map[string]jobruntimes.Runtime{
+			jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef): &fakeRuntime{
+				newObjectsErr: reconcileErr,
+			},
+		},
+	}
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(trainJob)})
+	if !errors.Is(err, reconcileErr) {
+		t.Fatalf("Expected error %v, got %v", reconcileErr, err)
+	}
+
+	wantEvent := "Warning TrainJobResourcesCreationFailed TrainJob resources reconciliation failed: " + reconcileErr.Error()
+	select {
+	case gotEvent := <-recorder.Events:
+		if gotEvent != wantEvent {
+			t.Errorf("Unexpected event:\nwant: %q\ngot:  %q", wantEvent, gotEvent)
+		}
+	default:
+		t.Fatal("Expected a Warning event to be recorded")
+	}
+
+	// Verify truncation bound cannot be defeated by repeated format verbs.
+	longErr := errors.New(strings.Repeat("%s", 500))
+	r.runtimes[jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef)] = &fakeRuntime{
+		newObjectsErr: longErr,
+	}
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(trainJob)})
+	if !errors.Is(err, longErr) {
+		t.Fatalf("Expected error %v, got %v", longErr, err)
+	}
+	wantLongEvent := "Warning TrainJobResourcesCreationFailed TrainJob resources reconciliation failed: " + strings.Repeat("%s", 475) + " ..."
+	select {
+	case gotEvent := <-recorder.Events:
+		if gotEvent != wantLongEvent {
+			t.Errorf("Unexpected long event:\nwant: %q\ngot:  %q", wantLongEvent, gotEvent)
+		}
+		note := strings.TrimPrefix(gotEvent, "Warning TrainJobResourcesCreationFailed ")
+		if len(note) > 1024 {
+			t.Errorf("Expected event note <= 1024 bytes, got %d bytes", len(note))
+		}
+	default:
+		t.Fatal("Expected a Warning event to be recorded for long error")
+	}
+
+	// Verify multibyte UTF-8 errors are truncated by bytes on a valid rune boundary.
+	multibyteErr := errors.New("a" + strings.Repeat("é", 600))
+	r.runtimes[jobruntimes.RuntimeRefToRuntimeRegistryKey(trainJob.Spec.RuntimeRef)] = &fakeRuntime{
+		newObjectsErr: multibyteErr,
+	}
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(trainJob)})
+	if !errors.Is(err, multibyteErr) {
+		t.Fatalf("Expected error %v, got %v", multibyteErr, err)
+	}
+	wantMultibyteNote := "TrainJob resources reconciliation failed: a" + strings.Repeat("é", 474) + " ..."
+	select {
+	case gotEvent := <-recorder.Events:
+		note := strings.TrimPrefix(gotEvent, "Warning TrainJobResourcesCreationFailed ")
+		if !utf8.ValidString(note) {
+			t.Errorf("Expected valid UTF-8 event note, got invalid UTF-8")
+		}
+		if len(note) > 1024 {
+			t.Errorf("Expected multibyte event note <= 1024 bytes, got %d bytes", len(note))
+		}
+		if note != wantMultibyteNote {
+			t.Errorf("Unexpected multibyte event note:\nwant len=%d %q\ngot  len=%d %q", len(wantMultibyteNote), wantMultibyteNote[:60], len(note), note[:min(len(note), 60)])
+		}
+	default:
+		t.Fatal("Expected a Warning event to be recorded for multibyte error")
+	}
 }
 
 // TestReconcileObjects covers the branch between materializing new objects and cleaning up

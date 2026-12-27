@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -118,12 +119,17 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// TODO (astefanutti): the error should be surfaced in the TrainJob status to indicate
 			//  the creation of the runtime resources failed and the TrainJob is backed off until
 			//  the next retry attempt.
-			// The event message is truncated to stay within the maximum length limit (1024 chars).
-			message := fmt.Sprintf("TrainJob resources reconciliation failed: %.950v", err.Error())
-			if len(err.Error()) > 950 {
-				message = fmt.Sprintf("%s ...", message)
+			// Truncate by bytes on a UTF-8 rune boundary to stay within the 1024-byte limit.
+			msg := err.Error()
+			if len(msg) > 950 {
+				cut := 950
+				for cut > 0 && !utf8.RuneStart(msg[cut]) {
+					cut--
+				}
+				msg = msg[:cut] + " ..."
 			}
-			r.recorder.Eventf(&trainJob, nil, corev1.EventTypeWarning, "TrainJobResourcesCreationFailed", "Reconciling", message)
+			message := "TrainJob resources reconciliation failed: " + msg
+			r.recorder.Eventf(&trainJob, nil, corev1.EventTypeWarning, "TrainJobResourcesCreationFailed", "Reconciling", "%s", message)
 		}
 		if statusErr := setTrainJobStatus(ctx, runtime, &trainJob); statusErr != nil {
 			err = errors.Join(err, statusErr)
