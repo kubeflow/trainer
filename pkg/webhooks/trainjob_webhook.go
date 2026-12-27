@@ -22,6 +22,7 @@ import (
 	"fmt"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -180,7 +181,7 @@ func addedOrModifiedDRAFieldPaths(oldObj, newObj *trainer.TrainJob) field.ErrorL
 	var allErrs field.ErrorList
 
 	if newObj.Spec.Trainer != nil && len(newObj.Spec.Trainer.ResourceClaimsPerNode) > 0 {
-		if oldObj.Spec.Trainer == nil || !equality.Semantic.DeepEqual(oldObj.Spec.Trainer.ResourceClaimsPerNode, newObj.Spec.Trainer.ResourceClaimsPerNode) {
+		if oldObj.Spec.Trainer == nil || !sameNamedClaims(oldObj.Spec.Trainer.ResourceClaimsPerNode, newObj.Spec.Trainer.ResourceClaimsPerNode, func(c trainer.TrainerResourceClaim) string { return c.Name }) {
 			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "trainer", "resourceClaimsPerNode"), draGateDisabledMsg))
 		}
 	}
@@ -193,7 +194,7 @@ func addedOrModifiedDRAFieldPaths(oldObj, newObj *trainer.TrainJob) field.ErrorL
 	trainjob.ForEachRuntimePatchPodSpec(newObj, func(podSpecPath *field.Path, manager, rJobName string, podSpec *trainer.PodSpecPatch) {
 		oldPodSpec := oldPodSpecs[runtimePatchPodSpecKey{manager: manager, rJobName: rJobName}]
 		if len(podSpec.ResourceClaims) > 0 {
-			if oldPodSpec == nil || !equality.Semantic.DeepEqual(oldPodSpec.ResourceClaims, podSpec.ResourceClaims) {
+			if oldPodSpec == nil || !sameNamedClaims(oldPodSpec.ResourceClaims, podSpec.ResourceClaims, func(c corev1.PodResourceClaim) string { return c.Name }) {
 				allErrs = append(allErrs, field.Forbidden(podSpecPath.Child("resourceClaims"), draGateDisabledMsg))
 			}
 		}
@@ -220,9 +221,28 @@ func addedOrModifiedContainerDRAErrors(oldContainers, newContainers []trainer.Co
 			continue
 		}
 		oldC := oldByName[c.Name]
-		if oldC == nil || oldC.Resources == nil || !equality.Semantic.DeepEqual(oldC.Resources.Claims, c.Resources.Claims) {
+		if oldC == nil || oldC.Resources == nil || !sameNamedClaims(oldC.Resources.Claims, c.Resources.Claims, func(c corev1.ResourceClaim) string { return c.Name }) {
 			allErrs = append(allErrs, field.Forbidden(fldPath.Index(i).Child("resources", "claims"), draGateDisabledMsg))
 		}
 	}
 	return allErrs
+}
+
+// sameNamedClaims reports whether two DRA claim lists hold the same entries, matched by name.
+// The lists are maps keyed by name, so their order carries no meaning.
+func sameNamedClaims[T any](oldClaims, newClaims []T, name func(T) string) bool {
+	if len(oldClaims) != len(newClaims) {
+		return false
+	}
+	oldByName := make(map[string]T, len(oldClaims))
+	for _, c := range oldClaims {
+		oldByName[name(c)] = c
+	}
+	for _, c := range newClaims {
+		old, ok := oldByName[name(c)]
+		if !ok || !equality.Semantic.DeepEqual(old, c) {
+			return false
+		}
+	}
+	return true
 }
