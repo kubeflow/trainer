@@ -1502,6 +1502,8 @@ func TestEnforceMLPolicyPodSetCounts(t *testing.T) {
 	cases := map[string]struct {
 		runtimeNumNodes   int32
 		runLauncherAsNode bool
+		withoutLauncher   bool
+		trainJobNumNodes  *int32
 		wantNodeCount     int32
 	}{
 		"runtime numNodes includes the launcher when runLauncherAsNode is true": {
@@ -1512,6 +1514,19 @@ func TestEnforceMLPolicyPodSetCounts(t *testing.T) {
 		"runtime numNodes is the node count with a separate launcher": {
 			runtimeNumNodes: 3,
 			wantNodeCount:   3,
+		},
+		"runtime numNodes is kept when the runtime does not have a launcher": {
+			runtimeNumNodes:   1,
+			runLauncherAsNode: true,
+			withoutLauncher:   true,
+			wantNodeCount:     1,
+		},
+		"TrainJob numNodes is kept when the runtime does not have a launcher": {
+			runtimeNumNodes:   1,
+			runLauncherAsNode: true,
+			withoutLauncher:   true,
+			trainJobNumNodes:  ptr.To[int32](1),
+			wantNodeCount:     1,
 		},
 	}
 	for name, tc := range cases {
@@ -1535,7 +1550,12 @@ func TestEnforceMLPolicyPodSetCounts(t *testing.T) {
 					},
 				},
 			}
-			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").Obj()
+			if tc.withoutLauncher {
+				info.TemplateSpec.PodSets = info.TemplateSpec.PodSets[1:]
+			}
+			trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
+				Trainer(&trainer.Trainer{NumNodes: tc.trainJobNumNodes}).
+				Obj()
 			if err := p.(framework.EnforceMLPolicyPlugin).EnforceMLPolicy(info, trainJob); err != nil {
 				t.Fatalf("Unexpected error from EnforceMLPolicy: %v", err)
 			}
