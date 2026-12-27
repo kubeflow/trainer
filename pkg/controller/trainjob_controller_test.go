@@ -44,6 +44,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	jobruntimes "github.com/kubeflow/trainer/v2/pkg/runtime"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
+	"github.com/kubeflow/trainer/v2/pkg/util/trainjob"
 )
 
 // TestReconcileDeadline covers the activeDeadlineSeconds arithmetic in isolation.
@@ -290,6 +291,62 @@ func TestReconcileDeadlineDeletesCheckedJobSet(t *testing.T) {
 	wantPreconditions := &metav1.Preconditions{UID: ptr.To(types.UID("checked-jobset-uid"))}
 	if diff := cmp.Diff(wantPreconditions, gotPreconditions); len(diff) != 0 {
 		t.Errorf("Unexpected JobSet delete preconditions (-want, +got): \n%s", diff)
+	}
+}
+
+// TestReconcileDeadlineRetriesFailedJobSetGet checks that a failed read of the JobSet after the
+// deadline leaves the TrainJob unfinished and requeues it, so that the JobSet is still deleted
+// once the read succeeds.
+func TestReconcileDeadlineRetriesFailedJobSetGet(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	created := metav1.NewTime(time.Now().Truncate(time.Second))
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+		UID("deadline-job-uid").
+		CreationTimestamp(created).
+		ActiveDeadlineSeconds(60).
+		Obj()
+	jobSet := utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").
+		ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "deadline-job", "deadline-job-uid").
+		Obj()
+
+	failGet := true
+	cli := utiltesting.NewClientBuilder().
+		WithObjects(trainJob, jobSet).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*jobsetv1alpha2.JobSet); ok && failGet {
+					return apierrors.NewServiceUnavailable("unavailable")
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	r := &TrainJobReconciler{
+		client:    cli,
+		apiReader: cli,
+		clock:     clocktesting.NewFakePassiveClock(created.Add(61 * time.Second)),
+	}
+
+	gotResult := r.reconcileDeadline(ctx, trainJob)
+	if diff := cmp.Diff(ctrl.Result{RequeueAfter: time.Second}, gotResult); len(diff) != 0 {
+		t.Errorf("Unexpected ctrl.Result after a failed JobSet get (-want, +got): \n%s", diff)
+	}
+	if trainjob.IsTrainJobFinished(trainJob) {
+		t.Errorf("Expected the TrainJob to stay unfinished after a failed JobSet get, got conditions: %v", trainJob.Status.Conditions)
+	}
+
+	failGet = false
+	gotResult = r.reconcileDeadline(ctx, trainJob)
+	if diff := cmp.Diff(ctrl.Result{}, gotResult); len(diff) != 0 {
+		t.Errorf("Unexpected ctrl.Result after the JobSet get succeeds (-want, +got): \n%s", diff)
+	}
+	if !trainjob.IsTrainJobFinished(trainJob) {
+		t.Errorf("Expected the TrainJob to be failed after the deadline, got conditions: %v", trainJob.Status.Conditions)
+	}
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(jobSet), &jobsetv1alpha2.JobSet{}); !apierrors.IsNotFound(err) {
+		t.Errorf("Expected the JobSet to be deleted, got error: %v", err)
 	}
 }
 

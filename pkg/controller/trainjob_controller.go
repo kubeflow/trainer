@@ -200,17 +200,21 @@ func (r *TrainJobReconciler) reconcileDeadline(ctx context.Context, trainJob *tr
 			"activeDeadlineSeconds", trainJob.Spec.ActiveDeadlineSeconds,
 			"startTime", startTime,
 			"deadline", deadline)
+		// Read the JobSet before the TrainJob is marked as failed, so that a failed read is
+		// retried on the next reconcile and does not leave the JobSet Pods running.
+		jobSet := &jobsetv1alpha2.JobSet{}
+		err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet)
+		if client.IgnoreNotFound(err) != nil {
+			ctrl.LoggerFrom(ctx).V(2).Info("Failed to get JobSet after deadline exceeded, retrying", "error", err)
+			return ctrl.Result{RequeueAfter: 1 * time.Second}
+		}
 		setFailedCondition(trainJob, constants.TrainJobDeadlineExceededMessage, trainer.TrainJobDeadlineExceededReason)
+		if err != nil {
+			return ctrl.Result{}
+		}
 		// TODO(#3833): a failed JobSet delete is only logged here and never retried, since the
 		// TrainJob is already Failed on the next reconcile. Moving this deletion to a JobSet
 		// ComponentDeleterPlugin would let reconcileObjects retry it.
-		jobSet := &jobsetv1alpha2.JobSet{}
-		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet); err != nil {
-			if client.IgnoreNotFound(err) != nil {
-				ctrl.LoggerFrom(ctx).V(2).Info("Failed to get JobSet after deadline exceeded", "error", err)
-			}
-			return ctrl.Result{}
-		}
 		// Only delete the JobSet that this TrainJob controls, not another one with the same name.
 		if !metav1.IsControlledBy(jobSet, trainJob) {
 			return ctrl.Result{}

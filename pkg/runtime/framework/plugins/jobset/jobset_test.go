@@ -2337,6 +2337,7 @@ func TestValidate(t *testing.T) {
 				}).
 				Obj(),
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				UID("test-uid").
 				Suspend(true).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
@@ -2366,6 +2367,13 @@ func TestValidate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
 					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.TrainJobKind,
+						Name:       "test",
+						UID:        "test-uid",
+						Controller: ptr.To(true),
+					}},
 				},
 				Status: jobsetv1alpha2.JobSetStatus{
 					ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{
@@ -4019,7 +4027,16 @@ func TestBuild(t *testing.T) {
 			wantError: fmt.Errorf("%w: %s/test-job", errorJobSetNotControlledByTrainJob, metav1.NamespaceDefault),
 		},
 		"running JobSet controlled by the TrainJob is left untouched": {
-			info: &runtime.Info{},
+			info: &runtime.Info{
+				Scheduler: &runtime.Scheduler{},
+				TemplateSpec: runtime.TemplateSpec{
+					ObjApply: &jobsetv1alpha2ac.JobSetSpecApplyConfiguration{
+						ReplicatedJobs: []jobsetv1alpha2ac.ReplicatedJobApplyConfiguration{{
+							Name: ptr.To(constants.Node),
+						}},
+					},
+				},
+			},
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
 				UID("test-job-uid").
 				Obj(),
