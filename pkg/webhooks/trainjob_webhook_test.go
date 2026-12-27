@@ -573,6 +573,225 @@ func TestValidateUpdate(t *testing.T) {
 				Suspend(true).
 				Obj(),
 		},
+		"update appends a new runtimePatch with DRA claims on a TrainJob that already uses DRA while the gate is disabled: forbidden": {
+			wantError: field.ErrorList{
+				field.Forbidden(
+					field.NewPath("spec", "runtimePatches").Index(0).
+						Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+						Child("template", "spec", "template", "spec", "resourceClaims"),
+					"",
+				),
+				field.Forbidden(
+					field.NewPath("spec", "runtimePatches").Index(0).
+						Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+						Child("template", "spec", "template", "spec", "containers").Index(0).
+						Child("resources", "claims"),
+					"",
+				),
+			},
+			oldObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				Trainer(
+					testingutil.MakeTrainJobTrainerWrapper().
+						ResourceClaimsPerNode(trainer.TrainerResourceClaim{
+							Name:                      "gpu",
+							ResourceClaimTemplateName: "gpu-template",
+						}).
+						Obj(),
+				).
+				Obj(),
+			newObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				Trainer(
+					testingutil.MakeTrainJobTrainerWrapper().
+						ResourceClaimsPerNode(trainer.TrainerResourceClaim{
+							Name:                      "gpu",
+							ResourceClaimTemplateName: "gpu-template",
+						}).
+						Obj(),
+				).
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "acme.io/new-dra",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: "node",
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													ResourceClaims: []corev1.PodResourceClaim{{
+														Name: "extra-gpu",
+													}},
+													Containers: []trainer.ContainerPatch{{
+														Name: "node",
+														Resources: &corev1.ResourceRequirements{
+															Claims: []corev1.ResourceClaim{{Name: "extra-gpu"}},
+														},
+													}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+		},
+		"update modifies existing runtimePatch DRA claims while the gate is disabled: forbidden": {
+			wantError: field.ErrorList{
+				field.Forbidden(
+					field.NewPath("spec", "runtimePatches").Index(0).
+						Child("trainingRuntimeSpec", "template", "spec", "replicatedJobs").Index(0).
+						Child("template", "spec", "template", "spec", "resourceClaims"),
+					"",
+				),
+			},
+			oldObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "acme.io/mgr",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: "node",
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu"}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			newObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "acme.io/mgr",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: "node",
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu"}, {Name: "extra-gpu"}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+		},
+		"update adds non-DRA runtimePatch while keeping existing DRA runtimePatch unchanged and gate disabled: passes": {
+			oldObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "acme.io/mgr",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: "node",
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu"}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+			newObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "acme.io/mgr",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Spec: &trainer.JobSetSpecPatch{
+									ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+										Name: "node",
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{
+														ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu"}},
+													},
+												},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+					{
+						Manager: "acme.io/other",
+					},
+				}).
+				Obj(),
+		},
+		"update appends a new runtimePatch with DRA claims while the gate is enabled: passes": {
+			enableFeatureGates: []featuregate.Feature{features.TrainJobDynamicResourceAllocation},
+			oldObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				Obj(),
+			newObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.ClusterTrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{{
+					Manager: "acme.io/new-dra",
+					TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+						Template: &trainer.JobSetTemplatePatch{
+							Spec: &trainer.JobSetSpecPatch{
+								ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+									Name: "node",
+									Template: &trainer.JobTemplatePatch{
+										Spec: &trainer.JobSpecPatch{
+											Template: &trainer.PodTemplatePatch{
+												Spec: &trainer.PodSpecPatch{
+													ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu"}},
+												},
+											},
+										},
+									},
+								}},
+							},
+						},
+					},
+				}}).
+				Obj(),
+		},
 	}
 
 	for name, tc := range cases {
