@@ -34,8 +34,9 @@ fluxpath=${viewbin}/flux
 export PATH=$PATH:${viewbin}
 
 # Copy mount software to /opt/software. Copying the directory contents tolerates an
-# empty mount, while a missing mount or a failed copy stops the pod.
-cp -R ${software}/. /opt/software/
+# empty mount, while a missing mount or a failed copy stops the pod. -f replaces the
+# read-only copies that a previous run of this container left behind.
+cp -Rf ${software}/. /opt/software/
 
 # Flux should use the Python with its install
 # A view without a python3 directory is tolerated: the image may not ship one.
