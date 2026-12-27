@@ -748,12 +748,13 @@ func TestEntrypoint(t *testing.T) {
 		fluxOK     = "exit 0"
 	)
 	cases := map[string]struct {
-		hostname     string
-		flux         string
-		stubs        map[string]string
-		missingCurve bool
-		runs         int
-		wantStatus   int
+		hostname      string
+		flux          string
+		stubs         map[string]string
+		missingCurve  bool
+		readOnlyMount bool
+		runs          int
+		wantStatus    int
 	}{
 		// The software mount is empty and the view has no python3 in this setup.
 		"healthy setup completes": {
@@ -761,6 +762,11 @@ func TestEntrypoint(t *testing.T) {
 		},
 		"restarted container completes": {
 			hostname: leadHost, flux: fluxOK, runs: 2,
+		},
+		// A read-only file in the software mount is copied read-only into /opt/software,
+		// so the second run has to replace a file it cannot open for writing.
+		"restarted container with a read-only software mount completes": {
+			hostname: leadHost, flux: fluxOK, runs: 2, readOnlyMount: true,
 		},
 		"uid without a passwd entry completes": {
 			hostname: leadHost, flux: fluxOK, runs: 1,
@@ -779,6 +785,12 @@ func TestEntrypoint(t *testing.T) {
 		},
 		"application status is returned": {
 			hostname: leadHost, flux: `[ "$1" = R ] && exit 0; exit 3`, runs: 1, wantStatus: 3,
+		},
+		// The completion marker is the last command of the script, so its failure must not
+		// be masked by the successful application that ran before it.
+		"failed completion marker is returned": {
+			hostname: leadHost, flux: fluxOK, runs: 1, wantStatus: 1,
+			stubs: map[string]string{"touch": "exit 1"},
 		},
 	}
 
@@ -822,6 +834,11 @@ func TestEntrypoint(t *testing.T) {
 			).Replace(p.(*Flux).generateFluxEntrypoint(trainJob, info, 2))
 			writeFile("entrypoint.sh", script, 0o644)
 			writeFile("mnt/config/etc/flux/system/hostlist", leadHost, 0o644)
+			if tc.readOnlyMount {
+				// Copied into /opt/software with the same read-only mode, which is what a
+				// restarted container finds there.
+				writeFile("mnt/software/read-only-tool", "tool", 0o444)
+			}
 			if !tc.missingCurve {
 				// The Secret is mounted with mode 0400.
 				writeFile("curve/curve.cert", "cert", 0o400)
