@@ -61,11 +61,12 @@ cleanup() {
   # Kill any remaining processes on the ports
   echo "Cleaning up ports..."
   for port in 8080 8081 8082 50051 50052 50053; do
-    pid=$(lsof -ti :$port 2> /dev/null)
-    if [ ! -z "$pid" ]; then
-      echo "  Killing process on port $port (PID: $pid)"
-      kill -9 "$pid" 2> /dev/null || true
-    fi
+    while IFS= read -r pid; do
+      if [ -n "$pid" ]; then
+        echo "  Killing process on port $port (PID: $pid)"
+        kill -9 "$pid" 2> /dev/null || true
+      fi
+    done < <(lsof -ti :"$port" 2> /dev/null || true)
   done
 
   exit 0
@@ -77,10 +78,15 @@ trap cleanup SIGINT SIGTERM
 # Kill any existing processes on the ports we need
 echo "Checking for existing processes on required ports..."
 for port in 8080 8081 8082 50051 50052 50053; do
-  pid=$(lsof -ti :$port 2> /dev/null)
-  if [ ! -z "$pid" ]; then
-    echo "  Killing existing process on port $port (PID: $pid)"
-    kill -9 "$pid" 2> /dev/null || true
+  killed=false
+  while IFS= read -r pid; do
+    if [ -n "$pid" ]; then
+      echo "  Killing existing process on port $port (PID: $pid)"
+      kill -9 "$pid" 2> /dev/null || true
+      killed=true
+    fi
+  done < <(lsof -ti :"$port" 2> /dev/null || true)
+  if [ "$killed" = true ]; then
     sleep 1
   fi
 done
