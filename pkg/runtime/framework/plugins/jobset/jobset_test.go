@@ -2337,6 +2337,7 @@ func TestValidate(t *testing.T) {
 				}).
 				Obj(),
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				UID("test-uid").
 				Suspend(true).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
@@ -2366,6 +2367,13 @@ func TestValidate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
 					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.TrainJobKind,
+						Name:       "test",
+						UID:        "test-uid",
+						Controller: ptr.To(true),
+					}},
 				},
 				Status: jobsetv1alpha2.JobSetStatus{
 					ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{
@@ -2450,6 +2458,7 @@ func TestValidate(t *testing.T) {
 				}).
 				Obj(),
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				UID("test-uid").
 				Suspend(true).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
@@ -2479,6 +2488,13 @@ func TestValidate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
 					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.TrainJobKind,
+						Name:       "test",
+						UID:        "test-uid",
+						Controller: ptr.To(true),
+					}},
 				},
 				Status: jobsetv1alpha2.JobSetStatus{
 					ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{
@@ -2496,6 +2512,127 @@ func TestValidate(t *testing.T) {
 			wantError: field.ErrorList{
 				field.Forbidden(runtimePatchesPath, "RuntimePatches cannot be modified when the JobSet's ReplicatedJob node is still active"),
 			},
+		},
+		"allow changes to runtimePatches when trainJob is suspended and an active jobSet with the trainJob name is not controlled by the trainJob": {
+			info: &runtime.Info{
+				TemplateSpec: runtime.TemplateSpec{
+					ObjApply: &jobsetv1alpha2ac.JobSetSpecApplyConfiguration{
+						ReplicatedJobs: []jobsetv1alpha2ac.ReplicatedJobApplyConfiguration{
+							{
+								Name: ptr.To(constants.DatasetInitializer),
+								Template: &batchv1ac.JobTemplateSpecApplyConfiguration{
+									Spec: &batchv1ac.JobSpecApplyConfiguration{
+										Template: &corev1ac.PodTemplateSpecApplyConfiguration{
+											Spec: &corev1ac.PodSpecApplyConfiguration{
+												Containers: []corev1ac.ContainerApplyConfiguration{
+													{
+														Name: ptr.To(constants.DatasetInitializer),
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+							{
+								Name: ptr.To(constants.Node),
+								Template: &batchv1ac.JobTemplateSpecApplyConfiguration{
+									Spec: &batchv1ac.JobSpecApplyConfiguration{
+										Template: &corev1ac.PodTemplateSpecApplyConfiguration{
+											Spec: &corev1ac.PodSpecApplyConfiguration{
+												Containers: []corev1ac.ContainerApplyConfiguration{
+													{
+														Name: ptr.To(constants.Node),
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			oldObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "test.io/manager",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Spec: &trainer.JobSetSpecPatch{
+									ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+										Name: constants.Node,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{
+														ServiceAccountName: ptr.To("service-account"),
+													},
+												},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+				}).
+				Obj(),
+			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				UID("test-uid").
+				Suspend(true).
+				RuntimePatches([]trainer.RuntimePatch{
+					{
+						Manager: "test.io/manager",
+						TrainingRuntimeSpec: &trainer.TrainingRuntimeSpecPatch{
+							Template: &trainer.JobSetTemplatePatch{
+								Spec: &trainer.JobSetSpecPatch{
+									ReplicatedJobs: []trainer.ReplicatedJobPatch{{
+										Name: constants.Node,
+										Template: &trainer.JobTemplatePatch{
+											Spec: &trainer.JobSpecPatch{
+												Template: &trainer.PodTemplatePatch{
+													Spec: &trainer.PodSpecPatch{
+														ServiceAccountName: ptr.To("service-account-updated"),
+													},
+												},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+				}).
+				Obj(),
+			jobSet: &jobsetv1alpha2.JobSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test",
+					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.TrainJobKind,
+						Name:       "test",
+						UID:        "other-uid",
+						Controller: ptr.To(true),
+					}},
+				},
+				Status: jobsetv1alpha2.JobSetStatus{
+					ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{
+						{
+							Name:   constants.DatasetInitializer,
+							Active: 0,
+						},
+						{
+							Name:   constants.Node,
+							Active: 2,
+						},
+					},
+				},
+			},
+			wantError: nil,
 		},
 		"forbid atomic update: suspending trainJob with runtimePatches change is rejected when jobSet has an active replicatedJob": {
 			info: &runtime.Info{
@@ -2549,6 +2686,7 @@ func TestValidate(t *testing.T) {
 				}).
 				Obj(),
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				UID("test-uid").
 				Suspend(true).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
@@ -2578,6 +2716,13 @@ func TestValidate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
 					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.TrainJobKind,
+						Name:       "test",
+						UID:        "test-uid",
+						Controller: ptr.To(true),
+					}},
 				},
 				Status: jobsetv1alpha2.JobSetStatus{
 					ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{
@@ -2660,6 +2805,7 @@ func TestValidate(t *testing.T) {
 				}).
 				Obj(),
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").
+				UID("test-uid").
 				Suspend(true).
 				RuntimePatches([]trainer.RuntimePatch{
 					{
@@ -2689,6 +2835,13 @@ func TestValidate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
 					Namespace: metav1.NamespaceDefault,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: trainer.GroupVersion.String(),
+						Kind:       trainer.TrainJobKind,
+						Name:       "test",
+						UID:        "test-uid",
+						Controller: ptr.To(true),
+					}},
 				},
 				Status: jobsetv1alpha2.JobSetStatus{
 					ReplicatedJobsStatus: []jobsetv1alpha2.ReplicatedJobStatus{
@@ -3844,9 +3997,55 @@ func TestBuild(t *testing.T) {
 	cases := map[string]struct {
 		info      *runtime.Info
 		trainJob  *trainer.TrainJob
+		objs      []client.Object
 		wantObjs  []apiruntime.Object
 		wantError error
 	}{
+		"JobSet controlled by another TrainJob with the same name is not treated as created": {
+			info: &runtime.Info{},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("test-job-uid").
+				Obj(),
+			objs: []client.Object{
+				utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "deleted-test-job-uid").
+					Obj(),
+			},
+			wantError: fmt.Errorf("%w: %s/test-job", errorJobSetNotControlledByTrainJob, metav1.NamespaceDefault),
+		},
+		"JobSet without a controller is not updated while the TrainJob is suspended": {
+			info: &runtime.Info{},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("test-job-uid").
+				Suspend(true).
+				Obj(),
+			objs: []client.Object{
+				utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					Suspend(true).
+					Obj(),
+			},
+			wantError: fmt.Errorf("%w: %s/test-job", errorJobSetNotControlledByTrainJob, metav1.NamespaceDefault),
+		},
+		"running JobSet controlled by the TrainJob is left untouched": {
+			info: &runtime.Info{
+				Scheduler: &runtime.Scheduler{},
+				TemplateSpec: runtime.TemplateSpec{
+					ObjApply: &jobsetv1alpha2ac.JobSetSpecApplyConfiguration{
+						ReplicatedJobs: []jobsetv1alpha2ac.ReplicatedJobApplyConfiguration{{
+							Name: ptr.To(constants.Node),
+						}},
+					},
+				},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").
+				UID("test-job-uid").
+				Obj(),
+			objs: []client.Object{
+				utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "test-job").
+					ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "test-job", "test-job-uid").
+					Obj(),
+			},
+		},
 		"init containers synced to JobSet replicated jobs": {
 			info: &runtime.Info{
 				Labels:      make(map[string]string),
@@ -4269,7 +4468,7 @@ func TestBuild(t *testing.T) {
 			var cancel func()
 			ctx, cancel = context.WithCancel(ctx)
 			t.Cleanup(cancel)
-			cli := utiltesting.NewClientBuilder().Build()
+			cli := utiltesting.NewClientBuilder().WithObjects(tc.objs...).Build()
 			p, err := New(ctx, cli, nil, nil)
 			if err != nil {
 				t.Fatalf("Failed to initialize JobSet plugin: %v", err)
@@ -4354,13 +4553,14 @@ func TestStatus(t *testing.T) {
 	}{
 		"error when getting JobSet fails": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			clientErr: errorGetJobSetFromAPI,
 			wantError: errorGetJobSetFromAPI,
 		},
 		"nil status when JobSet is not found and TrainJob is finished": {
 			trainJob: func() *trainer.TrainJob {
-				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").Obj()
+				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").UID("testing-uid").Obj()
 				trainJob.Status.Conditions = []metav1.Condition{{
 					Type:               trainer.TrainJobComplete,
 					Status:             metav1.ConditionTrue,
@@ -4373,14 +4573,17 @@ func TestStatus(t *testing.T) {
 		},
 		"error when JobSet is not found and TrainJob is not finished": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			clientErr: errorJobSetNotFound,
 			wantError: errorJobSetNotFound,
 		},
 		"empty status when JobSet has no terminal condition": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				Conditions(metav1.Condition{
 					Type:    string(jobsetv1alpha2.JobSetSuspended),
 					Reason:  jobsetconsts.JobSetSuspendedReason,
@@ -4392,8 +4595,10 @@ func TestStatus(t *testing.T) {
 		},
 		"empty status when JobSet completed condition is not true": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				Conditions(metav1.Condition{
 					Type:               string(jobsetv1alpha2.JobSetCompleted),
 					LastTransitionTime: lastTransitionTime,
@@ -4406,8 +4611,10 @@ func TestStatus(t *testing.T) {
 		},
 		"empty status when JobSet failed condition is not true": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				Conditions(metav1.Condition{
 					Type:               string(jobsetv1alpha2.JobSetFailed),
 					LastTransitionTime: lastTransitionTime,
@@ -4420,8 +4627,10 @@ func TestStatus(t *testing.T) {
 		},
 		"complete condition is mapped from the JobSet completed condition": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				Conditions(metav1.Condition{
 					Type:               string(jobsetv1alpha2.JobSetCompleted),
 					LastTransitionTime: lastTransitionTime,
@@ -4444,8 +4653,10 @@ func TestStatus(t *testing.T) {
 		},
 		"failed condition is mapped from the JobSet failed condition": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				Conditions(metav1.Condition{
 					Type:               string(jobsetv1alpha2.JobSetFailed),
 					LastTransitionTime: lastTransitionTime,
@@ -4468,8 +4679,10 @@ func TestStatus(t *testing.T) {
 		},
 		"jobs status is mapped from multiple replicated jobs statuses": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
 				Obj(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				ReplicatedJobsStatuses([]jobsetv1alpha2.ReplicatedJobStatus{
 					{
 						Name:      constants.DatasetInitializer,
@@ -4512,7 +4725,7 @@ func TestStatus(t *testing.T) {
 		},
 		"stale TrainJob jobs status is replaced by the JobSet replicated jobs status": {
 			trainJob: func() *trainer.TrainJob {
-				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").Obj()
+				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").UID("testing-uid").Obj()
 				trainJob.Status.JobsStatus = []trainer.JobStatus{{
 					Name:      "stale-job",
 					Ready:     ptr.To[int32](0),
@@ -4524,6 +4737,7 @@ func TestStatus(t *testing.T) {
 				return trainJob
 			}(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				ReplicatedJobsStatuses([]jobsetv1alpha2.ReplicatedJobStatus{
 					{
 						Name:      constants.Node,
@@ -4550,7 +4764,7 @@ func TestStatus(t *testing.T) {
 		},
 		"existing TrainJob status conditions are preserved": {
 			trainJob: func() *trainer.TrainJob {
-				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").Obj()
+				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").UID("testing-uid").Obj()
 				trainJob.Status.Conditions = []metav1.Condition{{
 					Type:               trainer.TrainJobSuspended,
 					Status:             metav1.ConditionFalse,
@@ -4561,6 +4775,7 @@ func TestStatus(t *testing.T) {
 				return trainJob
 			}(),
 			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "testing-uid").
 				Conditions(metav1.Condition{
 					Type:               string(jobsetv1alpha2.JobSetCompleted),
 					LastTransitionTime: lastTransitionTime,
@@ -4587,6 +4802,21 @@ func TestStatus(t *testing.T) {
 					},
 				},
 			},
+		},
+		"nil status when the JobSet is not controlled by the TrainJob": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
+				UID("testing-uid").
+				Obj(),
+			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+				ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "testing", "deleted-testing-uid").
+				Conditions(metav1.Condition{
+					Type:               string(jobsetv1alpha2.JobSetCompleted),
+					LastTransitionTime: lastTransitionTime,
+					Message:            jobsetconsts.AllJobsCompletedMessage,
+					Reason:             jobsetconsts.AllJobsCompletedReason,
+					Status:             metav1.ConditionTrue,
+				}).
+				Obj(),
 		},
 	}
 	for name, tc := range cases {

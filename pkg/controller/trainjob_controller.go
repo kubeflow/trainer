@@ -49,10 +49,13 @@ import (
 )
 
 type TrainJobReconciler struct {
-	log      logr.Logger
-	client   client.Client
-	recorder events.EventRecorder
-	runtimes map[string]jobruntimes.Runtime
+	log    logr.Logger
+	client client.Client
+	// apiReader reads from the API server, so that a JobSet created in the same
+	// reconciliation is visible before the cache observes it.
+	apiReader client.Reader
+	recorder  events.EventRecorder
+	runtimes  map[string]jobruntimes.Runtime
 	// clock is the time source for the activeDeadlineSeconds arithmetic. Tests
 	// substitute a fake clock so the requeue delay can be asserted exactly.
 	clock clock.PassiveClock
@@ -63,15 +66,17 @@ var _ predicate.TypedPredicate[*trainer.TrainJob] = (*TrainJobReconciler)(nil)
 
 func NewTrainJobReconciler(
 	client client.Client,
+	apiReader client.Reader,
 	recorder events.EventRecorder,
 	runtimes map[string]jobruntimes.Runtime,
 ) *TrainJobReconciler {
 	return &TrainJobReconciler{
-		log:      ctrl.Log.WithName("trainjob-controller"),
-		client:   client,
-		recorder: recorder,
-		runtimes: runtimes,
-		clock:    clock.RealClock{},
+		log:       ctrl.Log.WithName("trainjob-controller"),
+		client:    client,
+		apiReader: apiReader,
+		recorder:  recorder,
+		runtimes:  runtimes,
+		clock:     clock.RealClock{},
 	}
 }
 
@@ -195,14 +200,26 @@ func (r *TrainJobReconciler) reconcileDeadline(ctx context.Context, trainJob *tr
 			"activeDeadlineSeconds", trainJob.Spec.ActiveDeadlineSeconds,
 			"startTime", startTime,
 			"deadline", deadline)
+		// Read the JobSet before the TrainJob is marked as failed, so that a failed read is
+		// retried on the next reconcile and does not leave the JobSet Pods running.
+		jobSet := &jobsetv1alpha2.JobSet{}
+		err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet)
+		if client.IgnoreNotFound(err) != nil {
+			ctrl.LoggerFrom(ctx).V(2).Info("Failed to get JobSet after deadline exceeded, retrying", "error", err)
+			return ctrl.Result{RequeueAfter: 1 * time.Second}
+		}
 		setFailedCondition(trainJob, constants.TrainJobDeadlineExceededMessage, trainer.TrainJobDeadlineExceededReason)
+		if err != nil {
+			return ctrl.Result{}
+		}
 		// TODO(#3833): a failed JobSet delete is only logged here and never retried, since the
 		// TrainJob is already Failed on the next reconcile. Moving this deletion to a JobSet
 		// ComponentDeleterPlugin would let reconcileObjects retry it.
-		jobSet := &jobsetv1alpha2.JobSet{
-			ObjectMeta: metav1.ObjectMeta{Name: trainJob.Name, Namespace: trainJob.Namespace},
+		// Only delete the JobSet that this TrainJob controls, not another one with the same name.
+		if !metav1.IsControlledBy(jobSet, trainJob) {
+			return ctrl.Result{}
 		}
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, jobSet)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, jobSet, client.Preconditions{UID: &jobSet.UID})); err != nil {
 			ctrl.LoggerFrom(ctx).V(2).Info("Failed to delete JobSet after deadline exceeded", "error", err)
 		}
 		return ctrl.Result{}

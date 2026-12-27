@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2/ktesting"
@@ -43,6 +44,7 @@ import (
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	jobruntimes "github.com/kubeflow/trainer/v2/pkg/runtime"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
+	"github.com/kubeflow/trainer/v2/pkg/util/trainjob"
 )
 
 // TestReconcileDeadline covers the activeDeadlineSeconds arithmetic in isolation.
@@ -69,6 +71,10 @@ func TestReconcileDeadline(t *testing.T) {
 		LastTransitionTime: resumed,
 	}
 
+	ownedJobSet := utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").
+		ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "deadline-job", "deadline-job-uid").
+		Obj()
+
 	cases := map[string]struct {
 		trainJob *trainer.TrainJob
 		// jobSet, when set, is the child JobSet seeded into the fake client.
@@ -83,6 +89,18 @@ func TestReconcileDeadline(t *testing.T) {
 	}{
 		"deadline exceeded fails the TrainJob and deletes the child JobSet": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
+				CreationTimestamp(created).
+				ActiveDeadlineSeconds(60).
+				Obj(),
+			jobSet:         ownedJobSet.DeepCopy(),
+			now:            created.Add(61 * time.Second),
+			wantResult:     ctrl.Result{},
+			wantConditions: []metav1.Condition{failedCondition},
+		},
+		"deadline exceeded fails the TrainJob and keeps a JobSet with the same name that it does not control": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
 				Obj(),
@@ -90,9 +108,11 @@ func TestReconcileDeadline(t *testing.T) {
 			now:            created.Add(61 * time.Second),
 			wantResult:     ctrl.Result{},
 			wantConditions: []metav1.Condition{failedCondition},
+			wantJobSet:     true,
 		},
 		"deadline exceeded still fails the TrainJob when the child JobSet is already gone": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
 				Obj(),
@@ -102,16 +122,18 @@ func TestReconcileDeadline(t *testing.T) {
 		},
 		"active deadline requeues after exactly the remaining duration": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
 				Obj(),
-			jobSet:     utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").Obj(),
+			jobSet:     ownedJobSet.DeepCopy(),
 			now:        created.Add(20 * time.Second),
 			wantResult: ctrl.Result{RequeueAfter: 40 * time.Second},
 			wantJobSet: true,
 		},
 		"requeue is floored at one second when the deadline is exactly now": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
 				Obj(),
@@ -122,6 +144,7 @@ func TestReconcileDeadline(t *testing.T) {
 		},
 		"deadline is measured from the resume transition rather than the creation timestamp": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
 				Conditions(resumedCondition).
@@ -134,6 +157,7 @@ func TestReconcileDeadline(t *testing.T) {
 		},
 		"zero creation timestamp leaves the TrainJob untouched": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				ActiveDeadlineSeconds(60).
 				Obj(),
 			now:        created.Add(time.Hour),
@@ -141,6 +165,7 @@ func TestReconcileDeadline(t *testing.T) {
 		},
 		"no deadline configured leaves the TrainJob untouched": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				Obj(),
 			now:        created.Add(time.Hour),
@@ -148,17 +173,19 @@ func TestReconcileDeadline(t *testing.T) {
 		},
 		"suspended TrainJob does not start the deadline timer": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
 				Suspend(true).
 				Obj(),
-			jobSet:     utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").Obj(),
+			jobSet:     ownedJobSet.DeepCopy(),
 			now:        created.Add(time.Hour),
 			wantResult: ctrl.Result{},
 			wantJobSet: true,
 		},
 		"finished TrainJob is not failed again once the deadline passes": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				UID("deadline-job-uid").
 				CreationTimestamp(created).
 				ActiveDeadlineSeconds(60).
 				Conditions(metav1.Condition{
@@ -167,7 +194,7 @@ func TestReconcileDeadline(t *testing.T) {
 					Reason: "Complete",
 				}).
 				Obj(),
-			jobSet: utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").Obj(),
+			jobSet: ownedJobSet.DeepCopy(),
 			now:    created.Add(time.Hour),
 			wantConditions: []metav1.Condition{{
 				Type:   trainer.TrainJobComplete,
@@ -192,8 +219,9 @@ func TestReconcileDeadline(t *testing.T) {
 			cli := builder.Build()
 
 			r := &TrainJobReconciler{
-				client: cli,
-				clock:  clocktesting.NewFakePassiveClock(tc.now),
+				client:    cli,
+				apiReader: cli,
+				clock:     clocktesting.NewFakePassiveClock(tc.now),
 			}
 
 			gotResult := r.reconcileDeadline(ctx, tc.trainJob)
@@ -220,6 +248,105 @@ func TestReconcileDeadline(t *testing.T) {
 				t.Errorf("Expected the child JobSet to be absent, got error: %v", gotJobSetErr)
 			}
 		})
+	}
+}
+
+// TestReconcileDeadlineDeletesCheckedJobSet checks that the deadline cleanup deletes the
+// JobSet with a UID precondition, so it deletes the JobSet whose controller it just checked
+// and not one that replaced it under the same name.
+func TestReconcileDeadlineDeletesCheckedJobSet(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	created := metav1.NewTime(time.Now().Truncate(time.Second))
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+		UID("deadline-job-uid").
+		CreationTimestamp(created).
+		ActiveDeadlineSeconds(60).
+		Obj()
+	jobSet := utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").
+		ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "deadline-job", "deadline-job-uid").
+		Obj()
+	jobSet.UID = "checked-jobset-uid"
+
+	var gotPreconditions *metav1.Preconditions
+	cli := utiltesting.NewClientBuilder().
+		WithObjects(trainJob, jobSet).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deleteOpts := &client.DeleteOptions{}
+				deleteOpts.ApplyOptions(opts)
+				gotPreconditions = deleteOpts.Preconditions
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	r := &TrainJobReconciler{
+		client:    cli,
+		apiReader: cli,
+		clock:     clocktesting.NewFakePassiveClock(created.Add(61 * time.Second)),
+	}
+	r.reconcileDeadline(ctx, trainJob)
+
+	wantPreconditions := &metav1.Preconditions{UID: ptr.To(types.UID("checked-jobset-uid"))}
+	if diff := cmp.Diff(wantPreconditions, gotPreconditions); len(diff) != 0 {
+		t.Errorf("Unexpected JobSet delete preconditions (-want, +got): \n%s", diff)
+	}
+}
+
+// TestReconcileDeadlineRetriesFailedJobSetGet checks that a failed read of the JobSet after the
+// deadline leaves the TrainJob unfinished and requeues it, so that the JobSet is still deleted
+// once the read succeeds.
+func TestReconcileDeadlineRetriesFailedJobSetGet(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	created := metav1.NewTime(time.Now().Truncate(time.Second))
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+		UID("deadline-job-uid").
+		CreationTimestamp(created).
+		ActiveDeadlineSeconds(60).
+		Obj()
+	jobSet := utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "deadline-job").
+		ControllerReference(trainer.SchemeGroupVersion.WithKind(trainer.TrainJobKind), "deadline-job", "deadline-job-uid").
+		Obj()
+
+	failGet := true
+	cli := utiltesting.NewClientBuilder().
+		WithObjects(trainJob, jobSet).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*jobsetv1alpha2.JobSet); ok && failGet {
+					return apierrors.NewServiceUnavailable("unavailable")
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	r := &TrainJobReconciler{
+		client:    cli,
+		apiReader: cli,
+		clock:     clocktesting.NewFakePassiveClock(created.Add(61 * time.Second)),
+	}
+
+	gotResult := r.reconcileDeadline(ctx, trainJob)
+	if diff := cmp.Diff(ctrl.Result{RequeueAfter: time.Second}, gotResult); len(diff) != 0 {
+		t.Errorf("Unexpected ctrl.Result after a failed JobSet get (-want, +got): \n%s", diff)
+	}
+	if trainjob.IsTrainJobFinished(trainJob) {
+		t.Errorf("Expected the TrainJob to stay unfinished after a failed JobSet get, got conditions: %v", trainJob.Status.Conditions)
+	}
+
+	failGet = false
+	gotResult = r.reconcileDeadline(ctx, trainJob)
+	if diff := cmp.Diff(ctrl.Result{}, gotResult); len(diff) != 0 {
+		t.Errorf("Unexpected ctrl.Result after the JobSet get succeeds (-want, +got): \n%s", diff)
+	}
+	if !trainjob.IsTrainJobFinished(trainJob) {
+		t.Errorf("Expected the TrainJob to be failed after the deadline, got conditions: %v", trainJob.Status.Conditions)
+	}
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(jobSet), &jobsetv1alpha2.JobSet{}); !apierrors.IsNotFound(err) {
+		t.Errorf("Expected the JobSet to be deleted, got error: %v", err)
 	}
 }
 
