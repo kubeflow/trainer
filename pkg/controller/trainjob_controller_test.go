@@ -623,6 +623,7 @@ func TestSetSuspendedCondition(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			setSuspendedCondition(tc.trainJob)
+			after := time.Now()
 
 			if diff := cmp.Diff(tc.wantConditions, tc.trainJob.Status.Conditions,
 				cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime"),
@@ -633,9 +634,9 @@ func TestSetSuspendedCondition(t *testing.T) {
 			for i, wantCond := range tc.wantConditions {
 				gotCond := tc.trainJob.Status.Conditions[i]
 				if wantCond.LastTransitionTime.IsZero() {
-					if !gotCond.LastTransitionTime.After(priorTime.Time) {
-						t.Errorf("Expected condition %q LastTransitionTime (%v) to advance past %v",
-							wantCond.Type, gotCond.LastTransitionTime, priorTime)
+					if !gotCond.LastTransitionTime.After(priorTime.Time) || gotCond.LastTransitionTime.After(after) {
+						t.Errorf("Expected condition %q LastTransitionTime (%v) to be in (%v, %v]",
+							wantCond.Type, gotCond.LastTransitionTime, priorTime, after)
 					}
 					continue
 				}
