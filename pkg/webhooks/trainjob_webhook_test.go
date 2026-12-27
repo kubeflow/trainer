@@ -976,3 +976,64 @@ func TestAddedOrModifiedContainerDRAErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestSameNamedClaims(t *testing.T) {
+	trainerClaim := func(name, template string) trainer.TrainerResourceClaim {
+		return trainer.TrainerResourceClaim{Name: name, ResourceClaimTemplateName: template}
+	}
+	t.Run("trainer claims", func(t *testing.T) {
+		name := func(c trainer.TrainerResourceClaim) string { return c.Name }
+		cases := map[string]struct {
+			oldClaims []trainer.TrainerResourceClaim
+			newClaims []trainer.TrainerResourceClaim
+			want      bool
+		}{
+			"same claims in a different order": {
+				oldClaims: []trainer.TrainerResourceClaim{trainerClaim("gpu", "gpu-template"), trainerClaim("cpu", "cpu-template")},
+				newClaims: []trainer.TrainerResourceClaim{trainerClaim("cpu", "cpu-template"), trainerClaim("gpu", "gpu-template")},
+				want:      true,
+			},
+			"same name with a different template": {
+				oldClaims: []trainer.TrainerResourceClaim{trainerClaim("gpu", "gpu-template")},
+				newClaims: []trainer.TrainerResourceClaim{trainerClaim("gpu", "other-template")},
+			},
+			"same length with a different name": {
+				oldClaims: []trainer.TrainerResourceClaim{trainerClaim("gpu", "gpu-template")},
+				newClaims: []trainer.TrainerResourceClaim{trainerClaim("other-gpu", "gpu-template")},
+			},
+			"different length": {
+				oldClaims: []trainer.TrainerResourceClaim{trainerClaim("gpu", "gpu-template")},
+				newClaims: []trainer.TrainerResourceClaim{trainerClaim("gpu", "gpu-template"), trainerClaim("cpu", "cpu-template")},
+			},
+		}
+		for name_, tc := range cases {
+			t.Run(name_, func(t *testing.T) {
+				if got := sameNamedClaims(tc.oldClaims, tc.newClaims, name); got != tc.want {
+					t.Errorf("sameNamedClaims() = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("pod resource claims", func(t *testing.T) {
+		name := func(c corev1.PodResourceClaim) string { return c.Name }
+		oldClaims := []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("claim-a")}}
+		if !sameNamedClaims(oldClaims, []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("claim-a")}}, name) {
+			t.Error("sameNamedClaims() = false for identical pod claims")
+		}
+		if sameNamedClaims(oldClaims, []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("claim-b")}}, name) {
+			t.Error("sameNamedClaims() = true after the claim source changed")
+		}
+	})
+
+	t.Run("container resource claims", func(t *testing.T) {
+		name := func(c corev1.ResourceClaim) string { return c.Name }
+		oldClaims := []corev1.ResourceClaim{{Name: "gpu", Request: "whole"}}
+		if !sameNamedClaims(oldClaims, []corev1.ResourceClaim{{Name: "gpu", Request: "whole"}}, name) {
+			t.Error("sameNamedClaims() = false for identical container claims")
+		}
+		if sameNamedClaims(oldClaims, []corev1.ResourceClaim{{Name: "gpu", Request: "share"}}, name) {
+			t.Error("sameNamedClaims() = true after the request changed")
+		}
+	})
+}
