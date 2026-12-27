@@ -551,7 +551,17 @@ func (j *JobSet) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 			jobSetSpec.ReplicatedJobs[psIdx].Template.Spec.Template.Spec.SchedulingGroup = ps.SchedulingGroup
 		}
 		apply.UpsertPodResourceClaims(&jobSetSpec.ReplicatedJobs[psIdx].Template.Spec.Template.Spec.ResourceClaims, ps.ResourceClaims...)
+		containers := jobSetSpec.ReplicatedJobs[psIdx].Template.Spec.Template.Spec.Containers
 		for containerIdx, container := range ps.Containers {
+			if containerIdx >= len(containers) {
+				// Append a slot for a container that a plugin added to the PodSet,
+				// as is done for init containers below.
+				jobSetSpec.ReplicatedJobs[psIdx].Template.Spec.Template.Spec.Containers = append(
+					jobSetSpec.ReplicatedJobs[psIdx].Template.Spec.Template.Spec.Containers,
+					*corev1ac.Container().WithName(container.Name),
+				)
+				containers = jobSetSpec.ReplicatedJobs[psIdx].Template.Spec.Template.Spec.Containers
+			}
 			if len(container.Command) > 0 {
 				jobSetSpec.ReplicatedJobs[psIdx].Template.Spec.Template.Spec.Containers[containerIdx].Command = container.Command
 			}

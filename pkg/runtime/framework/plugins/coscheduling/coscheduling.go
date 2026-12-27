@@ -113,9 +113,11 @@ func (c *CoScheduling) Build(ctx context.Context, info *runtime.Info, trainJob *
 		count := *ps.Count
 		totalMembers += count
 		for resName, quantity := range ps.SinglePodRequests {
-			quantity.Mul(int64(count))
+			// Quantity copies can share a decimal pointer, so scale a deep copy.
+			scaled := quantity.DeepCopy()
+			scaled.Mul(int64(count))
 			current := totalResources[resName]
-			current.Add(quantity)
+			current.Add(scaled)
 			totalResources[resName] = current
 		}
 	}
