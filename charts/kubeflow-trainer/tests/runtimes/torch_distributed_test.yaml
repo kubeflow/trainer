@@ -51,3 +51,51 @@ tests:
       - matchRegex:
           path: data["runtimes.yaml"]
           pattern: "name: torch-distributed"
+
+  - it: Should render each runtime label once when `runtimes.commonLabels` overlaps `commonLabels`
+    set:
+      commonLabels:
+        team: common
+      runtimes:
+        torchDistributed:
+          enabled: true
+        commonLabels:
+          team: runtimes
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "team: runtimes"
+      - notMatchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "team: common"
+
+  - it: Should keep the runtime framework label when `commonLabels` sets the same key
+    set:
+      commonLabels:
+        trainer.kubeflow.org/framework: other
+      runtimes:
+        torchDistributed:
+          enabled: true
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "trainer.kubeflow.org/framework: torch"
+      - notMatchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "trainer.kubeflow.org/framework: other"
+
+  - it: Should let `runtimes.commonLabels` override the runtime framework label
+    set:
+      runtimes:
+        torchDistributed:
+          enabled: true
+        commonLabels:
+          trainer.kubeflow.org/framework: custom
+    asserts:
+      - matchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "trainer.kubeflow.org/framework: custom"
+      - notMatchRegex:
+          path: data["runtimes.yaml"]
+          pattern: "trainer.kubeflow.org/framework: torch"
+

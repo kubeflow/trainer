@@ -115,3 +115,12 @@ tests:
             resources:
               - subjectaccessreviews
             verbs: ["create"]
+
+  - it: Should add `commonLabels` to the ClusterRole
+    set:
+      commonLabels:
+        team: ml
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: ml

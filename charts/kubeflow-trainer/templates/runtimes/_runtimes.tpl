@@ -25,9 +25,7 @@ Name of the resources used by the built-in runtimes installer.
 Labels for the built-in runtimes installer resources.
 */}}
 {{- define "trainer.runtimes.installer.labels" -}}
-{{ include "trainer.labels" . }}
-app.kubernetes.io/part-of: kubeflow
-app.kubernetes.io/component: runtimes-installer
+{{- include "trainer.componentLabels" (list . "runtimes-installer" dict) }}
 {{- end -}}
 
 {{/*
