@@ -65,12 +65,11 @@ func TestEnforcePodSpec(t *testing.T) {
 		wantInfo    *runtime.Info
 		wantError   error
 	}{
-		"returns error when configuration is nil": {
+		"no action when configuration is nil": {
 			cfgOverride: func(*configapi.Configuration) *configapi.Configuration { return nil },
 			info:        singleNodeTrainerInfo(),
 			trainJob:    utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj(),
 			wantInfo:    singleNodeTrainerInfo(),
-			wantError:   errMissingStatusServerPort,
 		},
 		"returns error when StatusServer configuration is nil": {
 			cfgOverride: func(cfg *configapi.Configuration) *configapi.Configuration {
@@ -362,11 +361,11 @@ func TestBuild(t *testing.T) {
 		wantObjs    []apiruntime.Object
 		wantError   string
 	}{
-		"returns error when configuration is nil": {
+		"no action when configuration is nil": {
 			cfgOverride: func(*configapi.Configuration) *configapi.Configuration { return nil },
 			info:        &runtime.Info{},
 			trainJob:    utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj(),
-			wantError:   "missing cert management secret name",
+			wantObjs:    nil,
 		},
 		"returns error when CertManagement configuration is nil": {
 			cfgOverride: func(cfg *configapi.Configuration) *configapi.Configuration {

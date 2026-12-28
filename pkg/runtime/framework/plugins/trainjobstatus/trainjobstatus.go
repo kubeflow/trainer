@@ -84,7 +84,9 @@ func (p *Status) Name() string {
 // projected service account token into every trainer container, so the instrumented
 // runtime can report the TrainJob status back to the control plane.
 func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.TrainJob) error {
-	if podSets == nil || trainJob == nil {
+	// Projects that import the runtime framework as a library, such as Kueue, pass no
+	// configuration and don't run the status server.
+	if p.cfg == nil || podSets == nil || trainJob == nil {
 		return nil
 	}
 
@@ -109,7 +111,7 @@ func (p *Status) EnforcePodSpec(podSets runtime.PodSets, trainJob *trainer.Train
 }
 
 func (p *Status) Build(ctx context.Context, info *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
-	if info == nil || trainJob == nil {
+	if p.cfg == nil || info == nil || trainJob == nil {
 		return nil, nil
 	}
 

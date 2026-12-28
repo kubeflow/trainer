@@ -2607,6 +2607,24 @@ func TestRuntimeInfo(t *testing.T) {
 	}
 }
 
+// Projects that import the runtime framework as a library, such as Kueue, pass no configuration.
+func TestRuntimeInfoWithoutConfiguration(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	clientBuilder := testingutil.NewClientBuilder()
+	trainingRuntime, err := NewTrainingRuntime(ctx, clientBuilder.Build(), testingutil.AsIndex(clientBuilder), nil)
+	if err != nil {
+		t.Fatalf("Failed to create TrainingRuntime: %v", err)
+	}
+
+	runtimeSpec := testingutil.MakeTrainingRuntimeWrapper(metav1.NamespaceDefault, "test-runtime").Obj().Spec
+	trainJob := testingutil.MakeTrainJobWrapper(metav1.NamespaceDefault, "test-job").Obj()
+	if _, err := trainingRuntime.RuntimeInfo(trainJob, runtimeSpec.Template, runtimeSpec.MLPolicy, runtimeSpec.PodGroupPolicy, runtimeSpec.Scheduling); err != nil {
+		t.Errorf("Unexpected error from RuntimeInfo: %v", err)
+	}
+}
+
 func TestTrainingRuntimeDeleteObjects(t *testing.T) {
 	errGetPodGroup := errors.New("failed to get the PodGroup")
 
