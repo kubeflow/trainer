@@ -144,7 +144,17 @@ job/cache isolation, not outbound containment. Trainer does not discover network
 infrastructure or watch Services or EndpointSlices for policy construction.
 
 Each job gets `trainjob-<UID>` for JobSet pods and `trainjob-cache-<UID>` for
-private LWS cache pods. Cache names exceeding the 63-character label limit omit
+private LWS cache pods. Cache policies select `trainer.kubeflow.org/cache-trainjob-uid`
+with the owning TrainJob UID, never the LWS name alone. New cache templates set
+this label; existing caches are labeled in place only after the controller checks
+the TrainJob, LWS, StatefulSet and Pod ownership UIDs. Unrelated same-name caches
+are neither trusted nor selected. LWS must be installed before the controller
+starts for cache watches and backfill to be enabled. Older cache templates are
+not rolled automatically: replacement Pods from those templates require the
+enabled controller to receive their UID label. Migrate such caches to UID-labeled
+templates before disabling or downgrading the controller if their Pods may restart.
+
+Cache names exceeding the 63-character label limit omit
 the cache policy. The existing policy builder reconciles policies before workload
 objects are applied; policy errors block new workloads with errors and Events.
 Active jobs have edited/deleted policies repaired. Updates check ownership and
@@ -172,9 +182,8 @@ encryption, or a boundary against namespace administrators. Validate custom
 networking and service meshes before enabling isolation for existing workloads.
 
 Run the real-network regression on a disposable cluster configured with
-`test/e2e/testdata/network-policy-values.yaml` (HTTP workloads and cache-label
-fixtures, no GPUs). Disable optional LWS for these synthetic fixtures; its admission
-webhook requires metadata that only LWS-managed pods receive:
+`test/e2e/testdata/network-policy-values.yaml` (HTTP workloads and native LWS
+caches, no GPUs). These values enable the optional LWS dependency:
 
 ```sh
 TRAINER_NETWORK_POLICY_E2E=true go test ./test/e2e \
@@ -182,7 +191,8 @@ TRAINER_NETWORK_POLICY_E2E=true go test ./test/e2e \
 ```
 
 The suite checks same-job and cache communication, cross-job and cross-namespace
-ingress denial, egress to an unprotected service, DNS, policy repair and cleanup.
+ingress denial, unrelated cache name collisions, existing-cache identity repair,
+egress to an unprotected service, DNS, policy repair and cleanup.
 
 ## Change the Feature Gates Configuration
 

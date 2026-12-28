@@ -33,14 +33,12 @@ import (
 
 	configapi "github.com/kubeflow/trainer/v2/pkg/apis/config/v1alpha1"
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/constants"
 	"github.com/kubeflow/trainer/v2/pkg/runtime"
 	"github.com/kubeflow/trainer/v2/pkg/runtime/framework"
 )
 
 const Name = "NetworkPolicy"
-
-// LWS sets this label on both leader and worker Pods, including existing cache clusters.
-const cacheNameLabel = "leaderworkerset.sigs.k8s.io/name"
 
 type NetworkPolicy struct {
 	client client.Client
@@ -58,22 +56,26 @@ func New(_ context.Context, c client.Client, _ client.FieldIndexer, _ *configapi
 func (p *NetworkPolicy) Name() string { return Name }
 
 func (p *NetworkPolicy) ReconcilerBuilders() []runtime.ReconcilerBuilder {
-	return []runtime.ReconcilerBuilder{
+	builders := []runtime.ReconcilerBuilder{
 		func(b *builder.Builder, _ client.Client, _ cache.Cache) *builder.Builder {
 			return b.Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestForOwner(
 				p.client.Scheme(), p.client.RESTMapper(), &trainer.TrainJob{}, handler.OnlyControllerOwner()))
 		},
 	}
+	if _, err := p.client.RESTMapper().RESTMapping(cacheGVK.GroupKind(), cacheGVK.Version); err == nil {
+		builders = append(builders, p.cacheReconcilerBuilder())
+	}
+	return builders
 }
 
 func (p *NetworkPolicy) Build(ctx context.Context, _ *runtime.Info, trainJob *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
-	// Reuse controller-provided labels so policies also cover already-running jobs and caches.
+	// Cache names identify candidates, but only a TrainJob UID grants cache access.
 	peers := []networkingv1.NetworkPolicyPeer{
 		{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{jobset.JobSetNameKey: trainJob.Name}}},
 	}
 	// LWS names must also fit into a Kubernetes label value.
 	if len(trainJob.Name+"-cache") <= 63 {
-		peers = append(peers, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{cacheNameLabel: trainJob.Name + "-cache"}}})
+		peers = append(peers, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{constants.LabelTrainJobCacheUID: string(trainJob.UID)}}})
 	}
 	for i, name := range policyNames(trainJob)[:len(peers)] {
 		existing := &networkingv1.NetworkPolicy{}
@@ -106,6 +108,9 @@ func (p *NetworkPolicy) Build(ctx context.Context, _ *runtime.Info, trainJob *tr
 		if err != nil {
 			return nil, err
 		}
+	}
+	if len(peers) == 2 {
+		return nil, p.reconcileCachePodLabels(ctx, trainJob)
 	}
 	return nil, nil
 }

@@ -40,6 +40,9 @@ const (
 	// trainer.kubeflow.org/trainjob-ancestor-step: trainer              - trainJob.spec.trainer
 	LabelTrainJobAncestor string = "trainer.kubeflow.org/trainjob-ancestor-step"
 
+	// LabelTrainJobCacheUID identifies the TrainJob owning a private-cache Pod.
+	LabelTrainJobCacheUID string = "trainer.kubeflow.org/cache-trainjob-uid"
+
 	// LabelSupport indicates support status for a runtime, e.g. "deprecated".
 	LabelSupport string = "trainer.kubeflow.org/support"
 

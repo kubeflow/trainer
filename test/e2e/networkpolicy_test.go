@@ -32,6 +32,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
@@ -67,9 +69,12 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 			}
 			gomega.Expect(k8sClient.Create(ctx, runtime)).To(gomega.Succeed())
 		}
+		// A standalone LWS with the expected cache name must stay independent.
+		foreignCachePods := networkTestCache(namespaces[0].Name, "gamma-cache", nil, false)
+		foreignCache := &foreignCachePods[0]
 		jobs := []*trainer.TrainJob{}
 		for _, placement := range []struct{ namespace, name string }{
-			{namespaces[0].Name, "alpha"}, {namespaces[0].Name, "beta"}, {namespaces[1].Name, "alpha"},
+			{namespaces[0].Name, "alpha"}, {namespaces[0].Name, "beta"}, {namespaces[1].Name, "alpha"}, {namespaces[0].Name, "gamma"},
 		} {
 			job := testingutil.MakeTrainJobWrapper(placement.namespace, placement.name).
 				RuntimeRef(trainer.GroupVersion.WithKind(trainer.TrainingRuntimeKind), "http").
@@ -77,7 +82,7 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 			gomega.Expect(k8sClient.Create(ctx, job)).To(gomega.Succeed())
 			jobs = append(jobs, job)
 		}
-		workers := make([][]corev1.Pod, 3)
+		workers := make([][]corev1.Pod, len(jobs))
 		for i, job := range jobs {
 			gomega.Eventually(func(g gomega.Gomega) {
 				pods := &corev1.PodList{}
@@ -90,20 +95,27 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 				workers[i] = pods.Items
 			}, 3*time.Minute, time.Second).Should(gomega.Succeed())
 		}
-		// Synthetic cache labels require LWS admission disabled; see the installation guide.
-		cache := networkTestPod(namespaces[0].Name, "cache-alpha", map[string]string{"leaderworkerset.sigs.k8s.io/name": "alpha-cache"})
-		otherCache := networkTestPod(namespaces[0].Name, "cache-beta", map[string]string{"leaderworkerset.sigs.k8s.io/name": "beta-cache"})
+		// Legacy caches have no UID labels; the controller must verify and backfill both pods.
+		cachePods := networkTestCache(jobs[0].Namespace, "alpha-cache", jobs[0], false)
+		otherCachePods := networkTestCache(jobs[1].Namespace, "beta-cache", jobs[1], true)
+		cache, cacheWorker := &cachePods[0], &cachePods[1]
+		otherCache := &otherCachePods[0]
 		outsider := networkTestPod(namespaces[0].Name, "outsider", nil)
-		for _, pod := range []*corev1.Pod{cache, otherCache, outsider} {
-			gomega.Expect(k8sClient.Create(ctx, pod)).To(gomega.Succeed())
-			gomega.Eventually(func(g gomega.Gomega) {
-				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(gomega.Succeed())
-				g.Expect(pod.Status.Phase).To(gomega.Equal(corev1.PodRunning))
-				g.Expect(pod.Status.PodIP).NotTo(gomega.BeEmpty())
-			}, time.Minute, time.Second).Should(gomega.Succeed())
+		gomega.Expect(k8sClient.Create(ctx, outsider)).To(gomega.Succeed())
+		gomega.Eventually(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(outsider), outsider)).To(gomega.Succeed())
+			g.Expect(outsider.Status.Phase).To(gomega.Equal(corev1.PodRunning))
+			g.Expect(outsider.Status.PodIP).NotTo(gomega.BeEmpty())
+		}, time.Minute, time.Second).Should(gomega.Succeed())
+		for i := range foreignCachePods {
+			pod := &foreignCachePods[i]
+			uid := pod.UID
+			gomega.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(gomega.Succeed())
+			gomega.Expect(pod.UID).To(gomega.Equal(uid))
+			gomega.Expect(pod.Labels).NotTo(gomega.HaveKey(constants.LabelTrainJobCacheUID))
 		}
 		a, b, c := workers[0], workers[1], workers[2]
-		for _, pair := range [][2]*corev1.Pod{{&a[0], &a[1]}, {&b[0], &b[1]}, {&c[0], &c[1]}, {&a[0], cache}, {cache, &a[0]}, {&b[0], otherCache}, {&a[0], outsider}, {cache, outsider}} {
+		for _, pair := range [][2]*corev1.Pod{{&a[0], &a[1]}, {&b[0], &b[1]}, {&c[0], &c[1]}, {&a[0], cache}, {cache, &a[0]}, {&a[0], cacheWorker}, {cacheWorker, &a[0]}, {cache, cacheWorker}, {&b[0], otherCache}, {&a[0], outsider}, {cache, outsider}, {outsider, foreignCache}, {&workers[3][0], foreignCache}} {
 			source, target := pair[0], pair[1]
 			ginkgo.By(fmt.Sprintf("allow %s/%s -> %s/%s", source.Namespace, source.Name, target.Namespace, target.Name))
 			gomega.Eventually(func() error { return networkTestRequest(source, target, true) }, 30*time.Second, time.Second).Should(gomega.Succeed())
@@ -111,11 +123,35 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 		ginkgo.By("allow DNS egress")
 		output, err := networkTestExec(&a[0], "nslookup", "kubernetes.default.svc.cluster.local")
 		gomega.Expect(err).NotTo(gomega.HaveOccurred(), output)
-		for _, pair := range [][2]*corev1.Pod{{&a[0], &b[0]}, {&b[0], &a[0]}, {&a[0], &c[0]}, {&c[0], &a[0]}, {outsider, &a[0]}, {outsider, cache}, {&a[0], otherCache}, {otherCache, &a[0]}, {cache, otherCache}} {
+		for _, pair := range [][2]*corev1.Pod{{&a[0], &b[0]}, {&b[0], &a[0]}, {&a[0], &c[0]}, {&c[0], &a[0]}, {outsider, &a[0]}, {outsider, cache}, {&a[0], otherCache}, {otherCache, &a[0]}, {cache, otherCache}, {foreignCache, &workers[3][0]}} {
 			source, target := pair[0], pair[1]
 			ginkgo.By(fmt.Sprintf("deny %s/%s -> %s/%s", source.Namespace, source.Name, target.Namespace, target.Name))
 			gomega.Eventually(func() error { return networkTestRequest(source, target, false) }, 30*time.Second, time.Second).Should(gomega.Succeed())
 		}
+		ginkgo.By("repair the identity of an existing cache Pod without restarting it")
+		cacheUID := cache.UID
+		before := cache.DeepCopy()
+		delete(cache.Labels, constants.LabelTrainJobCacheUID)
+		gomega.Expect(k8sClient.Patch(ctx, cache, client.MergeFrom(before))).To(gomega.Succeed())
+		gomega.Eventually(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cache), cache)).To(gomega.Succeed())
+			g.Expect(cache.Labels[constants.LabelTrainJobCacheUID]).To(gomega.Equal(string(jobs[0].UID)))
+			g.Expect(cache.UID).To(gomega.Equal(cacheUID))
+		}, 30*time.Second, time.Second).Should(gomega.Succeed())
+		ginkgo.By("backfill a replacement Pod from a legacy cache template")
+		cacheWorkerUID := cacheWorker.UID
+		cacheWorkerKey := client.ObjectKeyFromObject(cacheWorker)
+		gomega.Expect(k8sClient.Delete(ctx, cacheWorker, client.GracePeriodSeconds(0))).To(gomega.Succeed())
+		replacement := &corev1.Pod{}
+		gomega.Eventually(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, cacheWorkerKey, replacement)).To(gomega.Succeed())
+			g.Expect(replacement.UID).NotTo(gomega.Equal(cacheWorkerUID))
+			g.Expect(replacement.Labels[constants.LabelTrainJobCacheUID]).To(gomega.Equal(string(jobs[0].UID)))
+			g.Expect(replacement.Status.Phase).To(gomega.Equal(corev1.PodRunning))
+			g.Expect(replacement.Status.PodIP).NotTo(gomega.BeEmpty())
+		}, time.Minute, time.Second).Should(gomega.Succeed())
+		gomega.Eventually(func() error { return networkTestRequest(&a[0], replacement, true) }, 30*time.Second, time.Second).Should(gomega.Succeed())
+		gomega.Eventually(func() error { return networkTestRequest(outsider, replacement, false) }, 30*time.Second, time.Second).Should(gomega.Succeed())
 		policy := &networkingv1.NetworkPolicy{}
 		key := client.ObjectKey{Namespace: jobs[0].Namespace, Name: "trainjob-" + string(jobs[0].UID)}
 		gomega.Expect(k8sClient.Get(ctx, key, policy)).To(gomega.Succeed())
@@ -147,6 +183,47 @@ var _ = ginkgo.Describe("TrainJob network isolation", func() {
 		}
 	})
 })
+
+func networkTestCache(namespace, name string, job *trainer.TrainJob, labeled bool) []corev1.Pod {
+	ginkgo.GinkgoHelper()
+	template := &corev1.PodTemplateSpec{Spec: networkTestPodSpec()}
+	template.Spec.RestartPolicy = corev1.RestartPolicyAlways
+	if labeled {
+		template.Labels = map[string]string{constants.LabelTrainJobCacheUID: string(job.UID)}
+	}
+	podTemplate, err := apiruntime.DefaultUnstructuredConverter.ToUnstructured(template)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	lws := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "leaderworkerset.x-k8s.io/v1", "kind": "LeaderWorkerSet",
+		"spec": map[string]any{
+			"replicas": int64(1),
+			"leaderWorkerTemplate": map[string]any{
+				"size": int64(2), "leaderTemplate": podTemplate, "workerTemplate": podTemplate,
+			},
+		},
+	}}
+	lws.SetName(name)
+	lws.SetNamespace(namespace)
+	if job != nil {
+		lws.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(job, trainer.GroupVersion.WithKind(trainer.TrainJobKind))})
+	}
+	gomega.Expect(k8sClient.Create(ctx, lws)).To(gomega.Succeed())
+	pods := &corev1.PodList{}
+	gomega.Eventually(func(g gomega.Gomega) {
+		g.Expect(k8sClient.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels{"leaderworkerset.sigs.k8s.io/name": name})).To(gomega.Succeed())
+		g.Expect(pods.Items).To(gomega.HaveLen(2))
+		for _, pod := range pods.Items {
+			g.Expect(pod.Status.Phase).To(gomega.Equal(corev1.PodRunning))
+			g.Expect(pod.Status.PodIP).NotTo(gomega.BeEmpty())
+			if job != nil {
+				g.Expect(pod.Labels[constants.LabelTrainJobCacheUID]).To(gomega.Equal(string(job.UID)))
+			} else {
+				g.Expect(pod.Labels).NotTo(gomega.HaveKey(constants.LabelTrainJobCacheUID))
+			}
+		}
+	}, 3*time.Minute, time.Second).Should(gomega.Succeed())
+	return pods.Items
+}
 
 func networkTestPodSpec() corev1.PodSpec {
 	return corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{

@@ -17,3 +17,7 @@ manager:
   config:
     featureGates:
       TrainJobNetworkPolicy: true
+
+# Use native LWS caches to exercise their ownership chain.
+dataCache:
+  enabled: true

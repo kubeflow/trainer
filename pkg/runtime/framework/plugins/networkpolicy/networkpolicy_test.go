@@ -26,11 +26,13 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	jobset "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/constants"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
@@ -58,7 +60,7 @@ func TestNetworkPolicyBuild(t *testing.T) {
 			}
 			peers := []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{jobset.JobSetNameKey: job.Name}}}}
 			if tc.count == 2 {
-				peers = append(peers, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{cacheNameLabel: job.Name + "-cache"}}})
+				peers = append(peers, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{constants.LabelTrainJobCacheUID: string(job.UID)}}})
 			}
 			for i, name := range policyNames(job)[:tc.count] {
 				policy := &networkingv1.NetworkPolicy{}
@@ -206,5 +208,38 @@ func TestNetworkPolicyClientErrors(t *testing.T) {
 				t.Fatalf("build error = %v, objects = %v", err, objects)
 			}
 		})
+	}
+}
+
+func TestNetworkPolicyExcludesUnrelatedCache(t *testing.T) {
+	ctx := context.Background()
+	job := &trainer.TrainJob{ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "team-a", UID: "uid"}}
+	c := utiltesting.NewClientBuilder().Build()
+	p := &NetworkPolicy{client: c}
+	if _, err := p.Build(ctx, nil, job); err != nil {
+		t.Fatal(err)
+	}
+	// A same-name LWS is not evidence that its pods belong to this TrainJob.
+	foreignCache := labels.Set{"leaderworkerset.sigs.k8s.io/name": "alpha-cache"}
+	for _, name := range policyNames(job) {
+		policy := &networkingv1.NetworkPolicy{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: job.Namespace, Name: name}, policy); err != nil {
+			t.Fatal(err)
+		}
+		selectors := []*metav1.LabelSelector{&policy.Spec.PodSelector}
+		for _, rule := range policy.Spec.Ingress {
+			for _, peer := range rule.From {
+				selectors = append(selectors, peer.PodSelector)
+			}
+		}
+		for _, selector := range selectors {
+			compiled, err := metav1.LabelSelectorAsSelector(selector)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if compiled.Matches(foreignCache) {
+				t.Fatalf("policy %s selects or trusts an unrelated alpha-cache", name)
+			}
+		}
 	}
 }
