@@ -262,6 +262,19 @@ def test_download_dataset(test_name, test_case):
         # Execute cache cluster creation
         cache_initializer_instance.download_dataset()
 
+        lws = mock_custom_api.create_namespaced_custom_object.call_args.kwargs["body"]
+        templates = lws["spec"]["leaderWorkerTemplate"]
+        for template in ("leaderTemplate", "workerTemplate"):
+            assert (
+                templates[template]["metadata"]["labels"][
+                    "trainer.kubeflow.org/cache-trainjob-uid"
+                ]
+                == mock_training_job["metadata"]["uid"]
+            )
+        assert templates["leaderTemplate"]["metadata"]["labels"]["app"] == (
+            f"{test_case['expected_train_job_name']}-cache-head"
+        )
+
         # Verify Kubernetes client calls were made
         mock_config.load_incluster_config.assert_called_once()
         mock_client.ApiClient.assert_called_once()

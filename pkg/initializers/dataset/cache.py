@@ -112,6 +112,12 @@ class CacheInitializer(utils.DatasetProvider):
             )
             logging.info(f"TrainJob: {training_job}")
 
+            cache_labels = {
+                "trainer.kubeflow.org/cache-trainjob-uid": training_job["metadata"][
+                    "uid"
+                ]
+            }
+
             # Create owner reference dictionary
             logging.info(
                 f"Creating owner reference from TrainJob: {training_job['metadata']['name']}"
@@ -186,7 +192,10 @@ class CacheInitializer(utils.DatasetProvider):
                         "size": cluster_size,
                         "leaderTemplate": {
                             "metadata": {
-                                "labels": {"app": f"{train_job_name}-cache-head"}
+                                "labels": {
+                                    **cache_labels,
+                                    "app": f"{train_job_name}-cache-head",
+                                }
                             },
                             "spec": {
                                 "serviceAccountName": service_account.metadata.name,
@@ -226,6 +235,7 @@ class CacheInitializer(utils.DatasetProvider):
                             },
                         },
                         "workerTemplate": {
+                            "metadata": {"labels": cache_labels},
                             "spec": {
                                 "serviceAccountName": f"{train_job_name}-cache",
                                 "containers": [
@@ -261,7 +271,7 @@ class CacheInitializer(utils.DatasetProvider):
                                         },
                                     }
                                 ],
-                            }
+                            },
                         },
                     },
                 },

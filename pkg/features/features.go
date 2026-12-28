@@ -28,6 +28,13 @@ func init() {
 }
 
 const (
+	// owner: danvau7
+	// kep: https://github.com/kubeflow/trainer/blob/master/proposals/3120-runtime-network-policies/README.md
+	//
+	// Enables ingress isolation for each TrainJob and its private cache.
+	// Requires a CNI that enforces Kubernetes NetworkPolicies.
+	TrainJobNetworkPolicy featuregate.Feature = "TrainJobNetworkPolicy"
+
 	// owner: robert-bell
 	// kep: https://github.com/kubeflow/trainer/blob/main/proposals/2779-trainjob-progress/README.md
 	//
@@ -68,6 +75,8 @@ const (
 // Entries are separated from each other with blank lines to avoid sweeping gofmt changes
 // when adding or removing one entry.
 var defaultFeatureGates = map[featuregate.Feature]featuregate.FeatureSpec{
+	TrainJobNetworkPolicy: {Default: false, PreRelease: featuregate.Alpha},
+
 	TrainJobStatus: {Default: true, PreRelease: featuregate.Beta},
 
 	TrainJobDynamicResourceAllocation: {Default: false, PreRelease: featuregate.Alpha},

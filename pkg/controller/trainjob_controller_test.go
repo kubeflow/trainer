@@ -25,6 +25,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
@@ -42,6 +43,7 @@ import (
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	jobruntimes "github.com/kubeflow/trainer/v2/pkg/runtime"
+	"github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/networkpolicy"
 	utiltesting "github.com/kubeflow/trainer/v2/pkg/util/testing"
 )
 
@@ -337,17 +339,21 @@ type fakeRuntime struct {
 	// Embedded so only the methods reconcileObjects calls are implemented; any other call panics.
 	jobruntimes.Runtime
 
-	objsToApply      []apiruntime.ApplyConfiguration
-	objsToDelete     []client.Object
-	newObjectsErr    error
-	deleteObjectsErr error
+	objsToApply       []apiruntime.ApplyConfiguration
+	objsToDelete      []client.Object
+	newObjectsBuilder func(context.Context, *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error)
+	newObjectsErr     error
+	deleteObjectsErr  error
 
 	newObjectsCalled    bool
 	deleteObjectsCalled bool
 }
 
-func (f *fakeRuntime) NewObjects(context.Context, *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
+func (f *fakeRuntime) NewObjects(ctx context.Context, job *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
 	f.newObjectsCalled = true
+	if f.newObjectsBuilder != nil {
+		return f.newObjectsBuilder(ctx, job)
+	}
 	return f.objsToApply, f.newObjectsErr
 }
 
@@ -514,6 +520,59 @@ func TestReconcileObjects(t *testing.T) {
 				if tc.wantDeleted && !apierrors.IsNotFound(getErr) {
 					t.Errorf("Expected %s to be deleted, got error: %v", obj.GetName(), getErr)
 				}
+			}
+		})
+	}
+}
+
+func TestReconcileObjectsNetworkPolicyBeforeWorkload(t *testing.T) {
+	for name, failPolicy := range map[string]bool{"success": false, "policy failure blocks workload": true} {
+		t.Run(name, func(t *testing.T) {
+			var writes []string
+			denied := errors.New("policy denied")
+			c := utiltesting.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					writes = append(writes, "policy")
+					if failPolicy {
+						return denied
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+				Apply: func(ctx context.Context, c client.WithWatch, _ apiruntime.ApplyConfiguration, _ ...client.ApplyOption) error {
+					policies := &networkingv1.NetworkPolicyList{}
+					if err := c.List(ctx, policies); err != nil {
+						return err
+					}
+					if len(policies.Items) != 2 {
+						t.Fatal("workload applied before job and cache policies exist")
+					}
+					writes = append(writes, "workload")
+					return nil
+				},
+			}).Build()
+			plugin, err := networkpolicy.New(context.Background(), c, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fr := &fakeRuntime{newObjectsBuilder: func(ctx context.Context, job *trainer.TrainJob) ([]apiruntime.ApplyConfiguration, error) {
+				if _, err := plugin.(*networkpolicy.NetworkPolicy).Build(ctx, nil, job); err != nil {
+					return nil, err
+				}
+				return []apiruntime.ApplyConfiguration{corev1ac.ConfigMap("workload", job.Namespace)}, nil
+			}}
+			r := &TrainJobReconciler{client: c}
+			err = r.reconcileObjects(context.Background(), fr, utiltesting.MakeTrainJobWrapper("team-a", "alpha").Obj())
+			want := []string{"policy", "policy", "workload"}
+			if failPolicy {
+				want = []string{"policy"}
+				if !errors.Is(err, denied) {
+					t.Fatal(err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, writes); diff != "" {
+				t.Fatal(diff)
 			}
 		})
 	}
