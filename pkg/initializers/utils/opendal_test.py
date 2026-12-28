@@ -374,6 +374,34 @@ class TestS3Storage:
 
             mock_operator.read.assert_not_called()
 
+    def test_download_ignore_patterns_match_path_under_prefix(self):
+        """Patterns match the path under the prefix, as for HuggingFace, and the full key."""
+        with patch("pkg.initializers.utils.opendal.opendal") as mock_opendal:
+            mock_operator = MagicMock()
+            mock_opendal.Operator.return_value = mock_operator
+            mock_operator.layer.return_value = mock_operator
+            self._mock_bucket(
+                mock_operator,
+                {
+                    "models/llama/config.json": b"config",
+                    "models/llama/model.safetensors": b"weights",
+                    "models/llama/original/consolidated.00.pth": b"original",
+                    "models/llama/extra/notes.txt": b"notes",
+                },
+            )
+
+            storage = S3Storage(bucket="test-bucket", region="us-east-1")
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                storage.download(
+                    prefix="models/llama",
+                    destination_path=tmpdir,
+                    ignore_patterns=["original/*", "models/llama/extra/*"],
+                )
+                downloaded = self._downloaded_files(tmpdir)
+
+            assert downloaded == ["config.json", "model.safetensors"]
+
     def test_download_all_objects_ignored_warns(self, caplog):
         """Ignore patterns that skip every object log a warning but do not fail."""
         with patch("pkg.initializers.utils.opendal.opendal") as mock_opendal:
