@@ -37,7 +37,7 @@ feature gate. Runtime and role-specific rules are outside this proposal.
 - Egress restrictions, runtime-specific rules or role-specific networking.
 - New TrainingRuntime fields, tenant overrides or SDK configuration.
 - Service/EndpointSlice discovery or special DNS, status, API or storage allowances.
-- New workload labels, authentication, encryption or isolation from namespace administrators.
+- A general workload-label API, authentication, encryption or isolation from namespace administrators.
 
 ## Proposal
 
@@ -70,6 +70,8 @@ This feature does not provide a security boundary against namespace administrato
 privileged/host-networked workloads, or traffic outside the CNI's enforcement scope.
 
 The manager needs NetworkPolicy create, get, list, watch and update permissions.
+Cache ownership checks also require read/watch access to LWS, StatefulSet and Pod
+metadata, plus Pod patch permission for the cache identity label.
 Static RBAC is installed independently of the feature gate; gate disablement is
 not a permission revocation mechanism. Foreign policies must never be adopted or
 modified, including when another writer creates or replaces one concurrently.
@@ -80,13 +82,13 @@ modified, including when another writer creates or replaces one concurrently.
 
 Create `trainjob-<TrainJob UID>` selecting JobSet pods by
 `jobset.sigs.k8s.io/jobset-name`, and `trainjob-cache-<TrainJob UID>` selecting
-private-cache pods by `leaderworkerset.sigs.k8s.io/name: <job-name>-cache`.
+private-cache pods by `trainer.kubeflow.org/cache-trainjob-uid: <TrainJob UID>`.
 Both policies use `policyTypes: [Ingress]` and allow the same two namespace-local
 pod selectors as sources. No egress rules are generated.
 
-The cache selector is only valid when the generated LWS cache name fits a
-Kubernetes label value. Shared caches remain independently managed. Phase 1 uses
-existing controller labels and does not depend on a new stable-label API.
+The cache policy is omitted when the generated LWS cache name exceeds the
+Kubernetes label-value limit. Shared caches remain independently managed. The
+cache-only identity does not depend on the broader stable workload-label API.
 
 ### Reconciliation and ownership
 
@@ -101,6 +103,19 @@ policy, verify the TrainJob controller reference and use its UID and resource
 version for updates. Concurrent replacement or modification must fail the write
 and be retried through normal reconciliation. Preserve unrelated metadata and
 skip writes when the policy already matches.
+
+The cache initializer places the TrainJob UID label on both LWS Pod templates.
+For existing caches, verify that the LWS is controlled by the TrainJob and follow
+controller references through the StatefulSets and leader Pod, checking every UID.
+Only verified private-cache Pods receive the identity label; do not infer trust
+from an LWS name. Patch running Pod metadata with resource-version checks, without
+restarting caches, and remove this job's stale identity from unowned candidates.
+When LWS is installed before controller startup, metadata watches on LWS,
+StatefulSets and Pods trigger backfill and label repair. These additional watches
+and label writes are active only while the feature gate is enabled.
+Legacy LWS templates are left unchanged to avoid rolling running caches. Their
+replacement Pods depend on enabled-controller backfill; migrate those caches to
+UID-labeled templates before disabling or downgrading if the Pods may restart.
 
 Watch NetworkPolicy changes to repair active-job policies. Each policy is owned
 by its namespaced TrainJob, including when the job uses a ClusterTrainingRuntime.
@@ -121,11 +136,13 @@ triggers normal owner-reference garbage collection.
 
 - **Unit:** gate defaults and registration, worker/cache selectors, exact ingress-only
   specs, ownership rejection, concurrent creation/replacement, update conflicts,
-  metadata preservation, no-op reconciliation and API error propagation.
+  metadata preservation, no-op reconciliation and API error propagation. Include
+  unrelated same-name caches, stale owner UIDs and cache-label write conflicts.
 - **Integration:** use a real API server to prove create/update race safeguards,
   and verify policies exist before workload application; policy errors block workloads.
 - **E2E:** enforcing-CNI checks for same-job and private-cache communication,
-  cross-job and cross-namespace denial, outsider denial, DNS and outbound access to
+  cross-job and cross-namespace denial, outsider denial, native LWS cache backfill
+  without Pod restarts, unrelated cache name collisions, DNS and outbound access to
   an unprotected service, repair, recreation and garbage collection. Compare repaired
   rule contents and verify denied traffic before testing policy recreation separately.
 - Verify disabled-gate behavior and retained policies, plus Helm/config rendering,
