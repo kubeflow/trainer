@@ -30,6 +30,7 @@ import (
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2/ktesting"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -195,8 +196,8 @@ func TestReconcileDeadline(t *testing.T) {
 				client: cli,
 				clock:  clocktesting.NewFakePassiveClock(tc.now),
 			}
-
-			gotResult := r.reconcileDeadline(ctx, tc.trainJob)
+			var conditions *[]metav1ac.ConditionApplyConfiguration
+			gotResult := r.reconcileDeadline(ctx, tc.trainJob, conditions)
 
 			if diff := cmp.Diff(tc.wantResult, gotResult); len(diff) != 0 {
 				t.Errorf("Unexpected ctrl.Result (-want, +got): \n%s", diff)
