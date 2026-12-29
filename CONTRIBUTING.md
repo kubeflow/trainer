@@ -142,6 +142,18 @@ Examples:
 - chore(ci): Remove unused scripts
 - feat(docs): Create guide for LLM Fine-Tuning
 
+### Opening a Pull Request
+
+PRs from contributors not listed in an `OWNERS` file must close an issue in this repository that is
+labeled `ready-for-pr`. Otherwise, the PR is closed automatically.
+
+- Before opening a PR, ask a maintainer listed in an `OWNERS` file to comment `/ready-for-pr` on the issue.
+- Link the issue in the PR description with a closing keyword, e.g. `Fixes #123`. Other mentions, e.g.
+  `Related: #123`, do not count.
+
+Please check [these guidelines](https://www.kubeflow.org/docs/about/contributing/#when-creating-a-pull-request)
+before opening a PR.
+
 ### Requesting Pull Request Reviews
 
 Please check [these guidelines to request PR reviews](https://www.kubeflow.org/docs/about/contributing/#requesting-pull-request-reviews).
