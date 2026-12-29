@@ -25,6 +25,7 @@ package v1alpha1
 // Only one of its members may be specified.
 type PodGroupPolicySourceApplyConfiguration struct {
 	// coscheduling plugin from the Kubernetes scheduler-plugins for gang-scheduling.
+	// Deprecated: use scheduling instead.
 	Coscheduling *CoschedulingPodGroupPolicySourceApplyConfiguration `json:"coscheduling,omitempty"`
 	// volcano plugin for gang-scheduling.
 	Volcano *VolcanoPodGroupPolicySourceApplyConfiguration `json:"volcano,omitempty"`

@@ -1,5 +1,12 @@
 # Coscheduling
 
+:::{warning}
+`podGroupPolicy.coscheduling` is deprecated. Existing runtimes keep working, and the runtime
+webhook returns a warning when a runtime sets the field. For new runtimes, use
+[Workload-Aware Scheduling](../workload-aware-scheduling) through `spec.scheduling`, which is
+behind the `TrainJobWorkloadAwareScheduling` alpha feature gate.
+:::
+
 This guide describes how to enable **gang scheduling** with the
 [Coscheduling plugin](https://github.com/kubernetes-sigs/scheduler-plugins/tree/master?tab=readme-ov-file#plugins)
 in Kubeflow Trainer.

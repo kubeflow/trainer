@@ -42,10 +42,11 @@ func TestTrainingRuntimeValidateCreate(t *testing.T) {
 	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobWorkloadAwareScheduling, true)
 	cases := map[string]struct {
-		labels     map[string]string
-		scheduling *trainer.TrainingRuntimeScheduling
-		warnings   admission.Warnings
-		wantError  field.ErrorList
+		labels         map[string]string
+		podGroupPolicy *trainer.PodGroupPolicy
+		scheduling     *trainer.TrainingRuntimeScheduling
+		warnings       admission.Warnings
+		wantError      field.ErrorList
 	}{
 		"no deprecation label": {
 			labels:   nil,
@@ -56,6 +57,17 @@ func TestTrainingRuntimeValidateCreate(t *testing.T) {
 			warnings: admission.Warnings{
 				"TrainingRuntime \"test-runtime\" is deprecated and will be removed in a future release of Kubeflow Trainer. See runtime deprecation policy: " + constants.RuntimeDeprecationPolicyURL,
 			},
+		},
+		"podGroupPolicy.coscheduling emits a deprecation warning": {
+			podGroupPolicy: &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+				Coscheduling: &trainer.CoschedulingPodGroupPolicySource{},
+			}},
+			warnings: admission.Warnings{coschedulingDeprecatedWarningMsg},
+		},
+		"podGroupPolicy.volcano emits no warning": {
+			podGroupPolicy: &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+				Volcano: &trainer.VolcanoPodGroupPolicySource{},
+			}},
 		},
 		"scheduling leaving a ReplicatedJob untargeted is rejected": {
 			scheduling: &trainer.TrainingRuntimeScheduling{
@@ -83,6 +95,7 @@ func TestTrainingRuntimeValidateCreate(t *testing.T) {
 			if len(tc.labels) != 0 {
 				obj.Labels = tc.labels
 			}
+			obj.Spec.PodGroupPolicy = tc.podGroupPolicy
 			obj.Spec.Scheduling = tc.scheduling
 
 			validator := &TrainingRuntimeValidator{}
@@ -226,6 +239,22 @@ func TestTrainingRuntimeValidateUpdate(t *testing.T) {
 			warnings: admission.Warnings{
 				"TrainingRuntime \"test-runtime\" is deprecated and will be removed in a future release of Kubeflow Trainer. See runtime deprecation policy: " + constants.RuntimeDeprecationPolicyURL,
 			},
+		},
+		"podGroupPolicy.coscheduling on updated object emits deprecation warning": {
+			oldObj: testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj(),
+			newObj: func() *trainer.TrainingRuntime {
+				obj := testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").
+					RuntimeSpec(testingutil.MakeTrainingRuntimeSpecWrapper(
+						testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Spec).
+						PodGroupPolicyCoscheduling(&trainer.CoschedulingPodGroupPolicySource{}).
+						Obj()).
+					Obj()
+				for i := range obj.Spec.Template.Spec.ReplicatedJobs {
+					obj.Spec.Template.Spec.ReplicatedJobs[i].Replicas = 1
+				}
+				return obj
+			}(),
+			warnings: admission.Warnings{coschedulingDeprecatedWarningMsg},
 		},
 		"invalid update with invalid replicas fails": {
 			oldObj: testingutil.MakeTrainingRuntimeWrapper("default", "test-runtime").Obj(),
