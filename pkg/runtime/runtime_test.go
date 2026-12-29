@@ -718,6 +718,60 @@ func TestFindPodSetByName(t *testing.T) {
 	}
 }
 
+func TestExtractResourcePerNodeFromRuntime(t *testing.T) {
+	rJob := func(name, ancestor string, limits corev1.ResourceList) *jobsetv1alpha2ac.ReplicatedJobApplyConfiguration {
+		container := corev1ac.Container().WithName(constants.Node)
+		if limits != nil {
+			container.WithResources(corev1ac.ResourceRequirements().WithLimits(limits))
+		}
+		return jobsetv1alpha2ac.ReplicatedJob().
+			WithName(name).
+			WithTemplate(batchv1ac.JobTemplateSpec().
+				WithLabels(map[string]string{constants.LabelTrainJobAncestor: ancestor}).
+				WithSpec(batchv1ac.JobSpec().
+					WithTemplate(corev1ac.PodTemplateSpec().
+						WithSpec(corev1ac.PodSpec().WithContainers(container)))))
+	}
+	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")}
+
+	cases := map[string]struct {
+		rJobs      []*jobsetv1alpha2ac.ReplicatedJobApplyConfiguration
+		wantLimits corev1.ResourceList
+	}{
+		"node resources are used when the MPI launcher is listed first": {
+			rJobs: []*jobsetv1alpha2ac.ReplicatedJobApplyConfiguration{
+				rJob(constants.Launcher, constants.AncestorTrainer, cpu),
+				rJob(constants.Node, "", gpu),
+			},
+			wantLimits: gpu,
+		},
+		"node resources are used when the MPI launcher is listed last": {
+			rJobs: []*jobsetv1alpha2ac.ReplicatedJobApplyConfiguration{
+				rJob(constants.Node, "", gpu),
+				rJob(constants.Launcher, constants.AncestorTrainer, cpu),
+			},
+			wantLimits: gpu,
+		},
+		"trainer resources are used when node does not set resources": {
+			rJobs: []*jobsetv1alpha2ac.ReplicatedJobApplyConfiguration{
+				rJob(constants.Launcher, constants.AncestorTrainer, gpu),
+				rJob(constants.Node, "", nil),
+			},
+			wantLimits: gpu,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			info := &Info{TemplateSpec: TemplateSpec{ObjApply: jobsetv1alpha2ac.JobSetSpec().WithReplicatedJobs(tc.rJobs...)}}
+			want := &corev1.ResourceRequirements{Limits: tc.wantLimits, Requests: corev1.ResourceList{}}
+			if diff := cmp.Diff(want, ExtractResourcePerNodeFromRuntime(info)); len(diff) != 0 {
+				t.Errorf("Unexpected resources (-want, +got): %s", diff)
+			}
+		})
+	}
+}
+
 func TestTrainerReplicas(t *testing.T) {
 	cases := map[string]struct {
 		info         *Info

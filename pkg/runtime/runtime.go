@@ -293,6 +293,9 @@ func RuntimeRefToRuntimeRegistryKey(runtimeRef trainer.RuntimeRef) string {
 
 // ExtractResourcePerNodeFromRuntime extracts the Trainer resource per node from the Info object.
 func ExtractResourcePerNodeFromRuntime(info *Info) *corev1.ResourceRequirements {
+	// The MPI launcher also has the trainer ancestor label, so its resources are used only
+	// when the node ReplicatedJob does not set any, regardless of the ReplicatedJobs order.
+	var trainerRes *corev1.ResourceRequirements
 	if jobSetSpec, ok := TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info); ok {
 		for _, rJob := range jobSetSpec.ReplicatedJobs {
 			if rJob.Name != nil && *rJob.Name == constants.Node || rJob.Template.Labels[constants.LabelTrainJobAncestor] == constants.AncestorTrainer {
@@ -314,13 +317,18 @@ func ExtractResourcePerNodeFromRuntime(info *Info) *corev1.ResourceRequirements 
 								Request: ptr.Deref(claim.Request, ""),
 							})
 						}
-						return res
+						if ptr.Deref(rJob.Name, "") == constants.Node {
+							return res
+						}
+						if trainerRes == nil {
+							trainerRes = res
+						}
 					}
 				}
 			}
 		}
 	}
-	return nil
+	return trainerRes
 }
 
 // TrainerReplicas returns the number of replicas for the trainer replicatedJob from the Info object.
