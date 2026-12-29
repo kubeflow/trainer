@@ -14,6 +14,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import huggingface_hub
 import pytest
 
 import pkg.initializers.utils.utils as utils
@@ -177,8 +178,8 @@ def test_download_dataset(test_name, test_case):
     huggingface_dataset_instance.config = MagicMock(**test_case["config"])
 
     with patch("huggingface_hub.login") as mock_login, patch(
-        "huggingface_hub.snapshot_download"
-    ) as mock_download:
+        "huggingface_hub.resolve_revision"
+    ) as mock_resolve, patch("huggingface_hub.snapshot_download") as mock_download:
 
         if "expected_error" in test_case:
             with pytest.raises(
@@ -186,6 +187,7 @@ def test_download_dataset(test_name, test_case):
             ):
                 huggingface_dataset_instance.download_dataset()
             mock_login.assert_not_called()
+            mock_resolve.assert_not_called()
             mock_download.assert_not_called()
             return
 
@@ -199,10 +201,49 @@ def test_download_dataset(test_name, test_case):
             mock_login.assert_not_called()
 
         # Verify download parameters
+        mock_resolve.assert_called_once_with(
+            test_case["expected_repo_id"], repo_type="dataset"
+        )
         mock_download.assert_called_once_with(
             repo_id=test_case["expected_repo_id"],
+            revision=mock_resolve.return_value,
             local_dir=utils.DATASET_PATH,
             repo_type="dataset",
             ignore_patterns=test_case["config"]["ignore_patterns"],
         )
     print("Test execution completed")
+
+
+@pytest.mark.parametrize(
+    "leftover",
+    ["data/train-00000.parquet", "lost+found/"],
+    ids=["partial", "lost+found"],
+)
+def test_download_dataset_fails_when_hub_is_unreachable(
+    leftover, tmp_path, monkeypatch
+):
+    """A non-empty destination does not turn an unreachable Hub into a success.
+
+    The container is restarted on the same volume after a failed download, so the
+    destination already holds some files when the Hub is still unreachable.
+    """
+    destination = tmp_path / "dataset"
+    path = destination / leftover
+    if leftover.endswith("/"):
+        path.mkdir(parents=True)
+    else:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"rows")
+    monkeypatch.setattr(utils, "DATASET_PATH", str(destination))
+    monkeypatch.setattr(
+        huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "hub")
+    )
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+
+    huggingface_dataset_instance = HuggingFace()
+    huggingface_dataset_instance.config = MagicMock(
+        storage_uri="hf://owner/ds", ignore_patterns=None, access_token=None
+    )
+
+    with pytest.raises(huggingface_hub.errors.RevisionResolutionError):
+        huggingface_dataset_instance.download_dataset()
