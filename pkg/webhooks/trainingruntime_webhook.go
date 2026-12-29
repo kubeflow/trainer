@@ -51,7 +51,7 @@ const (
 	schedulingTrainJobPriorityErrorMsg = "must match %q of the other ReplicatedJobs sharing the TrainJob-level PodGroup"
 	schedulingGroupPriorityErrorMsg    = "priorityClassName %q must match %q of the other ReplicatedJobs sharing this PodGroup"
 
-	coschedulingDeprecatedWarningMsg = "spec.podGroupPolicy.coscheduling is deprecated, use spec.scheduling for gang-scheduling instead"
+	coschedulingDeprecatedWarningMsg = "spec.podGroupPolicy.coscheduling is deprecated but keeps working; new runtimes can use spec.scheduling for gang-scheduling, which needs the TrainJobWorkloadAwareScheduling feature gate"
 )
 
 var (
