@@ -121,13 +121,21 @@ func EnvVar(e corev1.EnvVar) *corev1ac.EnvVarApplyConfiguration {
 	if from := e.ValueFrom; from != nil {
 		source := corev1ac.EnvVarSource()
 		if ref := from.FieldRef; ref != nil {
-			source.WithFieldRef(corev1ac.ObjectFieldSelector().WithFieldPath(ref.FieldPath))
+			fieldRef := corev1ac.ObjectFieldSelector().WithFieldPath(ref.FieldPath)
+			if ref.APIVersion != "" {
+				fieldRef.WithAPIVersion(ref.APIVersion)
+			}
+			source.WithFieldRef(fieldRef)
 		}
 		if ref := from.ResourceFieldRef; ref != nil {
-			source.WithResourceFieldRef(corev1ac.ResourceFieldSelector().
-				WithContainerName(ref.ContainerName).
-				WithResource(ref.Resource).
-				WithDivisor(ref.Divisor))
+			resourceFieldRef := corev1ac.ResourceFieldSelector().WithResource(ref.Resource)
+			if ref.ContainerName != "" {
+				resourceFieldRef.WithContainerName(ref.ContainerName)
+			}
+			if !ref.Divisor.IsZero() {
+				resourceFieldRef.WithDivisor(ref.Divisor)
+			}
+			source.WithResourceFieldRef(resourceFieldRef)
 		}
 		if ref := from.ConfigMapKeyRef; ref != nil {
 			key := corev1ac.ConfigMapKeySelector().WithKey(ref.Key).WithName(ref.Name)

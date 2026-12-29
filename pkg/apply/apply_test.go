@@ -17,6 +17,7 @@ limitations under the License.
 package apply
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -429,6 +430,24 @@ func TestEnvVar(t *testing.T) {
 				),
 			),
 		},
+		"field ref with apiVersion": {
+			input: corev1.EnvVar{
+				Name: "POD_NAME",
+				ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{
+						APIVersion: "v1",
+						FieldPath:  "metadata.name",
+					},
+				},
+			},
+			want: corev1ac.EnvVar().WithName("POD_NAME").WithValueFrom(
+				corev1ac.EnvVarSource().WithFieldRef(
+					corev1ac.ObjectFieldSelector().
+						WithAPIVersion("v1").
+						WithFieldPath("metadata.name"),
+				),
+			),
+		},
 		"resource field ref": {
 			input: corev1.EnvVar{
 				Name: "CPU_REQUEST",
@@ -446,6 +465,21 @@ func TestEnvVar(t *testing.T) {
 						WithContainerName("container").
 						WithResource("requests.cpu").
 						WithDivisor(resource.MustParse("1m")),
+				),
+			),
+		},
+		"resource field ref without optional fields": {
+			input: corev1.EnvVar{
+				Name: "CPU_REQUEST",
+				ValueFrom: &corev1.EnvVarSource{
+					ResourceFieldRef: &corev1.ResourceFieldSelector{
+						Resource: "requests.cpu",
+					},
+				},
+			},
+			want: corev1ac.EnvVar().WithName("CPU_REQUEST").WithValueFrom(
+				corev1ac.EnvVarSource().WithResourceFieldRef(
+					corev1ac.ResourceFieldSelector().WithResource("requests.cpu"),
 				),
 			),
 		},
@@ -525,6 +559,27 @@ func TestEnvVar(t *testing.T) {
 				t.Errorf("Unexpected EnvVar (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestEnvVarResourceFieldRefJSONOmitsUnsetOptionalFields(t *testing.T) {
+	result := EnvVar(corev1.EnvVar{
+		Name: "CPU_REQUEST",
+		ValueFrom: &corev1.EnvVarSource{
+			ResourceFieldRef: &corev1.ResourceFieldSelector{
+				Resource: "requests.cpu",
+			},
+		},
+	})
+
+	got, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("Unexpected json.Marshal error: %v", err)
+	}
+
+	want := `{"name":"CPU_REQUEST","valueFrom":{"resourceFieldRef":{"resource":"requests.cpu"}}}`
+	if string(got) != want {
+		t.Errorf("Unexpected JSON payload:\nwant: %s\ngot:  %s", want, string(got))
 	}
 }
 
