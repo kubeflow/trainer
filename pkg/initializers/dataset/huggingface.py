@@ -50,9 +50,15 @@ class HuggingFace(utils.DatasetProvider):
         if self.config.access_token:
             huggingface_hub.login(self.config.access_token)
 
+        # Resolve the commit first. When snapshot_download cannot resolve it, it returns a
+        # non-empty local_dir as is, so a container that restarts after a partial download
+        # would report success with files missing.
+        revision = huggingface_hub.resolve_revision(dataset_uri, repo_type="dataset")
+
         huggingface_hub.snapshot_download(
             repo_id=dataset_uri,
             repo_type="dataset",
+            revision=revision,
             local_dir=utils.DATASET_PATH,
             ignore_patterns=self.config.ignore_patterns,
         )

@@ -14,6 +14,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import huggingface_hub
 import pytest
 from huggingface_hub.utils import filter_repo_objects
 
@@ -118,8 +119,8 @@ def test_download_model(test_name, test_case):
     huggingface_model_instance.config = MagicMock(**test_case["config"])
 
     with patch("huggingface_hub.login") as mock_login, patch(
-        "huggingface_hub.snapshot_download"
-    ) as mock_download:
+        "huggingface_hub.resolve_revision"
+    ) as mock_resolve, patch("huggingface_hub.snapshot_download") as mock_download:
 
         # Execute download
         huggingface_model_instance.download_model()
@@ -131,8 +132,10 @@ def test_download_model(test_name, test_case):
             mock_login.assert_not_called()
 
         # Verify download parameters
+        mock_resolve.assert_called_once_with(test_case["expected_repo_id"])
         mock_download.assert_called_once_with(
             repo_id=test_case["expected_repo_id"],
+            revision=mock_resolve.return_value,
             local_dir=utils.MODEL_PATH,
             allow_patterns=[
                 "*.json",
@@ -161,3 +164,27 @@ def test_download_model(test_name, test_case):
             for name in test_case["expected_dropped"]:
                 assert name not in kept
     print("Test execution completed")
+
+
+def test_download_model_fails_when_hub_is_unreachable(tmp_path, monkeypatch):
+    """A non-empty destination does not turn an unreachable Hub into a success.
+
+    The container is restarted on the same volume after a failed download, so the
+    destination already holds some files when the Hub is still unreachable.
+    """
+    destination = tmp_path / "model"
+    destination.mkdir()
+    (destination / "model-00001-of-00002.safetensors").write_bytes(b"weights")
+    monkeypatch.setattr(utils, "MODEL_PATH", str(destination))
+    monkeypatch.setattr(
+        huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "hub")
+    )
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+
+    huggingface_model_instance = HuggingFace()
+    huggingface_model_instance.config = MagicMock(
+        storage_uri="hf://owner/model", ignore_patterns=None, access_token=None
+    )
+
+    with pytest.raises(huggingface_hub.errors.RevisionResolutionError):
+        huggingface_model_instance.download_model()

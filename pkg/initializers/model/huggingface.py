@@ -43,11 +43,17 @@ class HuggingFace(utils.ModelProvider):
         if self.config.access_token:
             huggingface_hub.login(self.config.access_token)
 
+        # Resolve the commit first. When snapshot_download cannot resolve it, it returns a
+        # non-empty local_dir as is, so a container that restarts after a partial download
+        # would report success with files missing.
+        revision = huggingface_hub.resolve_revision(model_uri)
+
         # TODO (andreyvelich): We should consider to follow vLLM approach with allow patterns,
         # including a fallback to *.bin/*.pt/*.pth when a repo has no safetensors.
         # Ref: https://github.com/kubeflow/trainer/pull/2303#discussion_r1815913663
         huggingface_hub.snapshot_download(
             repo_id=model_uri,
+            revision=revision,
             local_dir=utils.MODEL_PATH,
             allow_patterns=[
                 "*.json",
