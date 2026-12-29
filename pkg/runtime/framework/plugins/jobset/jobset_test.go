@@ -4626,3 +4626,52 @@ func TestStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusDoesNotMutateJobSetConditions(t *testing.T) {
+	lastTransitionTime := metav1.Now().Rfc3339Copy()
+	cachedJobSet := utiltesting.MakeJobSetWrapper(metav1.NamespaceDefault, "testing").
+		Conditions(metav1.Condition{
+			Type:               string(jobsetv1alpha2.JobSetCompleted),
+			LastTransitionTime: lastTransitionTime,
+			Message:            jobsetconsts.AllJobsCompletedMessage,
+			Reason:             jobsetconsts.AllJobsCompletedReason,
+			Status:             metav1.ConditionTrue,
+		}).
+		Obj()
+
+	_, ctx := ktesting.NewTestContext(t)
+	var cancel func()
+	ctx, cancel = context.WithCancel(ctx)
+	t.Cleanup(cancel)
+
+	// Simulate a cache/client returning a shallow copy sharing the Status.Conditions slice
+	// (e.g. controller-runtime cache with UnsafeDisableDeepCopy).
+	cli := utiltesting.NewClientBuilder().
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if js, ok := obj.(*jobsetv1alpha2.JobSet); ok {
+					*js = *cachedJobSet
+					return nil
+				}
+				return cli.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	p, err := New(ctx, cli, nil, nil)
+	if err != nil {
+		t.Fatalf("Failed to initialize JobSet plugin: %v", err)
+	}
+
+	trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").Obj()
+	gotStatus, err := p.(framework.TrainJobStatusPlugin).Status(ctx, trainJob)
+	if err != nil {
+		t.Fatalf("Unexpected error from Status: %v", err)
+	}
+	if len(gotStatus.Conditions) != 1 || gotStatus.Conditions[0].Type != trainer.TrainJobComplete {
+		t.Fatalf("Expected TrainJob Complete condition, got %+v", gotStatus.Conditions)
+	}
+	if got := cachedJobSet.Status.Conditions[0].Type; got != string(jobsetv1alpha2.JobSetCompleted) {
+		t.Errorf("Status() mutated JobSet condition type in place: got %q, want %q", got, jobsetv1alpha2.JobSetCompleted)
+	}
+}

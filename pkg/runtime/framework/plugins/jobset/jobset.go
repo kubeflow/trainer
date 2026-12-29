@@ -645,12 +645,14 @@ func (j *JobSet) Status(ctx context.Context, trainJob *trainer.TrainJob) (*train
 	status := trainJob.Status.DeepCopy()
 
 	if completed := meta.FindStatusCondition(jobSet.Status.Conditions, string(jobsetv1alpha2.JobSetCompleted)); completed != nil && completed.Status == metav1.ConditionTrue {
-		completed.Type = trainer.TrainJobComplete
-		meta.SetStatusCondition(&status.Conditions, *completed)
+		completedCopy := *completed
+		completedCopy.Type = trainer.TrainJobComplete
+		meta.SetStatusCondition(&status.Conditions, completedCopy)
 	}
 	if failed := meta.FindStatusCondition(jobSet.Status.Conditions, string(jobsetv1alpha2.JobSetFailed)); failed != nil && failed.Status == metav1.ConditionTrue {
-		failed.Type = trainer.TrainJobFailed
-		meta.SetStatusCondition(&status.Conditions, *failed)
+		failedCopy := *failed
+		failedCopy.Type = trainer.TrainJobFailed
+		meta.SetStatusCondition(&status.Conditions, failedCopy)
 	}
 
 	var statuses []trainer.JobStatus
