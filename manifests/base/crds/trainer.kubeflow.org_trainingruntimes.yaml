@@ -175,8 +175,9 @@ spec:
                   to enable gang-scheduling via supported plugins.
                 properties:
                   coscheduling:
-                    description: coscheduling plugin from the Kubernetes scheduler-plugins
-                      for gang-scheduling.
+                    description: |-
+                      coscheduling plugin from the Kubernetes scheduler-plugins for gang-scheduling.
+                      Deprecated: use scheduling instead.
                     properties:
                       scheduleTimeoutSeconds:
                         default: 60

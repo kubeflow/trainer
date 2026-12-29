@@ -15477,7 +15477,7 @@
         "type": "object",
         "properties": {
           "coscheduling": {
-            "description": "coscheduling plugin from the Kubernetes scheduler-plugins for gang-scheduling.",
+            "description": "coscheduling plugin from the Kubernetes scheduler-plugins for gang-scheduling. Deprecated: use scheduling instead.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/trainer.v1alpha1.CoschedulingPodGroupPolicySource"
@@ -15499,7 +15499,7 @@
         "type": "object",
         "properties": {
           "coscheduling": {
-            "description": "coscheduling plugin from the Kubernetes scheduler-plugins for gang-scheduling.",
+            "description": "coscheduling plugin from the Kubernetes scheduler-plugins for gang-scheduling. Deprecated: use scheduling instead.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/trainer.v1alpha1.CoschedulingPodGroupPolicySource"

@@ -50,6 +50,8 @@ const (
 	schedulingJobClaimErrorMsg         = "must have a Pod resourceClaim with the same name, resourceClaimName, and resourceClaimTemplateName in the targeted ReplicatedJob"
 	schedulingTrainJobPriorityErrorMsg = "must match %q of the other ReplicatedJobs sharing the TrainJob-level PodGroup"
 	schedulingGroupPriorityErrorMsg    = "priorityClassName %q must match %q of the other ReplicatedJobs sharing this PodGroup"
+
+	coschedulingDeprecatedWarningMsg = "spec.podGroupPolicy.coscheduling is deprecated but keeps working; new runtimes can use spec.scheduling for gang-scheduling, which needs the TrainJobWorkloadAwareScheduling feature gate"
 )
 
 var (
@@ -84,9 +86,18 @@ func (w *TrainingRuntimeValidator) ValidateCreate(ctx context.Context, obj *trai
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
+	warnings = append(warnings, podGroupPolicyWarnings(&obj.Spec)...)
 	allErrs := validateReplicatedJobs(obj.Spec.Template.Spec.ReplicatedJobs)
 	allErrs = append(allErrs, validateScheduling(ctx, &obj.Spec, nil)...)
 	return warnings, allErrs.ToAggregate()
+}
+
+// podGroupPolicyWarnings warns about deprecated podGroupPolicy sources, which keep working.
+func podGroupPolicyWarnings(spec *trainer.TrainingRuntimeSpec) admission.Warnings {
+	if spec.PodGroupPolicy != nil && spec.PodGroupPolicy.Coscheduling != nil {
+		return admission.Warnings{coschedulingDeprecatedWarningMsg}
+	}
+	return nil
 }
 
 func validateReplicatedJobs(rJobs []jobsetv1alpha2.ReplicatedJob) field.ErrorList {
@@ -258,6 +269,7 @@ func (w *TrainingRuntimeValidator) ValidateUpdate(ctx context.Context, oldObj, n
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
+	warnings = append(warnings, podGroupPolicyWarnings(&newObj.Spec)...)
 	allErrs := validateReplicatedJobs(newObj.Spec.Template.Spec.ReplicatedJobs)
 	allErrs = append(allErrs, validateScheduling(ctx, &newObj.Spec, &oldObj.Spec)...)
 	return warnings, allErrs.ToAggregate()

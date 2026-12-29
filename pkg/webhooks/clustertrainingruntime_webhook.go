@@ -53,6 +53,7 @@ func (w *ClusterTrainingRuntimeValidator) ValidateCreate(ctx context.Context, ob
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
+	warnings = append(warnings, podGroupPolicyWarnings(&obj.Spec)...)
 	allErrs := validateReplicatedJobs(obj.Spec.Template.Spec.ReplicatedJobs)
 	allErrs = append(allErrs, validateScheduling(ctx, &obj.Spec, nil)...)
 	return warnings, allErrs.ToAggregate()
@@ -69,6 +70,7 @@ func (w *ClusterTrainingRuntimeValidator) ValidateUpdate(ctx context.Context, ol
 			constants.RuntimeDeprecationPolicyURL,
 		))
 	}
+	warnings = append(warnings, podGroupPolicyWarnings(&newObj.Spec)...)
 	allErrs := validateReplicatedJobs(newObj.Spec.Template.Spec.ReplicatedJobs)
 	allErrs = append(allErrs, validateScheduling(ctx, &newObj.Spec, &oldObj.Spec)...)
 	return warnings, allErrs.ToAggregate()

@@ -39,10 +39,11 @@ func TestClusterTrainingRuntimeValidateCreate(t *testing.T) {
 	// Do not use t.Parallel() — SetFeatureGateDuringTest mutates global state.
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.TrainJobWorkloadAwareScheduling, true)
 	cases := map[string]struct {
-		labels     map[string]string
-		scheduling *trainer.TrainingRuntimeScheduling
-		warnings   admission.Warnings
-		wantError  field.ErrorList
+		labels         map[string]string
+		podGroupPolicy *trainer.PodGroupPolicy
+		scheduling     *trainer.TrainingRuntimeScheduling
+		warnings       admission.Warnings
+		wantError      field.ErrorList
 	}{
 		"no deprecation label": {
 			labels:   nil,
@@ -53,6 +54,17 @@ func TestClusterTrainingRuntimeValidateCreate(t *testing.T) {
 			warnings: admission.Warnings{
 				"ClusterTrainingRuntime \"test-runtime\" is deprecated and will be removed in a future release of Kubeflow Trainer. See runtime deprecation policy: " + constants.RuntimeDeprecationPolicyURL,
 			},
+		},
+		"podGroupPolicy.coscheduling emits a deprecation warning": {
+			podGroupPolicy: &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+				Coscheduling: &trainer.CoschedulingPodGroupPolicySource{},
+			}},
+			warnings: admission.Warnings{coschedulingDeprecatedWarningMsg},
+		},
+		"podGroupPolicy.volcano emits no warning": {
+			podGroupPolicy: &trainer.PodGroupPolicy{PodGroupPolicySource: trainer.PodGroupPolicySource{
+				Volcano: &trainer.VolcanoPodGroupPolicySource{},
+			}},
 		},
 		"scheduling leaving a ReplicatedJob untargeted is rejected": {
 			scheduling: &trainer.TrainingRuntimeScheduling{
@@ -85,6 +97,7 @@ func TestClusterTrainingRuntimeValidateCreate(t *testing.T) {
 			if len(tc.labels) != 0 {
 				obj.Labels = tc.labels
 			}
+			obj.Spec.PodGroupPolicy = tc.podGroupPolicy
 			obj.Spec.Scheduling = tc.scheduling
 
 			validator := &ClusterTrainingRuntimeValidator{}
