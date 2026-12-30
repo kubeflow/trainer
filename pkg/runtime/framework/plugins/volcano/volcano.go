@@ -119,7 +119,9 @@ func (v *Volcano) Validate(ctx context.Context, info *runtime.Info, _, newObj *t
 					// system-node-critical, must resolve to a PriorityClass object.
 					var pc schedulingv1.PriorityClass
 					if err := v.client.Get(ctx, types.NamespacedName{Name: pcName}, &pc); err != nil {
-						allErrs = append(allErrs, field.Invalid(specPath.Child("templateSpec").Child("priorityClassName"),
+						// priorityClassName can only come from the runtime
+						// template: runtimePatches has no such field.
+						allErrs = append(allErrs, field.Invalid(specPath.Child("runtimeRef"),
 							pcName, fmt.Sprintf("PriorityClass %q doesn't exist: %v", pcName, err)))
 					}
 				}
