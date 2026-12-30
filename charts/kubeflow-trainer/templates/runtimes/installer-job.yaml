@@ -25,7 +25,7 @@ metadata:
   annotations:
     # Run after the CRDs and controller are installed/upgraded so that the
     # ClusterTrainingRuntime type is registered before we apply the runtimes.
-    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook": post-install,post-upgrade,post-rollback
     # `before-hook-creation` guarantees a fresh Job on every upgrade (Job specs
     # are immutable); `hook-succeeded` cleans it up once it completes. Failed
     # Jobs are intentionally retained for troubleshooting.

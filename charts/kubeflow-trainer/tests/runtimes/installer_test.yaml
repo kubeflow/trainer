@@ -27,7 +27,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: Should render the installer Job as a post-install/post-upgrade hook
+  - it: Should render the installer Job as a post-install/post-upgrade/post-rollback hook
     template: templates/runtimes/installer-job.yaml
     set:
       runtimes:
@@ -39,7 +39,7 @@ tests:
           of: Job
       - equal:
           path: metadata.annotations["helm.sh/hook"]
-          value: post-install,post-upgrade
+          value: post-install,post-upgrade,post-rollback
       - equal:
           path: metadata.annotations["helm.sh/hook-delete-policy"]
           value: before-hook-creation,hook-succeeded

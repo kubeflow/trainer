@@ -69,7 +69,7 @@ helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
 ### Install with ClusterTrainingRuntimes
 
 You can enable the default ClusterTrainingRuntimes together with the control plane in a single
-step. A post-install Helm hook applies the runtimes once the CRDs and controller are ready:
+step. A post-install/post-upgrade/post-rollback Helm hook applies the runtimes once the CRDs and controller are ready:
 
 ```bash
 helm install kubeflow-trainer oci://ghcr.io/kubeflow/charts/kubeflow-trainer \
