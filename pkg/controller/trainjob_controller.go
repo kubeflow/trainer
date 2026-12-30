@@ -164,16 +164,19 @@ func (r *TrainJobReconciler) reconcileObjects(ctx context.Context, runtime jobru
 	// Runs even for finished TrainJobs, so plugins can clean up objects of finished or
 	// suspended TrainJobs (e.g. a gang-scheduling PodGroup, which would otherwise keep
 	// reserving scheduler queue capacity indefinitely).
-	toDelete, err := runtime.DeleteObjects(ctx, trainJob)
-	if err != nil {
-		return errors.Join(applyErr, fmt.Errorf("resolving objects to delete: %w", err))
+	toDelete, deleteErr := runtime.DeleteObjects(ctx, trainJob)
+	if deleteErr != nil {
+		deleteErr = fmt.Errorf("resolving objects to delete: %w", deleteErr)
 	}
 	for _, object := range toDelete {
 		if err := client.IgnoreNotFound(r.client.Delete(ctx, object)); err != nil {
-			return errors.Join(applyErr, fmt.Errorf("deleting %s: %w", klog.KObj(object), err))
+			deleteErr = errors.Join(
+				deleteErr,
+				fmt.Errorf("deleting %s: %w", klog.KObj(object), err),
+			)
 		}
 	}
-	return applyErr
+	return errors.Join(applyErr, deleteErr)
 }
 
 func (r *TrainJobReconciler) reconcileDeadline(ctx context.Context, trainJob *trainer.TrainJob) ctrl.Result {

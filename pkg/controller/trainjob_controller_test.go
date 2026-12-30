@@ -373,17 +373,24 @@ func TestReconcileObjects(t *testing.T) {
 	errClientDelete := errors.New("client delete failed")
 
 	toDeleteObj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "to-delete", Namespace: metav1.NamespaceDefault}}
+	secondDeleteObj := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "second-to-delete",
+			Namespace: metav1.NamespaceDefault,
+		},
+	}
 	toApplyObjs := []apiruntime.ApplyConfiguration{corev1ac.ConfigMap("to-apply", metav1.NamespaceDefault)}
 
 	cases := map[string]struct {
-		trainJob         *trainer.TrainJob
-		objsToApply      []apiruntime.ApplyConfiguration
-		objsToDelete     []client.Object
-		seedObjs         []client.Object
-		newObjectsErr    error
-		deleteObjectsErr error
-		applyErr         error
-		clientDeleteErr  error
+		trainJob            *trainer.TrainJob
+		objsToApply         []apiruntime.ApplyConfiguration
+		objsToDelete        []client.Object
+		seedObjs            []client.Object
+		newObjectsErr       error
+		deleteObjectsErr    error
+		applyErr            error
+		clientDeleteErr     error
+		clientDeleteErrName string
 
 		wantNewObjsCalled bool
 		wantApplyCalled   bool
@@ -444,11 +451,14 @@ func TestReconcileObjects(t *testing.T) {
 			wantDeleted:       true,
 			wantErr:           errApply,
 		},
-		"DeleteObjects error is propagated": {
-			trainJob:          runningTrainJob,
-			deleteObjectsErr:  errDeleteObjects,
-			wantNewObjsCalled: true,
-			wantErr:           errDeleteObjects,
+		"DeleteObjects error does not block successful cleanup": {
+			trainJob:         failedTrainJob,
+			objsToDelete:     []client.Object{toDeleteObj},
+			seedObjs:         []client.Object{toDeleteObj},
+			deleteObjectsErr: errDeleteObjects,
+			wantDeleteCalled: true,
+			wantDeleted:      true,
+			wantErr:          errDeleteObjects,
 		},
 		"client.Delete error is propagated": {
 			trainJob:         failedTrainJob,
@@ -457,6 +467,29 @@ func TestReconcileObjects(t *testing.T) {
 			clientDeleteErr:  errClientDelete,
 			wantDeleteCalled: true,
 			wantErr:          errClientDelete,
+		},
+		"client.Delete error does not block subsequent deletions": {
+			trainJob: failedTrainJob,
+			objsToDelete: []client.Object{
+				toDeleteObj,
+				secondDeleteObj,
+			},
+			seedObjs: []client.Object{
+				toDeleteObj,
+				secondDeleteObj,
+			},
+			clientDeleteErr:     errClientDelete,
+			clientDeleteErrName: toDeleteObj.Name,
+			wantDeleteCalled:    true,
+			wantErr:             errClientDelete,
+		},
+		"DeleteObjects and client.Delete errors are both propagated": {
+			trainJob:         failedTrainJob,
+			objsToDelete:     []client.Object{toDeleteObj},
+			seedObjs:         []client.Object{toDeleteObj},
+			deleteObjectsErr: errDeleteObjects,
+			clientDeleteErr:  errClientDelete,
+			wantDeleteCalled: true,
 		},
 	}
 
@@ -476,9 +509,12 @@ func TestReconcileObjects(t *testing.T) {
 					},
 					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 						deleteCalled = true
-						if tc.clientDeleteErr != nil {
+
+						if tc.clientDeleteErr != nil &&
+							(tc.clientDeleteErrName == "" || obj.GetName() == tc.clientDeleteErrName) {
 							return tc.clientDeleteErr
 						}
+
 						return c.Delete(ctx, obj, opts...)
 					},
 				}).
@@ -492,7 +528,15 @@ func TestReconcileObjects(t *testing.T) {
 			r := &TrainJobReconciler{client: cli}
 
 			err := r.reconcileObjects(ctx, fr, tc.trainJob)
-			if diff := cmp.Diff(tc.wantErr, err, cmpopts.EquateErrors()); len(diff) != 0 {
+			if name == "DeleteObjects and client.Delete errors are both propagated" {
+				if !errors.Is(err, errDeleteObjects) {
+					t.Errorf("Expected error to contain DeleteObjects error, got: %v", err)
+				}
+
+				if !errors.Is(err, errClientDelete) {
+					t.Errorf("Expected error to contain client.Delete error, got: %v", err)
+				}
+			} else if diff := cmp.Diff(tc.wantErr, err, cmpopts.EquateErrors()); len(diff) != 0 {
 				t.Errorf("Unexpected error (-want, +got): %s", diff)
 			}
 
@@ -511,7 +555,15 @@ func TestReconcileObjects(t *testing.T) {
 			}
 			for _, obj := range tc.objsToDelete {
 				getErr := cli.Get(ctx, client.ObjectKeyFromObject(obj), &corev1.ConfigMap{})
-				if tc.wantDeleted && !apierrors.IsNotFound(getErr) {
+
+				if obj.GetName() == tc.clientDeleteErrName && tc.clientDeleteErrName != "" {
+					if getErr != nil {
+						t.Errorf("Expected %s to remain after failed deletion, got error: %v", obj.GetName(), getErr)
+					}
+					continue
+				}
+
+				if (tc.wantDeleted || tc.clientDeleteErrName != "") && !apierrors.IsNotFound(getErr) {
 					t.Errorf("Expected %s to be deleted, got error: %v", obj.GetName(), getErr)
 				}
 			}
