@@ -35,6 +35,12 @@ class HuggingFace(utils.ModelProvider):
 
     def download_model(self):
         storage_uri_parsed = urlparse(self.config.storage_uri)
+        if storage_uri_parsed.query or storage_uri_parsed.fragment:
+            raise ValueError(
+                f"Invalid HuggingFace model URI: {self.config.storage_uri}. "
+                "Query parameters and fragments are not supported; "
+                "expected hf://<model> or hf://<namespace>/<model>"
+            )
         model_uri = storage_uri_parsed.netloc + storage_uri_parsed.path
 
         logging.info(f"Downloading model: {model_uri}")

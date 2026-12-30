@@ -35,6 +35,12 @@ class HuggingFace(utils.DatasetProvider):
 
     def download_dataset(self):
         storage_uri_parsed = urlparse(self.config.storage_uri)
+        if storage_uri_parsed.query or storage_uri_parsed.fragment:
+            raise ValueError(
+                f"Invalid HuggingFace dataset URI: {self.config.storage_uri}. "
+                "Query parameters and fragments are not supported; "
+                "expected hf://<dataset> or hf://<namespace>/<dataset>"
+            )
         # Dataset id is either "name" or "namespace/name". Extra path segments are ignored.
         segments = [storage_uri_parsed.netloc] + storage_uri_parsed.path.split("/")
         dataset_uri = "/".join([s for s in segments if s][:2])
