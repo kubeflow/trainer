@@ -3912,6 +3912,7 @@ func TestBuild(t *testing.T) {
 								Replicas: 0,
 								Template: batchv1.JobTemplateSpec{
 									Spec: batchv1.JobSpec{
+										PodReplacementPolicy: ptr.To(batchv1.Failed),
 										Template: corev1.PodTemplateSpec{
 											Spec: corev1.PodSpec{
 												InitContainers: []corev1.Container{
@@ -4007,6 +4008,7 @@ func TestBuild(t *testing.T) {
 								Name: constants.Node,
 								Template: batchv1.JobTemplateSpec{
 									Spec: batchv1.JobSpec{
+										PodReplacementPolicy: ptr.To(batchv1.Failed),
 										Template: corev1.PodTemplateSpec{
 											Spec: corev1.PodSpec{
 												SchedulingGroup: &corev1.PodSchedulingGroup{PodGroupName: ptr.To("pod-group")},
@@ -4099,6 +4101,7 @@ func TestBuild(t *testing.T) {
 								Replicas: 0,
 								Template: batchv1.JobTemplateSpec{
 									Spec: batchv1.JobSpec{
+										PodReplacementPolicy: ptr.To(batchv1.Failed),
 										Template: corev1.PodTemplateSpec{
 											Spec: corev1.PodSpec{
 												InitContainers: []corev1.Container{
@@ -4184,6 +4187,7 @@ func TestBuild(t *testing.T) {
 								Replicas: 0,
 								Template: batchv1.JobTemplateSpec{
 									Spec: batchv1.JobSpec{
+										PodReplacementPolicy: ptr.To(batchv1.Failed),
 										Template: corev1.PodTemplateSpec{
 											Spec: corev1.PodSpec{
 												InitContainers: []corev1.Container{
@@ -4244,11 +4248,73 @@ func TestBuild(t *testing.T) {
 								Name: constants.Node,
 								Template: batchv1.JobTemplateSpec{
 									Spec: batchv1.JobSpec{
+										PodReplacementPolicy: ptr.To(batchv1.Failed),
 										Template: corev1.PodTemplateSpec{
 											Spec: corev1.PodSpec{
 												InitContainers: []corev1.Container{
 													{Name: "preflight-check", Image: "check:latest", Command: []string{"/run-check"}},
 												},
+												Containers: []corev1.Container{
+													{Name: constants.Node},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"explicit podReplacementPolicy in the runtime template is preserved": {
+			info: &runtime.Info{
+				Labels:      make(map[string]string),
+				Annotations: make(map[string]string),
+				TemplateSpec: runtime.TemplateSpec{
+					PodSets: []runtime.PodSet{
+						{
+							Name:       constants.Node,
+							Containers: []runtime.Container{{Name: constants.Node}},
+						},
+					},
+					ObjApply: jobsetv1alpha2ac.JobSetSpec().
+						WithReplicatedJobs(jobsetv1alpha2ac.ReplicatedJob().
+							WithName(constants.Node).
+							WithTemplate(batchv1ac.JobTemplateSpec().
+								WithSpec(batchv1ac.JobSpec().
+									WithPodReplacementPolicy(batchv1.TerminatingOrFailed).
+									WithTemplate(corev1ac.PodTemplateSpec().
+										WithSpec(corev1ac.PodSpec().
+											WithContainers(corev1ac.Container().WithName(constants.Node)),
+										),
+									),
+								),
+							),
+						),
+				},
+				Scheduler: &runtime.Scheduler{PodLabels: make(map[string]string)},
+			},
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "trainJob").
+				Obj(),
+			wantObjs: []apiruntime.Object{
+				&jobsetv1alpha2.JobSet{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "trainJob",
+						Namespace: metav1.NamespaceDefault,
+						OwnerReferences: []metav1.OwnerReference{
+							{APIVersion: trainer.GroupVersion.String(), Kind: trainer.TrainJobKind, Name: "trainJob", Controller: ptr.To(true)},
+						},
+					},
+					Spec: jobsetv1alpha2.JobSetSpec{
+						ReplicatedJobs: []jobsetv1alpha2.ReplicatedJob{
+							{
+								Name: constants.Node,
+								Template: batchv1.JobTemplateSpec{
+									Spec: batchv1.JobSpec{
+										PodReplacementPolicy: ptr.To(batchv1.TerminatingOrFailed),
+										Template: corev1.PodTemplateSpec{
+											Spec: corev1.PodSpec{
 												Containers: []corev1.Container{
 													{Name: constants.Node},
 												},

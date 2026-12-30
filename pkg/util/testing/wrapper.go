@@ -61,6 +61,7 @@ func MakeJobSetWrapper(namespace, name string) *JobSetWrapper {
 								},
 							},
 							Spec: batchv1.JobSpec{
+								PodReplacementPolicy: ptr.To(batchv1.Failed),
 								Template: corev1.PodTemplateSpec{
 									Spec: corev1.PodSpec{
 										Containers: []corev1.Container{
@@ -95,6 +96,7 @@ func MakeJobSetWrapper(namespace, name string) *JobSetWrapper {
 								},
 							},
 							Spec: batchv1.JobSpec{
+								PodReplacementPolicy: ptr.To(batchv1.Failed),
 								Template: corev1.PodTemplateSpec{
 									Spec: corev1.PodSpec{
 										Containers: []corev1.Container{
@@ -129,6 +131,7 @@ func MakeJobSetWrapper(namespace, name string) *JobSetWrapper {
 								},
 							},
 							Spec: batchv1.JobSpec{
+								PodReplacementPolicy: ptr.To(batchv1.Failed),
 								Template: corev1.PodTemplateSpec{
 									Spec: corev1.PodSpec{
 										Containers: []corev1.Container{
@@ -212,6 +215,7 @@ func (j *JobSetWrapper) LauncherReplica() *JobSetWrapper {
 				GroupName: "default",
 				Template: batchv1.JobTemplateSpec{
 					Spec: batchv1.JobSpec{
+						PodReplacementPolicy: ptr.To(batchv1.Failed),
 						Template: corev1.PodTemplateSpec{
 							Spec: corev1.PodSpec{
 								Containers: []corev1.Container{{

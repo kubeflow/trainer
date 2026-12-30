@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -843,6 +844,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 										constants.LabelTrainJobAncestor: constants.DatasetInitializer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(1).
 										WithCompletions(1).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -876,6 +878,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 										constants.LabelTrainJobAncestor: constants.ModelInitializer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(1).
 										WithCompletions(1).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -909,6 +912,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 										constants.LabelTrainJobAncestor: constants.AncestorTrainer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(1).
 										WithCompletions(1).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -1017,6 +1021,7 @@ func TestRunComponentBuilderPlugins(t *testing.T) {
 										constants.LabelTrainJobAncestor: "invalid",
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(99).
 										WithCompletions(99).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -1660,6 +1665,7 @@ test-job-node-0-1.test-job slots=1
 										constants.LabelTrainJobAncestor: constants.DatasetInitializer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(1).
 										WithCompletions(1).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -1695,6 +1701,7 @@ test-job-node-0-1.test-job slots=1
 										constants.LabelTrainJobAncestor: constants.ModelInitializer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(1).
 										WithCompletions(1).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -1730,6 +1737,7 @@ test-job-node-0-1.test-job slots=1
 										constants.LabelTrainJobAncestor: constants.AncestorTrainer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(100).
 										WithCompletions(100).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -2171,6 +2179,7 @@ test-job-node-0-1.test-job slots=1
 										constants.LabelTrainJobAncestor: constants.DatasetInitializer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(1).
 										WithCompletions(1).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -2207,6 +2216,7 @@ test-job-node-0-1.test-job slots=1
 										constants.LabelTrainJobAncestor: constants.ModelInitializer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(1).
 										WithCompletions(1).
 										WithTemplate(corev1ac.PodTemplateSpec().
@@ -2243,6 +2253,7 @@ test-job-node-0-1.test-job slots=1
 										constants.LabelTrainJobAncestor: constants.AncestorTrainer,
 									}).
 									WithSpec(batchv1ac.JobSpec().
+										WithPodReplacementPolicy(batchv1.Failed).
 										WithParallelism(100).
 										WithCompletions(100).
 										WithTemplate(corev1ac.PodTemplateSpec().
