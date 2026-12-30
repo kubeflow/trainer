@@ -246,9 +246,9 @@ runtimes:
     trainer.kubeflow.org/webhook-validation: disabled
 
   # -- Configuration for the runtimes installer.
-  # The built-in runtimes are applied by a post-install/post-upgrade Helm hook Job
+  # The built-in runtimes are applied by a post-install/post-upgrade/post-rollback Helm hook Job
   # so that the ClusterTrainingRuntime CRD is registered before the runtimes are created.
-  # The same Job re-applies (server-side) the runtimes on `helm upgrade`.
+  # The same Job re-applies (server-side) the runtimes on `helm upgrade` and `helm rollback`.
   installer:
     image:
       # -- Installer image registry. The image only needs a shell and a package
