@@ -166,6 +166,28 @@ def test_load_config(test_name, test_config, expected):
                 "expected_error": ValueError,
             },
         ),
+        (
+            "Query parameters are rejected",
+            {
+                "config": {
+                    "storage_uri": "hf://owner/ds?revision=main",
+                    "ignore_patterns": None,
+                    "access_token": None,
+                },
+                "expected_error": ValueError,
+            },
+        ),
+        (
+            "Fragments are rejected",
+            {
+                "config": {
+                    "storage_uri": "hf://owner/ds#readme",
+                    "ignore_patterns": None,
+                    "access_token": None,
+                },
+                "expected_error": ValueError,
+            },
+        ),
     ],
 )
 def test_download_dataset(test_name, test_case):

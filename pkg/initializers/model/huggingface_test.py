@@ -107,6 +107,28 @@ def test_load_config(test_name, test_config, expected):
                 "expected_dropped": ["pytorch_model.bin"],
             },
         ),
+        (
+            "Query parameters are rejected",
+            {
+                "config": {
+                    "storage_uri": "hf://org/model?revision=main",
+                    "ignore_patterns": ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"],
+                    "access_token": None,
+                },
+                "expected_error": ValueError,
+            },
+        ),
+        (
+            "Fragments are rejected",
+            {
+                "config": {
+                    "storage_uri": "hf://org/model#readme",
+                    "ignore_patterns": ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"],
+                    "access_token": None,
+                },
+                "expected_error": ValueError,
+            },
+        ),
     ],
 )
 def test_download_model(test_name, test_case):
@@ -120,6 +142,15 @@ def test_download_model(test_name, test_case):
     with patch("huggingface_hub.login") as mock_login, patch(
         "huggingface_hub.snapshot_download"
     ) as mock_download:
+
+        if "expected_error" in test_case:
+            with pytest.raises(
+                test_case["expected_error"], match="Invalid HuggingFace model URI"
+            ):
+                huggingface_model_instance.download_model()
+            mock_login.assert_not_called()
+            mock_download.assert_not_called()
+            return
 
         # Execute download
         huggingface_model_instance.download_model()
