@@ -2960,3 +2960,143 @@ func TestRunEnforceSchedulingPlugins(t *testing.T) {
 		})
 	}
 }
+
+type successfulDeleter struct {
+	name string
+	obj  client.Object
+}
+
+func (p *successfulDeleter) Name() string {
+	return p.name
+}
+
+func (p *successfulDeleter) Delete(
+	context.Context,
+	*trainer.TrainJob,
+) ([]client.Object, error) {
+	return []client.Object{p.obj}, nil
+}
+
+type failingDeleter struct {
+	name string
+	objs []client.Object
+	err  error
+}
+
+func (p *failingDeleter) Name() string {
+	return p.name
+}
+
+func (p *failingDeleter) Delete(
+	context.Context,
+	*trainer.TrainJob,
+) ([]client.Object, error) {
+	return p.objs, p.err
+}
+
+func TestRunComponentDeleterPluginsPreservesSuccessfulResults(t *testing.T) {
+	expectedErr := errors.New("simulated API failure")
+
+	obj := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cleanup-target",
+			Namespace: metav1.NamespaceDefault,
+		},
+	}
+
+	secondObj := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "second-cleanup-target",
+			Namespace: metav1.NamespaceDefault,
+		},
+	}
+
+	fwk := &Framework{
+		componentDeleterPlugins: []framework.ComponentDeleterPlugin{
+			&successfulDeleter{name: "volcano", obj: obj},
+			&failingDeleter{name: "workloadawarescheduling", err: expectedErr},
+			&successfulDeleter{name: "another-plugin", obj: secondObj},
+		},
+	}
+
+	got, err := fwk.RunComponentDeleterPlugins(
+		context.Background(),
+		&trainer.TrainJob{},
+	)
+
+	if !errors.Is(err, expectedErr) {
+		t.Fatalf("expected error %v, got %v", expectedErr, err)
+	}
+
+	if len(got) != 2 {
+		t.Fatalf("expected 2 successful cleanup results to be preserved, got %d objects", len(got))
+	}
+
+	if got[0].GetName() != obj.GetName() {
+		t.Fatalf("unexpected first cleanup object: %s", got[0].GetName())
+	}
+
+	if got[1].GetName() != secondObj.GetName() {
+		t.Fatalf("unexpected second cleanup object: %s", got[1].GetName())
+	}
+}
+
+func TestRunComponentDeleterPluginsDiscardsFailedResults(t *testing.T) {
+	expectedErr := errors.New("simulated API failure")
+
+	partialObj := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "partial-cleanup-target",
+			Namespace: metav1.NamespaceDefault,
+		},
+	}
+
+	fwk := &Framework{
+		componentDeleterPlugins: []framework.ComponentDeleterPlugin{
+			&failingDeleter{
+				name: "workloadawarescheduling",
+				objs: []client.Object{partialObj},
+				err:  expectedErr,
+			},
+		},
+	}
+
+	got, err := fwk.RunComponentDeleterPlugins(
+		context.Background(),
+		&trainer.TrainJob{},
+	)
+
+	if !errors.Is(err, expectedErr) {
+		t.Fatalf("expected error %v, got %v", expectedErr, err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("expected no objects from failed plugin, got %d", len(got))
+	}
+}
+
+func TestRunComponentDeleterPluginsAggregatesErrors(t *testing.T) {
+	firstErr := errors.New("first plugin failed")
+	secondErr := errors.New("second plugin failed")
+
+	fwk := &Framework{
+		componentDeleterPlugins: []framework.ComponentDeleterPlugin{
+			&failingDeleter{name: "first-plugin", err: firstErr},
+			&failingDeleter{name: "second-plugin", err: secondErr},
+		},
+	}
+
+	got, err := fwk.RunComponentDeleterPlugins(context.Background(), &trainer.TrainJob{})
+
+	if !errors.Is(err, firstErr) {
+		t.Fatalf("expected aggregated error to contain %v, got %v", firstErr, err)
+	}
+
+	if !errors.Is(err, secondErr) {
+		t.Fatalf("expected aggregated error to contain %v, got %v", secondErr, err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("expected no cleanup objects, got %d", len(got))
+	}
+}
