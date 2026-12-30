@@ -137,7 +137,11 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if !equality.Semantic.DeepEqual(trainJob.Status, prevTrainJob.Status) {
 		// TODO(astefanutti): Consider using SSA once controller-runtime client has SSA support
 		// for sub-resources. See: https://github.com/kubernetes-sigs/controller-runtime/issues/3183
-		err = errors.Join(err, r.client.Status().Patch(ctx, &trainJob, client.MergeFrom(prevTrainJob)))
+		if patchErr := r.client.Status().Patch(ctx, &trainJob, client.MergeFrom(prevTrainJob)); patchErr != nil {
+			err = errors.Join(err, patchErr)
+		} else {
+			r.recordLifecycleEvents(&trainJob, prevTrainJob)
+		}
 	}
 
 	if deadlineResult.RequeueAfter > 0 {
@@ -235,6 +239,61 @@ func (r *TrainJobReconciler) Update(e event.TypedUpdateEvent[*trainer.TrainJob])
 func (r *TrainJobReconciler) Generic(e event.TypedGenericEvent[*trainer.TrainJob]) bool {
 	r.log.WithValues("trainJob", klog.KObj(e.Object)).Info("TrainJob generic event")
 	return true
+}
+
+// lifecycleEventConditions are the TrainJob conditions whose status transitions are
+// surfaced as Kubernetes Events, so `kubectl describe` shows the job's history.
+var lifecycleEventConditions = []string{
+	trainer.TrainJobSuspended,
+	trainer.TrainJobComplete,
+	trainer.TrainJobFailed,
+}
+
+// recordLifecycleEvents emits one Event per lifecycle condition that changed status
+// during this reconcile. It is called only after the status patch succeeds, so a
+// failed patch does not drop the event and a repeated reconcile does not duplicate it.
+func (r *TrainJobReconciler) recordLifecycleEvents(trainJob, prevTrainJob *trainer.TrainJob) {
+	for _, condType := range lifecycleEventConditions {
+		newCond := meta.FindStatusCondition(trainJob.Status.Conditions, condType)
+		if newCond == nil {
+			continue
+		}
+		prevStatus := metav1.ConditionStatus("")
+		if prevCond := meta.FindStatusCondition(prevTrainJob.Status.Conditions, condType); prevCond != nil {
+			prevStatus = prevCond.Status
+		}
+		if newCond.Status == prevStatus {
+			continue
+		}
+
+		eventType := corev1.EventTypeNormal
+		reason := newCond.Reason
+		switch condType {
+		case trainer.TrainJobSuspended:
+			switch {
+			case newCond.Status == metav1.ConditionTrue:
+				reason = trainer.TrainJobSuspendedReason
+			case newCond.Reason == trainer.TrainJobResumedReason:
+				reason = trainer.TrainJobResumedReason
+			default:
+				continue
+			}
+		case trainer.TrainJobFailed:
+			eventType = corev1.EventTypeWarning
+			if reason == "" {
+				reason = trainer.TrainJobFailed
+			}
+		case trainer.TrainJobComplete:
+			if reason == "" {
+				reason = trainer.TrainJobComplete
+			}
+		}
+		note := newCond.Message
+		if note == "" {
+			note = reason
+		}
+		r.recorder.Eventf(trainJob, nil, eventType, reason, string(condType), "%s", note)
+	}
 }
 
 func setSuspendedCondition(trainJob *trainer.TrainJob) {
