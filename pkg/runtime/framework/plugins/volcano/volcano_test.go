@@ -788,7 +788,7 @@ func TestValidate(t *testing.T) {
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
 			wantError: field.ErrorList{
 				field.Invalid(
-					field.NewPath("spec").Child("templateSpec").Child("priorityClassName"),
+					field.NewPath("spec").Child("runtimeRef"),
 					"non-existent",
 					`PriorityClass "non-existent" doesn't exist: priorityclasses.scheduling.k8s.io "non-existent" not found`,
 				),
@@ -866,7 +866,7 @@ func TestValidate(t *testing.T) {
 			newObj: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "test").Obj(),
 			wantError: field.ErrorList{
 				field.Invalid(
-					field.NewPath("spec").Child("templateSpec").Child("priorityClassName"),
+					field.NewPath("spec").Child("runtimeRef"),
 					"non-existent",
 					`PriorityClass "non-existent" doesn't exist: priorityclasses.scheduling.k8s.io "non-existent" not found`,
 				),
