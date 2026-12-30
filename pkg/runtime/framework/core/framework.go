@@ -19,6 +19,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
@@ -207,16 +208,30 @@ func (f *Framework) RunComponentBuilderPlugins(ctx context.Context, info *runtim
 
 // RunComponentDeleterPlugins aggregates the objects returned by all ComponentDeleterPlugins.
 // It performs no deletion itself.
-func (f *Framework) RunComponentDeleterPlugins(ctx context.Context, trainJob *trainer.TrainJob) ([]client.Object, error) {
-	var objs []client.Object
+func (f *Framework) RunComponentDeleterPlugins(
+	ctx context.Context,
+	trainJob *trainer.TrainJob,
+) ([]client.Object, error) {
+	var (
+		objs []client.Object
+		errs []error
+	)
+
 	for _, plugin := range f.componentDeleterPlugins {
 		components, err := plugin.Delete(ctx, trainJob)
 		if err != nil {
-			return nil, err
+			errs = append(errs, fmt.Errorf(
+				"component deleter plugin %q: %w",
+				plugin.Name(),
+				err,
+			))
+			continue
 		}
+
 		objs = append(objs, components...)
 	}
-	return objs, nil
+
+	return objs, errors.Join(errs...)
 }
 
 func (f *Framework) RunTrainJobStatusPlugin(ctx context.Context, trainJob *trainer.TrainJob) (*trainer.TrainJobStatus, error) {

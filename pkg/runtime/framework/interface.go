@@ -89,6 +89,9 @@ type ComponentBuilderPlugin interface {
 // ComponentDeleterPlugin returns previously created objects that should be removed for a TrainJob.
 // It runs on every reconcile regardless of the TrainJob status, so plugins must decide when objects
 // should be removed and must be idempotent. The caller performs the deletion.
+//
+// If Delete returns an error, the returned objects are ignored. Errors from individual plugins
+// do not prevent other ComponentDeleterPlugins from running.
 type ComponentDeleterPlugin interface {
 	Plugin
 	Delete(ctx context.Context, trainJob *trainer.TrainJob) ([]client.Object, error)
