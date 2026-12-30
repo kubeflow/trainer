@@ -329,6 +329,118 @@ func TestReconcileDeletingTrainJob(t *testing.T) {
 	}
 }
 
+// TestReconcileLifecycleEvents covers the Kubernetes Events emitted for TrainJob
+// lifecycle condition transitions. Events must fire once per transition: a repeated
+// reconcile with an unchanged status must not duplicate them.
+func TestReconcileLifecycleEvents(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+
+	created := metav1.NewTime(time.Now().Truncate(time.Second).Add(-time.Hour))
+	suspendedCondition := metav1.Condition{
+		Type:    trainer.TrainJobSuspended,
+		Status:  metav1.ConditionTrue,
+		Reason:  trainer.TrainJobSuspendedReason,
+		Message: constants.TrainJobSuspendedMessage,
+	}
+
+	cases := map[string]struct {
+		trainJob      *trainer.TrainJob
+		runtimeStatus *trainer.TrainJobStatus
+		now           time.Time
+		wantEvents    []string
+	}{
+		"suspending a TrainJob emits a Normal Suspended event": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "suspend-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				Obj(),
+			wantEvents: []string{"Normal Suspended " + constants.TrainJobSuspendedMessage},
+		},
+		"resuming a suspended TrainJob emits a Normal Resumed event": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "resume-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				Suspend(false).
+				Conditions(suspendedCondition).
+				Obj(),
+			wantEvents: []string{"Normal Resumed " + constants.TrainJobResumedMessage},
+		},
+		"a completed TrainJob emits a Normal event carrying the JobSet reason": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "complete-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				Obj(),
+			runtimeStatus: &trainer.TrainJobStatus{
+				Conditions: []metav1.Condition{{
+					Type:    trainer.TrainJobComplete,
+					Status:  metav1.ConditionTrue,
+					Reason:  "JobSetCompleted",
+					Message: "all tasks completed",
+				}},
+			},
+			wantEvents: []string{"Normal JobSetCompleted all tasks completed"},
+		},
+		"an exceeded active deadline emits a Warning DeadlineExceeded event": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "deadline-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				CreationTimestamp(created).
+				ActiveDeadlineSeconds(60).
+				Obj(),
+			now:        created.Add(61 * time.Second),
+			wantEvents: []string{"Warning DeadlineExceeded " + constants.TrainJobDeadlineExceededMessage},
+		},
+		"an unchanged status emits no event, so requeues do not spam": {
+			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "stable-job").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "test-runtime").
+				Suspend(true).
+				Conditions(suspendedCondition).
+				Obj(),
+			now: time.Now(),
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(ctx)
+			t.Cleanup(cancel)
+
+			cli := utiltesting.NewClientBuilder().
+				WithObjects(tc.trainJob).
+				WithStatusSubresource(tc.trainJob).
+				Build()
+			recorder := events.NewFakeRecorder(10)
+			fr := &fakeRuntime{trainJobStatus: tc.runtimeStatus}
+			now := tc.now
+			if now.IsZero() {
+				now = time.Now()
+			}
+			r := &TrainJobReconciler{
+				client:   cli,
+				recorder: recorder,
+				clock:    clocktesting.NewFakePassiveClock(now),
+				runtimes: map[string]jobruntimes.Runtime{
+					jobruntimes.RuntimeRefToRuntimeRegistryKey(tc.trainJob.Spec.RuntimeRef): fr,
+				},
+			}
+
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tc.trainJob)}); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+
+			var got []string
+			for {
+				select {
+				case e := <-recorder.Events:
+					got = append(got, e)
+				default:
+					goto drained
+				}
+			}
+		drained:
+			if diff := cmp.Diff(tc.wantEvents, got); len(diff) != 0 {
+				t.Errorf("Unexpected events (-want, +got): \n%s", diff)
+			}
+		})
+	}
+}
+
 // fakeRuntime is a minimal jobruntimes.Runtime stub that records whether NewObjects and
 // DeleteObjects were invoked, without needing a real TrainingRuntime/ClusterTrainingRuntime
 // or plugin registry. newObjectsErr/deleteObjectsErr let tests exercise error propagation
@@ -341,6 +453,7 @@ type fakeRuntime struct {
 	objsToDelete     []client.Object
 	newObjectsErr    error
 	deleteObjectsErr error
+	trainJobStatus   *trainer.TrainJobStatus
 
 	newObjectsCalled    bool
 	deleteObjectsCalled bool
@@ -354,6 +467,10 @@ func (f *fakeRuntime) NewObjects(context.Context, *trainer.TrainJob) ([]apirunti
 func (f *fakeRuntime) DeleteObjects(context.Context, *trainer.TrainJob) ([]client.Object, error) {
 	f.deleteObjectsCalled = true
 	return f.objsToDelete, f.deleteObjectsErr
+}
+
+func (f *fakeRuntime) TrainJobStatus(context.Context, *trainer.TrainJob) (*trainer.TrainJobStatus, error) {
+	return f.trainJobStatus, nil
 }
 
 // TestReconcileObjects covers the branch between materializing new objects and cleaning up
