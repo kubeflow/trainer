@@ -49,6 +49,15 @@ gradients, and optimizer state; the optimizer must be created after wrapping the
 T5 shares embedding weights, which remain managed by the outer FSDP wrapper. Labels
 use `-100` for padding so padding does not contribute to the loss.
 
+T5 reports a mean loss over the valid (non-`-100`) target tokens in each rank's local
+batch, but FSDP averages gradients uniformly across ranks. Because ranks can hold
+different numbers of valid tokens, the training loop rescales each rank's loss by
+`world_size * local_tokens / global_tokens` before `backward()`, where
+`global_tokens` comes from a scalar all-reduce. This makes the averaged gradient
+equal the mean over all valid tokens in the global batch, matching the loss the
+example reports. Ranks with no valid tokens contribute zero gradients while still
+participating in the FSDP collectives.
+
 This example deliberately uses the FSDP1 API to match the original notebook. It is
 not an FSDP2 example. The runtime's installed PyTorch must support this API; use
 `TrainerClient().get_runtime_packages()` as shown in the [PyTorch guide](pytorch)
@@ -89,6 +98,7 @@ def fine_tune_t5(
     try:
         set_seed(42)
         rank = dist.get_rank()
+        world_size = dist.get_world_size()
         tokenizer = AutoTokenizer.from_pretrained(model_name)
         def tokenize(batch):
             inputs = tokenizer(
@@ -158,11 +168,25 @@ def fine_tune_t5(
                 batch = {key: value.to(device) for key, value in batch.items()}
                 optimizer.zero_grad(set_to_none=True)
                 loss = model(**batch).loss
-                loss.backward()
-                optimizer.step()
+                # FSDP averages gradients across ranks, but `loss` is a mean
+                # over this rank's valid tokens only. Rescale it by
+                # world_size * local_tokens / global_tokens so the averaged
+                # gradient matches the token-weighted loss reported below.
                 tokens = (batch["labels"] != -100).sum()
-                totals[0] += loss.detach().double() * tokens
-                totals[1] += tokens
+                global_tokens = tokens.to(torch.float32)
+                dist.all_reduce(global_tokens, op=dist.ReduceOp.SUM)
+                if tokens > 0:
+                    scaled_loss = loss * (world_size * tokens.float() / global_tokens)
+                else:
+                    # This rank has no valid tokens: backward() on a finite
+                    # zero loss keeps the FSDP collectives in sync on every
+                    # rank while this rank contributes zero gradients.
+                    scaled_loss = torch.nan_to_num(loss) * 0.0
+                scaled_loss.backward()
+                optimizer.step()
+                if tokens > 0:
+                    totals[0] += loss.detach().double() * tokens
+                    totals[1] += tokens
             dist.all_reduce(totals, op=dist.ReduceOp.SUM)
             if rank == 0:
                 print(f"Epoch {epoch + 1}: loss={totals[0] / totals[1]:.4f}")
