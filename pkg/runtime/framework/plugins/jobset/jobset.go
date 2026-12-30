@@ -24,6 +24,7 @@ import (
 	"slices"
 
 	"github.com/go-logr/logr"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -535,6 +536,19 @@ func (j *JobSet) Build(ctx context.Context, info *runtime.Info, trainJob *traine
 	jobSetSpec, ok := runtime.TemplateSpecApply[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](info)
 	if !ok {
 		return nil, nil
+	}
+
+	// Default podReplacementPolicy to Failed so the Job controller waits for a
+	// terminating Pod to reach a terminal phase before creating its replacement.
+	// With the Kubernetes default (TerminatingOrFailed), a replacement Pod is
+	// created as soon as the old Pod gets a deletionTimestamp, so a resumed
+	// TrainJob can run two Pods per rank while the old Pods are still saving
+	// their checkpoint. Runtimes can opt out by setting podReplacementPolicy
+	// explicitly in their template.
+	for _, rJob := range jobSetSpec.ReplicatedJobs {
+		if rJob.Template != nil && rJob.Template.Spec != nil && rJob.Template.Spec.PodReplacementPolicy == nil {
+			rJob.Template.Spec.PodReplacementPolicy = ptr.To(batchv1.Failed)
+		}
 	}
 
 	if len(jobSetSpec.ReplicatedJobs) < len(info.TemplateSpec.PodSets) {

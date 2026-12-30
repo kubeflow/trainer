@@ -96,6 +96,14 @@ kubectl patch trainjob my-trainjob --type=merge -p '{"spec":{"suspend":false}}'
 ```
 
 :::{note}
+On resume, replacement Pods are created only after the previous Pods have fully terminated.
+The JobSet plugin defaults `podReplacementPolicy: Failed` on every replicated Job, so a
+resumed TrainJob never runs two Pods for the same rank while the old Pods are still
+shutting down (for example, saving a checkpoint). A runtime can override this by setting
+`podReplacementPolicy` explicitly in its Job template.
+:::
+
+:::{note}
 When a TrainJob with ActiveDeadlineSeconds is resumed from suspension, the deadline timer
 resets from the resume time and not the original creation time. This means the TrainJob gets
 the full deadline duration after each resume.
