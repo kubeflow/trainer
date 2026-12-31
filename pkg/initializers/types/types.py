@@ -22,7 +22,7 @@ from typing import Optional
 class HuggingFaceDatasetInitializer:
     storage_uri: str
     ignore_patterns: Optional[list[str]] = None
-    access_token: Optional[str] = None
+    access_token: Optional[str] = field(default=None, repr=False)
 
 
 # Configuration for the S3 dataset initializer.
@@ -31,8 +31,8 @@ class S3DatasetInitializer:
     storage_uri: str
     ignore_patterns: Optional[list[str]] = None
     endpoint: Optional[str] = None
-    access_key_id: Optional[str] = None
-    secret_access_key: Optional[str] = None
+    access_key_id: Optional[str] = field(default=None, repr=False)
+    secret_access_key: Optional[str] = field(default=None, repr=False)
     region: Optional[str] = None
     role_arn: Optional[str] = None
 
@@ -44,7 +44,7 @@ class HuggingFaceModelInitializer:
     ignore_patterns: Optional[list[str]] = field(
         default_factory=lambda: ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"]
     )
-    access_token: Optional[str] = None
+    access_token: Optional[str] = field(default=None, repr=False)
 
 
 # Configuration for the S3 model initializer.
@@ -55,8 +55,8 @@ class S3ModelInitializer:
         default_factory=lambda: ["*.msgpack", "*.h5", "*.bin", "*.pt", "*.pth"]
     )
     endpoint: Optional[str] = None
-    access_key_id: Optional[str] = None
-    secret_access_key: Optional[str] = None
+    access_key_id: Optional[str] = field(default=None, repr=False)
+    secret_access_key: Optional[str] = field(default=None, repr=False)
     region: Optional[str] = None
     role_arn: Optional[str] = None
 
@@ -85,7 +85,7 @@ class CacheDatasetInitializer:
 @dataclass
 class KaggleDatasetInitializer:
     storage_uri: str
-    access_token: Optional[str] = None
+    access_token: Optional[str] = field(default=None, repr=False)
 
 
 # Configuration for the Kaggle model initializer.
@@ -93,4 +93,4 @@ class KaggleDatasetInitializer:
 @dataclass
 class KaggleModelInitializer:
     storage_uri: str
-    access_token: Optional[str] = None
+    access_token: Optional[str] = field(default=None, repr=False)
