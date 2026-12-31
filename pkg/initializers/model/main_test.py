@@ -50,7 +50,21 @@ from pkg.initializers.model.__main__ import main
             {
                 "storage_uri": None,
                 "access_token": None,
-                "expected_error": Exception,
+                "expected_error": ValueError,
+                "expected_error_match": (
+                    "STORAGE_URI environment variable must be set"
+                ),
+            },
+        ),
+        (
+            "Empty storage URI environment variable",
+            {
+                "storage_uri": "",
+                "access_token": None,
+                "expected_error": ValueError,
+                "expected_error_match": (
+                    "STORAGE_URI environment variable must be set"
+                ),
             },
         ),
         (
@@ -58,7 +72,10 @@ from pkg.initializers.model.__main__ import main
             {
                 "storage_uri": "invalid://model/path",
                 "access_token": None,
-                "expected_error": Exception,
+                "expected_error": ValueError,
+                "expected_error_match": (
+                    "Unsupported model storage URI scheme 'invalid'"
+                ),
             },
         ),
     ],
@@ -92,7 +109,10 @@ def test_model_main(test_name, test_case, mock_env_vars):
 
         # Execute test
         if test_case["expected_error"]:
-            with pytest.raises(test_case["expected_error"]):
+            with pytest.raises(
+                test_case["expected_error"],
+                match=test_case.get("expected_error_match"),
+            ):
                 main()
         else:
             main()

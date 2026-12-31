@@ -31,13 +31,13 @@ logging.basicConfig(
 def main():
     logging.info("Starting pre-trained model initialization")
 
-    try:
-        storage_uri = os.environ[utils.STORAGE_URI_ENV]
-    except Exception as e:
-        logging.error("STORAGE_URI env variable must be set.")
-        raise e
+    storage_uri = os.environ.get(utils.STORAGE_URI_ENV)
+    if not storage_uri:
+        raise ValueError("STORAGE_URI environment variable must be set")
 
-    match urlparse(storage_uri).scheme:
+    scheme = urlparse(storage_uri).scheme
+
+    match scheme:
         # TODO (andreyvelich): Implement more model providers.
         case utils.HF_SCHEME:
             hf = HuggingFace()
@@ -52,10 +52,11 @@ def main():
             kaggle.load_config()
             kaggle.download_model()
         case _:
-            logging.error(
-                f"STORAGE_URI must have the valid model provider. STORAGE_URI: {storage_uri}"
+            raise ValueError(
+                f"Unsupported model storage URI scheme {scheme!r}: "
+                f"expected one of {utils.HF_SCHEME!r}, "
+                f"{utils.S3_SCHEME!r}, or {utils.KAGGLE_SCHEME!r}"
             )
-            raise Exception
 
 
 if __name__ == "__main__":
