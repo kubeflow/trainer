@@ -249,6 +249,7 @@ test-python: ## Run Python unit test.
 	PYTHONPATH=$(PROJECT_DIR) uv run --with pytest --directory ./cmd/initializers/dataset pytest $(PROJECT_DIR)/pkg/initializers/dataset
 	PYTHONPATH=$(PROJECT_DIR) uv run --with pytest --directory ./cmd/initializers/model pytest $(PROJECT_DIR)/pkg/initializers/model
 	PYTHONPATH=$(PROJECT_DIR) uv run --with pytest --directory ./cmd/initializers/dataset pytest $(PROJECT_DIR)/pkg/initializers/utils
+	PYTHONPATH=$(PROJECT_DIR) uv run --with pytest --directory ./cmd/initializers/dataset pytest --import-mode=importlib $(PROJECT_DIR)/pkg/initializers/types
 
 .PHONY: test-python-integration
 test-python-integration: ## Run Python integration test.
