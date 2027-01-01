@@ -76,6 +76,7 @@ var _ framework.PreComponentBuilderPlugin = (*JobSet)(nil)
 var _ framework.ComponentBuilderPlugin = (*JobSet)(nil)
 var _ framework.TrainJobStatusPlugin = (*JobSet)(nil)
 var _ framework.CustomValidationPlugin = (*JobSet)(nil)
+var _ framework.ComponentDeleterPlugin = (*JobSet)(nil)
 
 const Name = constants.JobSetKind
 
@@ -667,6 +668,34 @@ func (j *JobSet) Status(ctx context.Context, trainJob *trainer.TrainJob) (*train
 	status.JobsStatus = statuses
 
 	return status, nil
+}
+
+// Delete returns the JobSet for a TrainJob that exceeded its active deadline.
+func (j *JobSet) Delete(ctx context.Context, trainJob *trainer.TrainJob) ([]client.Object, error) {
+	if trainJob == nil {
+		return nil, nil
+	}
+
+	failed := meta.FindStatusCondition(trainJob.Status.Conditions, trainer.TrainJobFailed)
+	if failed == nil ||
+		failed.Status != metav1.ConditionTrue ||
+		failed.Reason != trainer.TrainJobDeadlineExceededReason {
+		return nil, nil
+	}
+
+	jobSet := &jobsetv1alpha2.JobSet{}
+	if err := j.client.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	if !metav1.IsControlledBy(jobSet, trainJob) {
+		return nil, nil
+	}
+
+	return []client.Object{jobSet}, nil
 }
 
 // upsertContainerResourceClaims upserts the DRA resource claims into the container resources.claims.
