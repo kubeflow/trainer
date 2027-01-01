@@ -41,6 +41,11 @@ OPENAPI_GENERATOR_VERSION="v7.13.0"
 SWAGGER_CODEGEN_CONF="hack/python-api/swagger_config.json"
 SWAGGER_CODEGEN_FILE="api/openapi-spec/swagger.json"
 
+# All files under models/ are generated. Remove them first so that models for
+# types deleted or renamed in the OpenAPI spec do not linger in the package.
+echo "Removing previously generated Python API models"
+rm -rf "${PKG_ROOT}/models"
+
 echo "Generating Python API models for Kubeflow Trainer V2 using ${CONTAINER_RUNTIME}..."
 # We need to add user to allow container override existing files.
 ${CONTAINER_RUNTIME} run --user "$(id -u)":"$(id -g)" --rm \
