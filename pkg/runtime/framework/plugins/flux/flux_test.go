@@ -592,6 +592,14 @@ func TestOptionalTrainerFields(t *testing.T) {
 			wantViewImage: "example.com/flux-view:test",
 			wantHostlist:  "test-job-node-0-[0-2]",
 		},
+		"empty env from the TrainJob does not erase the default view image": {
+			podSetCount: 2,
+			jobTrainer: utiltesting.MakeTrainJobTrainerWrapper().
+				Env(corev1.EnvVar{Name: "FLUX_VIEW_IMAGE", Value: ""}).
+				Obj(),
+			wantFlags:    "-N 2 -n 2",
+			wantHostlist: "test-job-node-0-[0-1]",
+		},
 	}
 
 	for name, tc := range cases {

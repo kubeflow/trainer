@@ -268,7 +268,7 @@ func (f *Flux) brokerSettingsFromEnvironment(trainJob *trainer.TrainJob, info *r
 		trainerContainer := info.FindContainerByPodSetAncestorContainerName(constants.AncestorTrainer, constants.Node)
 		if trainerContainer != nil {
 			for _, envar := range trainerContainer.Env {
-				if envar.Name != nil && envar.Value != nil {
+				if envar.Name != nil && envar.Value != nil && *envar.Value != "" {
 					if _, ok := settings[*envar.Name]; ok {
 						settings[*envar.Name] = *envar.Value
 					}
@@ -281,7 +281,7 @@ func (f *Flux) brokerSettingsFromEnvironment(trainJob *trainer.TrainJob, info *r
 	// If the variable name matches one of our Flux settings, override it
 	if trainJob.Spec.Trainer != nil {
 		for _, envar := range trainJob.Spec.Trainer.Env {
-			if _, ok := settings[envar.Name]; ok {
+			if _, ok := settings[envar.Name]; ok && envar.Value != "" {
 				settings[envar.Name] = envar.Value
 			}
 		}
