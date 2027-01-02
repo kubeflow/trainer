@@ -4371,6 +4371,101 @@ func TestStatus(t *testing.T) {
 				return trainJob
 			}(),
 		},
+		"nil status when JobSet is not found and no Jobs of the finished TrainJob are running": {
+			trainJob: func() *trainer.TrainJob {
+				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").Obj()
+				trainJob.Status.Conditions = []metav1.Condition{{
+					Type:               trainer.TrainJobComplete,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: lastTransitionTime,
+					Reason:             jobsetconsts.AllJobsCompletedReason,
+					Message:            jobsetconsts.AllJobsCompletedMessage,
+				}}
+				trainJob.Status.JobsStatus = []trainer.JobStatus{{
+					Name:      constants.Node,
+					Ready:     ptr.To[int32](0),
+					Succeeded: ptr.To[int32](1),
+					Failed:    ptr.To[int32](0),
+					Active:    ptr.To[int32](0),
+					Suspended: ptr.To[int32](0),
+				}}
+				return trainJob
+			}(),
+		},
+		"running Jobs are reset when JobSet is not found and TrainJob is finished": {
+			trainJob: func() *trainer.TrainJob {
+				trainJob := utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").Obj()
+				trainJob.Status.Conditions = []metav1.Condition{{
+					Type:               trainer.TrainJobFailed,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: lastTransitionTime,
+					Reason:             trainer.TrainJobDeadlineExceededReason,
+					Message:            constants.TrainJobDeadlineExceededMessage,
+				}}
+				trainJob.Status.JobsStatus = []trainer.JobStatus{
+					{
+						Name:      constants.DatasetInitializer,
+						Ready:     ptr.To[int32](0),
+						Succeeded: ptr.To[int32](1),
+						Failed:    ptr.To[int32](0),
+						Active:    ptr.To[int32](0),
+						Suspended: ptr.To[int32](0),
+					},
+					{
+						Name:      constants.Node,
+						Ready:     ptr.To[int32](1),
+						Succeeded: ptr.To[int32](0),
+						Failed:    ptr.To[int32](0),
+						Active:    ptr.To[int32](1),
+						Suspended: ptr.To[int32](0),
+					},
+					{
+						Name:      constants.Launcher,
+						Ready:     ptr.To[int32](0),
+						Succeeded: ptr.To[int32](0),
+						Failed:    ptr.To[int32](0),
+						Active:    ptr.To[int32](0),
+						Suspended: ptr.To[int32](1),
+					},
+				}
+				return trainJob
+			}(),
+			wantStatus: &trainer.TrainJobStatus{
+				Conditions: []metav1.Condition{{
+					Type:               trainer.TrainJobFailed,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: lastTransitionTime,
+					Reason:             trainer.TrainJobDeadlineExceededReason,
+					Message:            constants.TrainJobDeadlineExceededMessage,
+				}},
+				JobsStatus: []trainer.JobStatus{
+					{
+						Name:      constants.DatasetInitializer,
+						Ready:     ptr.To[int32](0),
+						Succeeded: ptr.To[int32](1),
+						Failed:    ptr.To[int32](0),
+						Active:    ptr.To[int32](0),
+						Suspended: ptr.To[int32](0),
+					},
+					{
+						Name:      constants.Node,
+						Ready:     ptr.To[int32](0),
+						Succeeded: ptr.To[int32](0),
+						Failed:    ptr.To[int32](0),
+						Active:    ptr.To[int32](0),
+						Suspended: ptr.To[int32](0),
+					},
+					{
+						Name:      constants.Launcher,
+						Ready:     ptr.To[int32](0),
+						Succeeded: ptr.To[int32](0),
+						Failed:    ptr.To[int32](0),
+						Active:    ptr.To[int32](0),
+						Suspended: ptr.To[int32](0),
+					},
+				},
+			},
+		},
 		"error when JobSet is not found and TrainJob is not finished": {
 			trainJob: utiltesting.MakeTrainJobWrapper(metav1.NamespaceDefault, "testing").
 				Obj(),

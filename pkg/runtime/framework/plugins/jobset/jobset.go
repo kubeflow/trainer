@@ -636,9 +636,9 @@ func (j *JobSet) Status(ctx context.Context, trainJob *trainer.TrainJob) (*train
 	jobSet := &jobsetv1alpha2.JobSet{}
 	if err := j.client.Get(ctx, client.ObjectKeyFromObject(trainJob), jobSet); err != nil {
 		if apierrors.IsNotFound(err) && trainjob.IsTrainJobFinished(trainJob) {
-			// The JobSet may have been automatically deleted in case its TTL duration has been set
-			// and has expired.
-			return nil, nil
+			// The JobSet may have been deleted by the TrainJob controller because the active deadline
+			// was exceeded, or automatically in case its TTL duration has been set and has expired.
+			return resetRunningJobs(trainJob), nil
 		}
 		return nil, err
 	}
@@ -667,6 +667,21 @@ func (j *JobSet) Status(ctx context.Context, trainJob *trainer.TrainJob) (*train
 	status.JobsStatus = statuses
 
 	return status, nil
+}
+
+// resetRunningJobs returns the TrainJob status with no ready, active, or suspended Jobs, since the
+// Jobs are deleted along with their JobSet. It returns nil if the status doesn't need to change.
+func resetRunningJobs(trainJob *trainer.TrainJob) *trainer.TrainJobStatus {
+	status := trainJob.Status.DeepCopy()
+	for i := range status.JobsStatus {
+		status.JobsStatus[i].Ready = ptr.To[int32](0)
+		status.JobsStatus[i].Active = ptr.To[int32](0)
+		status.JobsStatus[i].Suspended = ptr.To[int32](0)
+	}
+	if equality.Semantic.DeepEqual(status, &trainJob.Status) {
+		return nil
+	}
+	return status
 }
 
 // upsertContainerResourceClaims upserts the DRA resource claims into the container resources.claims.

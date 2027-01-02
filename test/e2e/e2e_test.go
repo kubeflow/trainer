@@ -669,6 +669,22 @@ var _ = ginkgo.Describe("TrainJob e2e", func() {
 			gomega.Eventually(func(g gomega.Gomega) {
 				g.Expect(k8sClient.Get(ctx, trainJobKey, &jobsetv1alpha2.JobSet{})).Should(testingutil.BeNotFoundError())
 			}, util.TimeoutE2E, util.Interval).Should(gomega.Succeed())
+
+			ginkgo.By("Ensuring the deleted Jobs are not reported as running")
+			gomega.Eventually(func(g gomega.Gomega) {
+				gotTrainJob := &trainer.TrainJob{}
+				g.Expect(k8sClient.Get(ctx, trainJobKey, gotTrainJob)).Should(gomega.Succeed())
+				g.Expect(gotTrainJob.Status.JobsStatus).Should(gomega.BeComparableTo([]trainer.JobStatus{
+					{
+						Name:      constants.Node,
+						Ready:     ptr.To(int32(0)),
+						Succeeded: ptr.To(int32(0)),
+						Failed:    ptr.To(int32(0)),
+						Active:    ptr.To(int32(0)),
+						Suspended: ptr.To(int32(0)),
+					},
+				}, util.SortJobsStatus))
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
 		})
 	})
 
