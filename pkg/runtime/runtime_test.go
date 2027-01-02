@@ -21,15 +21,19 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	batchv1ac "k8s.io/client-go/applyconfigurations/batch/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/utils/ptr"
+	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	jobsetv1alpha2ac "sigs.k8s.io/jobset/client-go/applyconfiguration/jobset/v1alpha2"
 
 	trainer "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"github.com/kubeflow/trainer/v2/pkg/apply"
 	"github.com/kubeflow/trainer/v2/pkg/constants"
 	jobsetplgconsts "github.com/kubeflow/trainer/v2/pkg/runtime/framework/plugins/jobset/constants"
 )
@@ -713,6 +717,64 @@ func TestFindPodSetByName(t *testing.T) {
 			got := tc.info.FindPodSetByName(tc.psName)
 			if diff := cmp.Diff(tc.wantPodSet, got); len(diff) != 0 {
 				t.Errorf("Unexpected PodSet (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestExtractResourcePerNodeFromRuntime(t *testing.T) {
+	// The ReplicatedJobs go through apply.FromTypedObjWithFields, as in the TrainingRuntime,
+	// so an omitted resources field arrives as the empty, non-nil block production code sees.
+	rJob := func(name, ancestor string, limits corev1.ResourceList) jobsetv1alpha2.ReplicatedJob {
+		return jobsetv1alpha2.ReplicatedJob{
+			Name: name,
+			Template: batchv1.JobTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{constants.LabelTrainJobAncestor: ancestor}},
+				Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: constants.Node, Resources: corev1.ResourceRequirements{Limits: limits}}},
+				}}},
+			},
+		}
+	}
+	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")}
+
+	cases := map[string]struct {
+		rJobs []jobsetv1alpha2.ReplicatedJob
+		want  *corev1.ResourceRequirements
+	}{
+		"node resources are used when the MPI launcher is listed first": {
+			rJobs: []jobsetv1alpha2.ReplicatedJob{rJob(constants.Launcher, constants.AncestorTrainer, cpu), rJob(constants.Node, "", gpu)},
+			want:  &corev1.ResourceRequirements{Limits: gpu, Requests: corev1.ResourceList{}},
+		},
+		"node resources are used when the MPI launcher is listed last": {
+			rJobs: []jobsetv1alpha2.ReplicatedJob{rJob(constants.Node, "", gpu), rJob(constants.Launcher, constants.AncestorTrainer, cpu)},
+			want:  &corev1.ResourceRequirements{Limits: gpu, Requests: corev1.ResourceList{}},
+		},
+		"trainer resources are used when node omits resources and is listed last": {
+			rJobs: []jobsetv1alpha2.ReplicatedJob{rJob(constants.Launcher, constants.AncestorTrainer, gpu), rJob(constants.Node, "", nil)},
+			want:  &corev1.ResourceRequirements{Limits: gpu, Requests: corev1.ResourceList{}},
+		},
+		"trainer resources are used when node omits resources and is listed first": {
+			rJobs: []jobsetv1alpha2.ReplicatedJob{rJob(constants.Node, "", nil), rJob(constants.Launcher, constants.AncestorTrainer, gpu)},
+			want:  &corev1.ResourceRequirements{Limits: gpu, Requests: corev1.ResourceList{}},
+		},
+		"no resources are returned when no ReplicatedJob sets any": {
+			rJobs: []jobsetv1alpha2.ReplicatedJob{rJob(constants.Launcher, constants.AncestorTrainer, nil), rJob(constants.Node, "", nil)},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec, err := apply.FromTypedObjWithFields[jobsetv1alpha2ac.JobSetSpecApplyConfiguration](&jobsetv1alpha2.JobSet{
+				TypeMeta: metav1.TypeMeta{APIVersion: jobsetv1alpha2.GroupVersion.String(), Kind: "JobSet"},
+				Spec:     jobsetv1alpha2.JobSetSpec{ReplicatedJobs: tc.rJobs},
+			}, "spec")
+			if err != nil {
+				t.Fatalf("Failed to convert the JobSet spec: %v", err)
+			}
+			info := &Info{TemplateSpec: TemplateSpec{ObjApply: spec}}
+			if diff := cmp.Diff(tc.want, ExtractResourcePerNodeFromRuntime(info)); len(diff) != 0 {
+				t.Errorf("Unexpected resources (-want, +got): %s", diff)
 			}
 		})
 	}
