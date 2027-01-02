@@ -793,6 +793,11 @@ func (t *TrainJobWrapper) CreationTimestamp(creationTimestamp metav1.Time) *Trai
 	return t
 }
 
+func (t *TrainJobWrapper) Finalizers(f ...string) *TrainJobWrapper {
+	t.ObjectMeta.Finalizers = append(t.ObjectMeta.Finalizers, f...)
+	return t
+}
+
 func (t *TrainJobWrapper) Conditions(conditions ...metav1.Condition) *TrainJobWrapper {
 	if len(conditions) != 0 {
 		t.Status.Conditions = append(t.Status.Conditions, conditions...)

@@ -131,6 +131,12 @@ func (w *TrainJobValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *
 	log := ctrl.LoggerFrom(ctx).WithName("trainJob-webhook")
 	log.V(5).Info("Validating update", "TrainJob", klog.KObj(newObj))
 
+	// Updates that don't change the spec must not depend on the runtime or its snapshot. Otherwise, the
+	// garbage collector can't remove the finalizers of a TrainJob whose runtime is already deleted.
+	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
+		return nil, nil
+	}
+
 	// spec.trainer is immutable, but spec.runtimePatches entries can still be appended on update,
 	// so only reject an update that introduces DRA fields; a TrainJob created with them while the
 	// gate was enabled stays updatable (e.g. suspend) after the gate is disabled.

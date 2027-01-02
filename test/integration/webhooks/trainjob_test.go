@@ -1144,5 +1144,36 @@ var _ = ginkgo.Describe("TrainJob marker validations and defaulting", ginkgo.Ord
 				},
 				testingutil.BeInvalidError()),
 		)
+
+		ginkgo.It("Should succeed to remove the finalizer of a deleted TrainJob whose runtime no longer exists", func() {
+			trainJob := testingutil.MakeTrainJobWrapper(ns.Name, "deleted-runtime").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "testing").
+				Obj()
+			trainJobKey := client.ObjectKeyFromObject(trainJob)
+			gomega.Expect(k8sClient.Create(ctx, trainJob)).Should(gomega.Succeed())
+
+			ginkgo.By("Deleting the runtime and waiting for the webhook to reject spec updates")
+			gomega.Expect(k8sClient.Delete(ctx, trainingRuntime)).Should(gomega.Succeed())
+			gomega.Eventually(func(g gomega.Gomega) {
+				g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+				trainJob.Spec.Suspend = ptr.To(true)
+				g.Expect(k8sClient.Update(ctx, trainJob, client.DryRunAll)).Should(testingutil.BeForbiddenError())
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+
+			ginkgo.By("Deleting the TrainJob with foreground propagation")
+			gomega.Expect(k8sClient.Delete(ctx, trainJob, client.PropagationPolicy(metav1.DeletePropagationForeground))).Should(gomega.Succeed())
+
+			// The garbage collector does not run in envtest, so remove the finalizer on its behalf.
+			ginkgo.By("Removing the foregroundDeletion finalizer")
+			gomega.Eventually(func(g gomega.Gomega) {
+				g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(gomega.Succeed())
+				g.Expect(trainJob.Finalizers).Should(gomega.ConsistOf(metav1.FinalizerDeleteDependents))
+				trainJob.Finalizers = nil
+				g.Expect(k8sClient.Update(ctx, trainJob)).Should(gomega.Succeed())
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+			gomega.Eventually(func(g gomega.Gomega) {
+				g.Expect(k8sClient.Get(ctx, trainJobKey, trainJob)).Should(testingutil.BeNotFoundError())
+			}, util.Timeout, util.Interval).Should(gomega.Succeed())
+		})
 	})
 })

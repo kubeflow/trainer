@@ -573,6 +573,34 @@ func TestValidateUpdate(t *testing.T) {
 				Suspend(true).
 				Obj(),
 		},
+		"removing a finalizer when the runtime no longer exists: passes": {
+			oldObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "deleted-runtime").
+				Finalizers(metav1.FinalizerDeleteDependents).
+				Obj(),
+			newObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "deleted-runtime").
+				Obj(),
+		},
+		"changing the spec when the runtime no longer exists: invalid": {
+			wantError: field.ErrorList{
+				field.Invalid(
+					field.NewPath("spec", "runtimeRef"),
+					testingutil.MakeTrainJobWrapper("default", "test").
+						RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "deleted-runtime").
+						Obj().Spec.RuntimeRef,
+					"",
+				),
+			},
+			oldObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "deleted-runtime").
+				Finalizers(metav1.FinalizerDeleteDependents).
+				Obj(),
+			newObj: testingutil.MakeTrainJobWrapper("default", "test").
+				RuntimeRef(trainer.SchemeGroupVersion.WithKind(trainer.TrainingRuntimeKind), "deleted-runtime").
+				Suspend(true).
+				Obj(),
+		},
 	}
 
 	for name, tc := range cases {
