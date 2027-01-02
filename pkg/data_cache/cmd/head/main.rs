@@ -12,11 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use hickory_resolver::TokioAsyncResolver;
-use hickory_resolver::config::*;
 use std::env;
-use std::time::Duration;
-use tokio::time::sleep;
 use tracing::info;
 use tracing_subscriber;
 
@@ -41,9 +37,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let service_tokens: Vec<&str> = lws_leader_address.split('.').collect();
 
-        let _resolver =
-            TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default());
-
         for i in 1..lws_size {
             let host = format!(
                 "{}-{}.{}",
@@ -51,8 +44,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 i,
                 service_tokens[1..].join(".")
             );
-
-            sleep(Duration::from_secs(10)).await;
 
             rpc_hosts.push(format!("{}:{}", host, rpc_port));
         }

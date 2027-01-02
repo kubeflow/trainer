@@ -33,7 +33,17 @@ use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{error, info};
+use tokio::time::{Instant, sleep};
+use tracing::{error, info, warn};
+
+/// Maximum time the head waits for a worker to start accepting connections.
+pub const MAX_WORKER_WAIT: Duration = Duration::from_secs(300);
+
+/// Delay before the first connection retry, doubled after each failed attempt.
+const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// Upper bound for the delay between connection retries.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Execution plan for distributed writing to worker nodes via Apache Arrow Flight.
 ///
@@ -255,7 +265,8 @@ pub async fn send_record_batch(
                         worker_id
                     ))
                 })?;
-                let mut client = ExecutorClient::try_new(addr, config.connect_timeout).await?;
+                let mut client =
+                    ExecutorClient::try_new(addr, config.connect_timeout, MAX_WORKER_WAIT).await?;
                 let _ = client.send_batch(rb.schema(), vec![Ok(rb)]).await;
             }
             Err(error) => {
@@ -293,7 +304,7 @@ pub async fn send_record_batch(
 /// - Connection timeout: 20 seconds
 /// - Request timeout: 60 seconds
 /// - Streaming data transfer for memory efficiency
-/// - Automatic retry on transient failures
+/// - Connection attempts are retried with exponential backoff while a worker starts
 ///
 /// # See Also
 ///
@@ -304,15 +315,39 @@ pub struct ExecutorClient {
 }
 
 impl ExecutorClient {
-    pub async fn try_new(addr: &String, connect_timeout: Duration) -> Result<Self> {
+    /// Connects to the worker at `addr`, retrying until it accepts the connection.
+    ///
+    /// The head can start before its workers are resolvable or listening, so failed
+    /// attempts are retried for up to `max_wait`. `connect_timeout` bounds each
+    /// attempt. The last connection error is returned once `max_wait` is used up.
+    pub async fn try_new(
+        addr: &String,
+        connect_timeout: Duration,
+        max_wait: Duration,
+    ) -> Result<Self> {
         info!("Connecting to {}", addr);
-        let connection = tonic::transport::Endpoint::new(addr.clone())
+        let endpoint = tonic::transport::Endpoint::new(addr.clone())
             .map_err(|e| DataFusionError::Execution(format!("Failed to create endpoint: {}", e)))?
             .connect_timeout(connect_timeout)
-            .timeout(Duration::from_secs(60)) //TODO: fix timeout to not allowing closing connection
-            .connect()
-            .await
-            .map_err(|e| DataFusionError::Execution(format!("{e:?}")))?;
+            .timeout(Duration::from_secs(60)); //TODO: fix timeout to not allowing closing connection
+
+        let deadline = Instant::now() + max_wait;
+        let mut retry_delay = INITIAL_RETRY_DELAY;
+        let connection = loop {
+            match endpoint.connect().await {
+                Ok(connection) => break connection,
+                Err(e) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(DataFusionError::Execution(format!("{e:?}")));
+                    }
+                    let delay = retry_delay.min(remaining);
+                    warn!("Failed to connect to {addr}, retrying in {delay:?}: {e:?}");
+                    sleep(delay).await;
+                    retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
+                }
+            }
+        };
         let flight_client = FlightClient::new(connection);
         info!("Connected to {}", addr);
 
@@ -345,6 +380,7 @@ mod tests {
     use arrow_schema::{Field, Schema};
     use datafusion::datasource::memory::MemorySourceConfig;
     use datafusion::prelude::SessionContext;
+    use tokio::net::TcpListener;
 
     fn test_config() -> Arc<CacheConfig> {
         Arc::new(CacheConfig {
@@ -410,5 +446,77 @@ mod tests {
 
         assert!(result.is_err());
         Ok(())
+    }
+
+    /// Reserves a local port and releases it, so nothing is listening there.
+    async fn unused_local_port() -> std::io::Result<u16> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        Ok(listener.local_addr()?.port())
+    }
+
+    /// The head can start before its workers do, so a worker that begins listening
+    /// after the first attempt must still be reached.
+    #[tokio::test]
+    async fn test_try_new_waits_for_late_worker() -> Result<()> {
+        let port = unused_local_port().await?;
+        let worker = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+            listener.accept().await
+        });
+
+        let client = ExecutorClient::try_new(
+            &format!("grpc://127.0.0.1:{port}"),
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+        )
+        .await;
+
+        assert!(
+            client.is_ok(),
+            "late worker not reached: {:?}",
+            client.err()
+        );
+        worker.abort();
+        Ok(())
+    }
+
+    /// A worker that never starts must surface an error once the wait is used up,
+    /// rather than blocking the head forever.
+    #[tokio::test]
+    async fn test_try_new_gives_up_on_missing_worker() -> Result<()> {
+        let port = unused_local_port().await?;
+        let max_wait = Duration::from_secs(1);
+
+        let start = Instant::now();
+        let client = ExecutorClient::try_new(
+            &format!("grpc://127.0.0.1:{port}"),
+            Duration::from_secs(1),
+            max_wait,
+        )
+        .await;
+
+        assert!(client.is_err());
+        assert!(start.elapsed() >= max_wait, "gave up before max_wait");
+        assert!(
+            start.elapsed() < max_wait * 5,
+            "kept retrying past max_wait"
+        );
+        Ok(())
+    }
+
+    /// Waiting cannot fix a malformed address, so it must fail without retrying.
+    #[tokio::test]
+    async fn test_try_new_rejects_invalid_address_immediately() {
+        let start = Instant::now();
+        let client = ExecutorClient::try_new(
+            &"not a valid uri".to_string(),
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+        )
+        .await;
+
+        assert!(client.is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

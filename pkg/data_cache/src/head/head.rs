@@ -14,7 +14,7 @@
 
 use crate::config::config::CacheConfig;
 use crate::head::provider::{DataFileTableProvider, empty_assignment};
-use crate::head::writer::{DistributedWriterExec, ExecutorClient};
+use crate::head::writer::{DistributedWriterExec, ExecutorClient, MAX_WORKER_WAIT};
 use arrow::array::UInt64Array;
 use arrow_schema::SchemaRef;
 use datafusion::datasource::MemTable;
@@ -214,7 +214,8 @@ impl Distributor {
                 DataFusionError::Execution(format!("Worker {} not found in worker map", worker_id))
             })?;
             let batch = empty_assignment(worker_id, self.total_row_count)?;
-            let mut client = ExecutorClient::try_new(addr, self.config.connect_timeout).await?;
+            let mut client =
+                ExecutorClient::try_new(addr, self.config.connect_timeout, MAX_WORKER_WAIT).await?;
             client.send_batch(batch.schema(), vec![Ok(batch)]).await?;
         }
         Ok(())
