@@ -317,6 +317,11 @@ func ExtractResourcePerNodeFromRuntime(info *Info) *corev1.ResourceRequirements 
 								Request: ptr.Deref(claim.Request, ""),
 							})
 						}
+						// An omitted resources field arrives here as an empty, non-nil block
+						// after the typed-to-apply conversion, so treat it as unset.
+						if len(res.Limits) == 0 && len(res.Requests) == 0 && len(res.Claims) == 0 {
+							continue
+						}
 						if ptr.Deref(rJob.Name, "") == constants.Node {
 							return res
 						}
